@@ -4,6 +4,7 @@ jest.mock('@react-native-async-storage/async-storage', () =>
 jest.mock('../parser', () => ({ fetchAndParseProduct: jest.fn() }));
 jest.mock('../notifications', () => ({ maybeNotifyForCheck: jest.fn() }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { checkProductNow } from '../checker';
 import { fetchAndParseProduct } from '../parser';
 import { maybeNotifyForCheck } from '../notifications';
@@ -105,5 +106,32 @@ describe('coordinated product checks', () => {
       priceDirection: 'down',
       source: 'background'
     }));
+  });
+
+  it.each(['fetch', 'storage'] as const)('releases a shared check after a rejected %s so a later check can retry', async (failure) => {
+    const product = await track();
+    fetchProduct.mockResolvedValue({ ok: true, product: parsed(8000) });
+    const error = new Error('Check interrupted');
+    if (failure === 'fetch') { fetchProduct.mockRejectedValueOnce(error); }
+    else { (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(error); }
+
+    const attempts = await Promise.allSettled([
+      checkProductNow(product, 'manual_single'),
+      checkProductNow(product, 'background')
+    ]);
+    expect(attempts).toEqual([{ status: 'rejected', reason: error }, { status: 'rejected', reason: error }]);
+    expect(fetchProduct).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+    expect((await getTrackedProduct(product.id))?.currentPriceMinor).toBe(10000);
+    expect(await listSnapshots(product.id)).toHaveLength(1);
+
+    fetchProduct.mockResolvedValue({ ok: true, product: parsed(9000) });
+    await expect(checkProductNow(product, 'manual_single')).resolves.toEqual({ kind: 'checked', status: 'price_changed' });
+
+    expect(fetchProduct).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect((await getTrackedProduct(product.id))?.currentPriceMinor).toBe(9000);
+    expect(await listSnapshots(product.id)).toHaveLength(2);
+    expect(await listActivityEvents()).toHaveLength(2);
   });
 });
