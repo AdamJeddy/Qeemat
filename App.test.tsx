@@ -89,7 +89,7 @@ describe('AddScreen', () => {
   });
 
   it('saves the selected category when tracking a shared URL', async () => {
-    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProduct').mockResolvedValue(22);
+    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 22 });
     mockFetchAndParseProduct.mockResolvedValueOnce({ ok: true, product: { siteKey: 'noon', title: 'Shoe', canonicalUrl: 'https://www.noon.com/shoe', priceMinor: 10000, currency: 'AED', availability: 'in_stock' } });
     let tree: renderer.ReactTestRenderer;
     await act(async () => { tree = renderer.create(<AddScreen initialUrl="https://www.noon.com/shoe" shareEventId={1} navigate={jest.fn()} />); await Promise.resolve(); });
@@ -115,7 +115,7 @@ describe('AddScreen', () => {
       updatedAt: '2026-01-01T00:00:00Z'
     };
     const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([existingProduct]);
-    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProduct').mockResolvedValue(99);
+    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 99 });
     const alert = jest.spyOn(Alert, 'alert');
     mockFetchAndParseProduct.mockResolvedValueOnce({ ok: true, product: { siteKey: 'noon', title: 'Shoe', canonicalUrl: 'https://www.noon.com/shoe', priceMinor: 10000, currency: 'AED', availability: 'in_stock' } });
 
@@ -157,7 +157,7 @@ describe('AddScreen', () => {
       updatedAt: '2026-01-01T00:00:00Z'
     };
     const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([existingProduct]);
-    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProduct').mockResolvedValue(99);
+    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 99 });
     const alert = jest.spyOn(Alert, 'alert');
     mockFetchAndParseProduct.mockResolvedValueOnce({
       ok: true,
@@ -194,7 +194,7 @@ describe('AddScreen', () => {
   });
 
   it('uses a retailer category as a suggestion without saving it as a manual choice', async () => {
-    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProduct').mockResolvedValue(23);
+    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 23 });
     mockFetchAndParseProduct.mockResolvedValueOnce({ ok: true, product: { siteKey: 'noon', title: 'Runner X', canonicalUrl: 'https://www.noon.com/runner', priceMinor: 10000, currency: 'AED', availability: 'in_stock', sourceMetadata: { categoryPath: ['Shoes'] } } });
     let tree: renderer.ReactTestRenderer;
     await act(async () => { tree = renderer.create(<AddScreen initialUrl="https://www.noon.com/runner" shareEventId={1} navigate={jest.fn()} />); await Promise.resolve(); });
@@ -347,6 +347,61 @@ describe('AddScreen', () => {
     expect(tree!.root.findAllByType(AppText).some((text) => text.props.children === 'First product')).toBe(false);
     expect(tree!.root.findAllByType(AppText).some((text) => text.props.children === 'Second product')).toBe(true);
   });
+
+  it('recovers from an atomic tracker save failure and allows retry', async () => {
+    const database = require('./src/data/database');
+    const listTracked = jest.spyOn(database, 'listTrackedProducts').mockResolvedValue([]);
+    const create = jest.spyOn(database, 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 23 });
+    const navigate = jest.fn();
+    mockFetchAndParseProduct.mockResolvedValue({ ok: true, product: { siteKey: 'noon', title: 'Recovery shoe', canonicalUrl: 'https://www.noon.com/recovery-shoe', priceMinor: 10000, currency: 'AED', availability: 'in_stock' } });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<AddScreen initialUrl="https://www.noon.com/recovery-shoe" shareEventId={1} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      create.mockRejectedValueOnce(new Error('Storage temporarily unavailable'));
+      await act(async () => { await Promise.resolve(tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress()).catch(() => undefined); });
+
+      expect(tree!.root.findByProps({ label: 'Confirm Tracking' }).props.loading).toBe(false);
+      const content = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(content).toContain('Could not save this product');
+      expect(create).toHaveBeenCalledTimes(1);
+      await act(async () => { await tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress(); });
+      expect(navigate).toHaveBeenCalledWith({ name: 'detail', id: 23 });
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+      create.mockRestore();
+    }
+  }, 20000);
+
+  it('recovers from an exact variant verification rejection and allows retry', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 24 });
+    const variant = { id: 'shoe-42', label: 'Size: 42', attributes: [{ name: 'Size', value: '42' }], priceMinor: 10000, currency: 'AED', availability: 'in_stock' as const };
+    const product = { siteKey: 'the_deal' as const, title: 'Recovery variant shoe', canonicalUrl: 'https://www.thedealoutlet.com/ae-en/recovery-shoe.html', priceMinor: 10000, currency: 'AED', availability: 'in_stock' as const, variants: [variant] };
+    const verifyVariant = jest.spyOn(require('./src/domain/parser'), 'fetchTheDealVariantForSaving')
+      .mockRejectedValueOnce(new Error('Variant request interrupted'))
+      .mockResolvedValue({ ok: true, product: { ...product, selectedVariant: variant } });
+    const navigate = jest.fn();
+    mockFetchAndParseProduct.mockResolvedValue({ ok: true, product });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<AddScreen initialUrl={product.canonicalUrl} shareEventId={1} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await act(async () => { tree!.root.findByType(VariantSelector).props.onSelect('Size', '42'); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await act(async () => { await Promise.resolve(tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress()).catch(() => undefined); });
+
+      expect(tree!.root.findByProps({ label: 'Confirm Tracking' }).props.loading).toBe(false);
+      expect(create).not.toHaveBeenCalled();
+      const content = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(content).toContain('Could not save this product');
+      await act(async () => { await tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress(); });
+      expect(navigate).toHaveBeenCalledWith({ name: 'detail', id: 24 });
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+      create.mockRestore();
+      verifyVariant.mockRestore();
+    }
+  }, 20000);
 });
 
 describe('DetailScreen', () => {

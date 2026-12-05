@@ -1,3 +1,4 @@
+import { findTrackingMatches } from '../domain/duplicates';
 import { mergeProductMetadata } from '../domain/productMetadata';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -118,73 +119,86 @@ export async function listSnapshots(productId: number, limit = 60): Promise<Pric
     .slice(0, limit);
 }
 
-export async function createTrackedProduct(draft: ProductDraft): Promise<number> {
+export function createTrackedProduct(draft: ProductDraft): Promise<number> {
+  return serializeMutation(async () => createProduct(await readStore(), draft));
+}
+
+export type CreateTrackingResult = { kind: 'created'; id: number } | { kind: 'existing'; product: TrackedProduct };
+
+export function createTrackedProductIfMissing(draft: ProductDraft): Promise<CreateTrackingResult> {
   return serializeMutation(async () => {
     const store = await readStore();
-    const now = nowIso();
-    const productId = store.nextProductId;
-    const parsed = draft.parsed;
-    const knownFolders = uniqueOrganizationNames(store.products.map((product) => product.folder));
-
-    const product: TrackedProduct = {
-      id: productId,
-      url: draft.sourceUrl,
-      canonicalUrl: parsed.canonicalUrl,
-      siteKey: parsed.siteKey,
-      title: parsed.title,
-      sourceMetadata: parsed.sourceMetadata,
-      brand: draft.brand ?? parsed.sourceMetadata?.brand,
-      category: draft.category,
-      categoryExcluded: draft.categoryExcluded,
-      imageUrl: parsed.imageUrl,
-      currency: parsed.currency ?? 'AED',
-      currentPriceMinor: parsed.priceMinor,
-      priceBasis: parsed.priceBasis,
-      previousPriceMinor: undefined,
-      targetPriceMinor: draft.targetPriceMinor,
-      minimumPriceDropMinor: draft.minimumPriceDropMinor,
-      restockAlertEnabled: draft.restockAlertEnabled ?? true,
-      folder: normalizeFolderName(draft.folder, knownFolders),
-      alertMode: draft.alertMode,
-      checkPreference: draft.checkPreference,
-      isActive: true,
-      lastCheckedAt: now,
-      lastSuccessAt: now,
-      lastAvailability: parsed.availability,
-      variant: draft.variant,
-      createdAt: now,
-      updatedAt: now
-    };
-
-    const snapshot = createSnapshot(store.nextSnapshotId, productId, parsed, 'ok', 'manual_single', undefined, now);
-
-    let nextStore = {
-      ...store,
-      nextProductId: store.nextProductId + 1,
-      nextSnapshotId: store.nextSnapshotId + 1,
-      products: [product, ...store.products],
-      snapshots: [snapshot, ...store.snapshots]
-    };
-
-    // Record initial price as first activity event
-    if (product.currentPriceMinor !== undefined) {
-      nextStore = appendActivityEvent(nextStore, {
-        trackedProductId: productId,
-        productTitle: product.title,
-        priceBasis: product.priceBasis,
-        productImageUrl: product.imageUrl,
-        newPriceMinor: product.currentPriceMinor,
-        currency: product.currency,
-        priceDirection: 'first',
-        source: 'manual_single',
-        checkedAt: now
-      });
-    }
-    await writeStore(nextStore);
-
-    return productId;
+    const existing = findTrackingMatches({ ...draft.parsed, selectedVariant: draft.variant ?? draft.parsed.selectedVariant }, store.products).exact;
+    if (existing) { return { kind: 'existing', product: existing }; }
+    return { kind: 'created', id: await createProduct(store, draft) };
   });
 }
+
+async function createProduct(store: LocalStore, draft: ProductDraft): Promise<number> {
+  const now = nowIso();
+  const productId = store.nextProductId;
+  const parsed = draft.parsed;
+  const knownFolders = uniqueOrganizationNames(store.products.map((product) => product.folder));
+
+  const product: TrackedProduct = {
+    id: productId,
+    url: draft.sourceUrl,
+    canonicalUrl: parsed.canonicalUrl,
+    siteKey: parsed.siteKey,
+    title: parsed.title,
+    sourceMetadata: parsed.sourceMetadata,
+    brand: draft.brand ?? parsed.sourceMetadata?.brand,
+    category: draft.category,
+    categoryExcluded: draft.categoryExcluded,
+    imageUrl: parsed.imageUrl,
+    currency: parsed.currency ?? 'AED',
+    currentPriceMinor: parsed.priceMinor,
+    priceBasis: parsed.priceBasis,
+    previousPriceMinor: undefined,
+    targetPriceMinor: draft.targetPriceMinor,
+    minimumPriceDropMinor: draft.minimumPriceDropMinor,
+    restockAlertEnabled: draft.restockAlertEnabled ?? true,
+    folder: normalizeFolderName(draft.folder, knownFolders),
+    alertMode: draft.alertMode,
+    checkPreference: draft.checkPreference,
+    isActive: true,
+    lastCheckedAt: now,
+    lastSuccessAt: now,
+    lastAvailability: parsed.availability,
+    variant: draft.variant ?? parsed.selectedVariant,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  const snapshot = createSnapshot(store.nextSnapshotId, productId, parsed, 'ok', 'manual_single', undefined, now);
+
+  let nextStore = {
+    ...store,
+    nextProductId: store.nextProductId + 1,
+    nextSnapshotId: store.nextSnapshotId + 1,
+    products: [product, ...store.products],
+    snapshots: [snapshot, ...store.snapshots]
+  };
+
+  // Record initial price as first activity event
+  if (product.currentPriceMinor !== undefined) {
+    nextStore = appendActivityEvent(nextStore, {
+      trackedProductId: productId,
+      productTitle: product.title,
+      priceBasis: product.priceBasis,
+      productImageUrl: product.imageUrl,
+      newPriceMinor: product.currentPriceMinor,
+      currency: product.currency,
+      priceDirection: 'first',
+      source: 'manual_single',
+      checkedAt: now
+    });
+  }
+  await writeStore(nextStore);
+
+  return productId;
+}
+
 
 export async function updateTrackingSettings(
   id: number,
