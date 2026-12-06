@@ -108,6 +108,8 @@ No price-change activity event or notification is created for an OOS result with
 
 AsyncStorage stores tracked products, snapshots, activity events, background status, and onboarding state. Snapshot sources are `manual_single`, `manual_batch`, `background`, and `unknown` for older data.
 
+Local-store mutations are serialized within the app's JavaScript runtime. Product checks compare against the latest committed tracker and save its product update, snapshot and activity event together before attempting notifications. Overlapping checks of the same tracker share one run and retain that run's original snapshot source; a result arriving after the tracker is deleted is discarded. Add and Explore share source-option verification and an atomic duplicate-check/create operation, with recoverable save errors. Explore keeps independent feed/search request lifecycles, so superseded requests cannot publish results, display errors or release a newer request's pagination guard; cached products remain visible during revalidation.
+
 WorkManager schedules a daily periodic run with a preferred hour and can queue a one-off run. Per-product preferences (`daily`, `every_3_days`, `weekly`) still decide whether a product is due. Background product checks use a 15-second stagger; manual rechecks use a shorter stagger.
 
 WorkManager is best effort. Battery saver, device-vendor restrictions, connectivity, idle mode, and force-stopping the app can delay or stop work. Notifications are Android-only and require `POST_NOTIFICATIONS` on Android 13+.
