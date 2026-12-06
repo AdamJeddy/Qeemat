@@ -1,3 +1,4 @@
+import { findTrackingMatches } from '../domain/duplicates';
 import { mergeProductMetadata } from '../domain/productMetadata';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -17,6 +18,7 @@ import {
 import { nowIso } from '../domain/dates';
 import { normalizeCheckPreference } from '../domain/dates';
 import { normalizeFolderName, uniqueOrganizationNames } from '../domain/organization';
+import { activityForCheck } from '../domain/checkActivity';
 
 const STORE_KEY = 'qeemat.local-store.v1';
 
@@ -38,24 +40,40 @@ const EMPTY_STORE: LocalStore = {
   activity: []
 };
 
-let initialized = false;
+let initialization: Promise<void> | undefined;
+let mutations: Promise<unknown> = Promise.resolve();
 
-export async function initializeDatabase(): Promise<void> {
-  if (initialized) {
-    return;
+export function initializeDatabase(): Promise<void> {
+  if (!initialization) {
+    initialization = initializeStore().catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
   }
+  return initialization;
+}
 
+async function initializeStore(): Promise<void> {
   const existing = await AsyncStorage.getItem(STORE_KEY);
   if (!existing) {
     await writeStore(EMPTY_STORE);
   }
 
-  initialized = true;
-
   // One-time migration: backfill activity events from existing snapshot data
   await migrateActivityEventsIfNeeded();
   // One-time migration: remember the last actual price change for cards
   await migrateLastPriceChangeIfNeeded();
+}
+
+// Headless and foreground work share this runtime. Serialize the entire
+// read/modify/write operation, including ID allocation, rather than just writes.
+function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
+  const task = mutations.then(async () => {
+    await initializeDatabase();
+    return operation();
+  });
+  mutations = task.catch(() => undefined);
+  return task;
 }
 
 export async function listTrackedProducts(): Promise<TrackedProduct[]> {
@@ -101,8 +119,22 @@ export async function listSnapshots(productId: number, limit = 60): Promise<Pric
     .slice(0, limit);
 }
 
-export async function createTrackedProduct(draft: ProductDraft): Promise<number> {
-  const store = await readStore();
+export function createTrackedProduct(draft: ProductDraft): Promise<number> {
+  return serializeMutation(async () => createProduct(await readStore(), draft));
+}
+
+export type CreateTrackingResult = { kind: 'created'; id: number } | { kind: 'existing'; product: TrackedProduct };
+
+export function createTrackedProductIfMissing(draft: ProductDraft): Promise<CreateTrackingResult> {
+  return serializeMutation(async () => {
+    const store = await readStore();
+    const existing = findTrackingMatches({ ...draft.parsed, selectedVariant: draft.variant ?? draft.parsed.selectedVariant }, store.products).exact;
+    if (existing) { return { kind: 'existing', product: existing }; }
+    return { kind: 'created', id: await createProduct(store, draft) };
+  });
+}
+
+async function createProduct(store: LocalStore, draft: ProductDraft): Promise<number> {
   const now = nowIso();
   const productId = store.nextProductId;
   const parsed = draft.parsed;
@@ -133,24 +165,24 @@ export async function createTrackedProduct(draft: ProductDraft): Promise<number>
     lastCheckedAt: now,
     lastSuccessAt: now,
     lastAvailability: parsed.availability,
-    variant: draft.variant,
+    variant: draft.variant ?? parsed.selectedVariant,
     createdAt: now,
     updatedAt: now
   };
 
   const snapshot = createSnapshot(store.nextSnapshotId, productId, parsed, 'ok', 'manual_single', undefined, now);
 
-  await writeStore({
+  let nextStore = {
     ...store,
     nextProductId: store.nextProductId + 1,
     nextSnapshotId: store.nextSnapshotId + 1,
     products: [product, ...store.products],
     snapshots: [snapshot, ...store.snapshots]
-  });
+  };
 
   // Record initial price as first activity event
   if (product.currentPriceMinor !== undefined) {
-    await recordActivityEvent({
+    nextStore = appendActivityEvent(nextStore, {
       trackedProductId: productId,
       productTitle: product.title,
       priceBasis: product.priceBasis,
@@ -162,9 +194,11 @@ export async function createTrackedProduct(draft: ProductDraft): Promise<number>
       checkedAt: now
     });
   }
+  await writeStore(nextStore);
 
   return productId;
 }
+
 
 export async function updateTrackingSettings(
   id: number,
@@ -179,29 +213,31 @@ export async function updateTrackingSettings(
     isActive: boolean;
   }
 ): Promise<void> {
-  const store = await readStore();
-  const now = nowIso();
-  const knownFolders = uniqueOrganizationNames(store.products.map((product) => product.folder));
+  return serializeMutation(async () => {
+    const store = await readStore();
+    const now = nowIso();
+    const knownFolders = uniqueOrganizationNames(store.products.map((product) => product.folder));
 
-  await writeStore({
-    ...store,
-    products: store.products.map((product) =>
-      product.id === id
-        ? {
-            ...product,
-            alertMode: settings.alertMode,
-            checkPreference: settings.checkPreference,
-            targetPriceMinor: settings.targetPriceMinor,
-            minimumPriceDropMinor: settings.minimumPriceDropMinor,
-            restockAlertEnabled: settings.restockAlertEnabled ?? product.restockAlertEnabled ?? true,
-            folder: normalizeFolderName(settings.folder, knownFolders),
-            category: settings.category === undefined ? product.category : settings.category ?? undefined,
-            categoryExcluded: settings.category === undefined ? product.categoryExcluded : settings.category === null,
-            isActive: settings.isActive,
-            updatedAt: now
-          }
-        : product
-    )
+    await writeStore({
+      ...store,
+      products: store.products.map((product) =>
+        product.id === id
+          ? {
+              ...product,
+              alertMode: settings.alertMode,
+              checkPreference: settings.checkPreference,
+              targetPriceMinor: settings.targetPriceMinor,
+              minimumPriceDropMinor: settings.minimumPriceDropMinor,
+              restockAlertEnabled: settings.restockAlertEnabled ?? product.restockAlertEnabled ?? true,
+              folder: normalizeFolderName(settings.folder, knownFolders),
+              category: settings.category === undefined ? product.category : settings.category ?? undefined,
+              categoryExcluded: settings.category === undefined ? product.categoryExcluded : settings.category === null,
+              isActive: settings.isActive,
+              updatedAt: now
+            }
+          : product
+      )
+    });
   });
 }
 
@@ -210,16 +246,18 @@ export async function deleteTrackedProduct(id: number): Promise<void> {
 }
 
 export async function deleteTrackedProducts(ids: number[]): Promise<void> {
-  if (!ids.length) {
-    return;
-  }
+  return serializeMutation(async () => {
+    if (!ids.length) {
+      return;
+    }
 
-  const idsToDelete = new Set(ids);
-  const store = await readStore();
-  await writeStore({
-    ...store,
-    products: store.products.filter((product) => !idsToDelete.has(product.id)),
-    snapshots: store.snapshots.filter((snapshot) => !idsToDelete.has(snapshot.trackedProductId))
+    const idsToDelete = new Set(ids);
+    const store = await readStore();
+    await writeStore({
+      ...store,
+      products: store.products.filter((product) => !idsToDelete.has(product.id)),
+      snapshots: store.snapshots.filter((snapshot) => !idsToDelete.has(snapshot.trackedProductId))
+    });
   });
 }
 
@@ -231,35 +269,39 @@ export type BulkTrackingUpdate = {
 };
 
 export async function updateTrackedProducts(ids: number[], update: BulkTrackingUpdate): Promise<void> {
-  if (!ids.length) {
-    return;
-  }
+  return serializeMutation(async () => {
+    if (!ids.length) {
+      return;
+    }
 
-  const selectedIds = new Set(ids);
-  const store = await readStore();
-  const now = nowIso();
-  const knownFolders = uniqueOrganizationNames(store.products.map((product) => product.folder));
+    const selectedIds = new Set(ids);
+    const store = await readStore();
+    const now = nowIso();
+    const knownFolders = uniqueOrganizationNames(store.products.map((product) => product.folder));
 
-  await writeStore({
-    ...store,
-    products: store.products.map((product) => {
-      if (!selectedIds.has(product.id)) {
-        return product;
-      }
+    await writeStore({
+      ...store,
+      products: store.products.map((product) => {
+        if (!selectedIds.has(product.id)) {
+          return product;
+        }
 
-      return {
-        ...product,
-        folder: update.clearFolder ? undefined : update.folder === undefined ? product.folder : normalizeFolderName(update.folder, knownFolders),
-        isActive: update.isActive ?? product.isActive,
-        isArchived: update.isArchived ?? product.isArchived ?? false,
-        updatedAt: now
-      };
-    })
+        return {
+          ...product,
+          folder: update.clearFolder ? undefined : update.folder === undefined ? product.folder : normalizeFolderName(update.folder, knownFolders),
+          isActive: update.isActive ?? product.isActive,
+          isArchived: update.isArchived ?? product.isArchived ?? false,
+          updatedAt: now
+        };
+      })
+    });
   });
 }
 
 export async function deleteAllLocalData(): Promise<void> {
-  await writeStore(EMPTY_STORE);
+  return serializeMutation(async () => {
+    await writeStore(EMPTY_STORE);
+  });
 }
 
 const MAX_ACTIVITY_EVENTS = 100;
@@ -267,19 +309,18 @@ const MAX_ACTIVITY_EVENTS = 100;
 export async function recordActivityEvent(
   event: Omit<ActivityEvent, 'id'>
 ): Promise<void> {
-  const store = await readStore();
-  const entry: ActivityEvent = {
-    ...event,
-    id: store.nextActivityId
-  };
+  return serializeMutation(async () => {
+    const store = await readStore();
+    await writeStore(appendActivityEvent(store, event));
+  });
+}
 
-  const trimmed = [entry, ...store.activity].slice(0, MAX_ACTIVITY_EVENTS);
-
-  await writeStore({
+function appendActivityEvent(store: LocalStore, event: Omit<ActivityEvent, 'id'>): LocalStore {
+  return {
     ...store,
     nextActivityId: store.nextActivityId + 1,
-    activity: trimmed
-  });
+    activity: [{ ...event, id: store.nextActivityId }, ...store.activity].slice(0, MAX_ACTIVITY_EVENTS)
+  };
 }
 
 export async function listActivityEvents(limit = 50): Promise<ActivityEvent[]> {
@@ -322,7 +363,7 @@ async function migrateLastPriceChangeIfNeeded(): Promise<void> {
     return;
   }
 
-  const store = await readStore();
+  const store = await readStoreData();
   let changed = false;
   const products = store.products.map((product) => {
     if (product.lastPriceChangeAt !== undefined) {
@@ -356,7 +397,7 @@ async function migrateActivityEventsIfNeeded(): Promise<void> {
     return;
   }
 
-  const store = await readStore();
+  const store = await readStoreData();
 
   // Only migrate if there's snapshot data and no activity events yet
   if (store.snapshots.length === 0 || store.activity.length > 0) {
@@ -437,61 +478,69 @@ export async function recordSuccessfulCheck(
   product: TrackedProduct,
   parsed: ParsedProduct,
   source: SnapshotSource
-): Promise<{ status: CheckStatus; previousPriceMinor?: number; newPriceMinor?: number }> {
-  const store = await readStore();
-  const checkedAt = nowIso();
-  const previousPriceMinor = product.currentPriceMinor;
+): Promise<{ status: CheckStatus; previousPriceMinor?: number; newPriceMinor?: number; previousProduct: TrackedProduct } | undefined> {
+  return serializeMutation(async () => {
+    const store = await readStore();
+    const current = store.products.find((item) => item.id === product.id && item.createdAt === product.createdAt);
+    if (!current) { return undefined; }
+    const checkedAt = nowIso();
+    const previousPriceMinor = current.currentPriceMinor;
 
-  // When OOS and no price is available, preserve the last known price on the product
-  // record so the UI still shows a price. The snapshot correctly records no price.
-  const isOosWithoutPrice = parsed.availability === 'out_of_stock' && parsed.priceMinor === undefined;
-  const effectivePriceMinor = isOosWithoutPrice
-    ? product.currentPriceMinor  // preserve last known price
-    : parsed.priceMinor;
+    // When OOS and no price is available, preserve the last known price on the product
+    // record so the UI still shows a price. The snapshot correctly records no price.
+    const isOosWithoutPrice = parsed.availability === 'out_of_stock' && parsed.priceMinor === undefined;
+    const effectivePriceMinor = isOosWithoutPrice
+      ? current.currentPriceMinor  // preserve last known price
+      : parsed.priceMinor;
 
-  const newPriceMinor = effectivePriceMinor;
-  const status: CheckStatus =
-    previousPriceMinor !== undefined && newPriceMinor !== undefined && previousPriceMinor !== newPriceMinor
-      ? 'price_changed'
-      : 'ok';
-  const priceChanged = status === 'price_changed';
-  const snapshot = createSnapshot(store.nextSnapshotId, product.id, parsed, status, source, undefined, checkedAt);
+    const newPriceMinor = effectivePriceMinor;
+    const status: CheckStatus =
+      previousPriceMinor !== undefined && newPriceMinor !== undefined && previousPriceMinor !== newPriceMinor
+        ? 'price_changed'
+        : 'ok';
+    const priceChanged = status === 'price_changed';
+    const snapshot = createSnapshot(store.nextSnapshotId, product.id, parsed, status, source, undefined, checkedAt);
 
-  await writeStore({
-    ...store,
-    nextSnapshotId: store.nextSnapshotId + 1,
-    products: store.products.map((item) =>
-      item.id === product.id
-        ? {
-            ...item,
-            canonicalUrl: parsed.canonicalUrl,
-            title: parsed.title,
-            sourceMetadata: mergeProductMetadata(item.sourceMetadata, parsed.sourceMetadata),
-            brand: item.brand ?? parsed.sourceMetadata?.brand,
-            imageUrl: parsed.imageUrl ?? item.imageUrl,
-            currency: parsed.currency ?? item.currency,
-            currentPriceMinor: newPriceMinor,
-            priceBasis: parsed.priceBasis ?? item.priceBasis,
-            lastAvailability: parsed.availability,
-            previousPriceMinor,
-            lastPriceChangeMinor: priceChanged ? previousPriceMinor : item.lastPriceChangeMinor,
-            lastPriceChangeAt: priceChanged ? checkedAt : item.lastPriceChangeAt,
-            lastCheckedAt: checkedAt,
-            lastSuccessAt: checkedAt,
-            lastErrorAt: undefined,
-            lastErrorCode: status,
-            updatedAt: checkedAt
-          }
-        : item
-    ),
-    snapshots: [snapshot, ...store.snapshots]
+    let nextStore: LocalStore = {
+      ...store,
+      nextSnapshotId: store.nextSnapshotId + 1,
+      products: store.products.map((item) =>
+        item.id === product.id
+          ? {
+              ...item,
+              canonicalUrl: parsed.canonicalUrl,
+              title: parsed.title,
+              sourceMetadata: mergeProductMetadata(item.sourceMetadata, parsed.sourceMetadata),
+              brand: item.brand ?? parsed.sourceMetadata?.brand,
+              imageUrl: parsed.imageUrl ?? item.imageUrl,
+              currency: parsed.currency ?? item.currency,
+              currentPriceMinor: newPriceMinor,
+              priceBasis: parsed.priceBasis ?? item.priceBasis,
+              lastAvailability: parsed.availability,
+              previousPriceMinor,
+              lastPriceChangeMinor: priceChanged ? previousPriceMinor : item.lastPriceChangeMinor,
+              lastPriceChangeAt: priceChanged ? checkedAt : item.lastPriceChangeAt,
+              lastCheckedAt: checkedAt,
+              lastSuccessAt: checkedAt,
+              lastErrorAt: undefined,
+              lastErrorCode: status,
+              updatedAt: checkedAt
+            }
+          : item
+      ),
+      snapshots: [snapshot, ...store.snapshots]
+    };
+    const activity = activityForCheck(current, parsed, newPriceMinor, source, checkedAt);
+    if (activity) { nextStore = appendActivityEvent(nextStore, activity); }
+    await writeStore(nextStore);
+
+    return {
+      status,
+      previousPriceMinor,
+      newPriceMinor,
+      previousProduct: current
+    };
   });
-
-  return {
-    status,
-    previousPriceMinor,
-    newPriceMinor
-  };
 }
 
 export async function recordFailedCheck(
@@ -500,36 +549,39 @@ export async function recordFailedCheck(
   source: SnapshotSource,
   rawMessage?: string
 ): Promise<void> {
-  const store = await readStore();
-  const checkedAt = nowIso();
+  return serializeMutation(async () => {
+    const store = await readStore();
+    if (!store.products.some((item) => item.id === product.id && item.createdAt === product.createdAt)) { return; }
+    const checkedAt = nowIso();
 
-  const snapshot: PriceSnapshot = {
-    id: store.nextSnapshotId,
-    trackedProductId: product.id,
-    currency: product.currency,
-    availability: 'unknown',
-    status: code,
-    errorCode: code,
-    rawPriceText: rawMessage,
-    source,
-    checkedAt
-  };
+    const snapshot: PriceSnapshot = {
+      id: store.nextSnapshotId,
+      trackedProductId: product.id,
+      currency: product.currency,
+      availability: 'unknown',
+      status: code,
+      errorCode: code,
+      rawPriceText: rawMessage,
+      source,
+      checkedAt
+    };
 
-  await writeStore({
-    ...store,
-    nextSnapshotId: store.nextSnapshotId + 1,
-    products: store.products.map((item) =>
-      item.id === product.id
-        ? {
-            ...item,
-            lastCheckedAt: checkedAt,
-            lastErrorAt: checkedAt,
-            lastErrorCode: code,
-            updatedAt: checkedAt
-          }
-        : item
-    ),
-    snapshots: [snapshot, ...store.snapshots]
+    await writeStore({
+      ...store,
+      nextSnapshotId: store.nextSnapshotId + 1,
+      products: store.products.map((item) =>
+        item.id === product.id
+          ? {
+              ...item,
+              lastCheckedAt: checkedAt,
+              lastErrorAt: checkedAt,
+              lastErrorCode: code,
+              updatedAt: checkedAt
+            }
+          : item
+      ),
+      snapshots: [snapshot, ...store.snapshots]
+    });
   });
 }
 
@@ -559,6 +611,10 @@ function createSnapshot(
 
 async function readStore(): Promise<LocalStore> {
   await initializeDatabase();
+  return readStoreData();
+}
+
+async function readStoreData(): Promise<LocalStore> {
   const raw = await AsyncStorage.getItem(STORE_KEY);
   if (!raw) {
     return EMPTY_STORE;

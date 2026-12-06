@@ -192,7 +192,7 @@ describe('price change memory', () => {
     const initial = (await getTrackedProduct(id))!;
 
     const firstCheck = await recordSuccessfulCheck(initial, parsed(9000), 'manual_single');
-    expect(firstCheck.status).toBe('price_changed');
+    expect(firstCheck?.status).toBe('price_changed');
     let updated = (await getTrackedProduct(id))!;
     expect(updated.lastPriceChangeMinor).toBe(10000);
     expect(updated.lastPriceChangeAt).toBeDefined();
