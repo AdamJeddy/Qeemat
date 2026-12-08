@@ -69,10 +69,11 @@ import { SearchCompareSheet } from './src/components/SearchCompareSheet';
 import { SearchFilterSheet, SearchFilters } from './src/components/SearchFilterSheet';
 import { SearchProductRow } from './src/components/SearchProductRow';
 import { SearchProgress } from './src/components/SearchProgress';
+import { ExploreRequestLease, useExploreRequests } from './src/components/useExploreRequests';
 import { SourceLabel } from './src/components/SourceLabel';
 import { DISCOVERY_CATEGORY_LABELS as SHOPPING_CATEGORY_LABELS, ShoppingCategory } from './src/domain/discoveryCategories';
 import { inferWatchlistCategory, watchlistCategories } from './src/domain/watchlistDiscovery';
-import { mergeProductMetadata } from './src/domain/productMetadata';
+import { saveTracking, TrackingSaveState } from './src/domain/tracking';
 import { StatusPill } from './src/components/StatusPill';
 import { VariantSelector } from './src/components/VariantSelector';
 import { UpdateNotice } from './src/components/UpdateNotice';
@@ -87,7 +88,6 @@ import {
   setBackgroundPreferredHour
 } from './src/domain/backgroundStatus';
 import {
-  createTrackedProduct,
   deleteAllLocalData,
   deleteTrackedProduct,
   deleteTrackedProducts,
@@ -111,7 +111,7 @@ import { checkAllActiveProducts, checkProductById } from './src/domain/checker';
 import { availableCheckPreferences, formatRelativeTime, formatSnapshotTime } from './src/domain/dates';
 import { getOnboardingState, markOnboardingCompleted } from './src/domain/onboarding';
 import { ensureNotificationPermission, openNotificationSettings } from './src/domain/notifications';
-import { fetchAndParseProduct, fetchTheDealVariantForSaving } from './src/domain/parser';
+import { fetchAndParseProduct } from './src/domain/parser';
 import { calculatePriceInsights } from './src/domain/priceInsights';
 import { formatPrice, parseTargetPriceInput } from './src/domain/price';
 import { priceBasisSuffix, verifyDiscoveryTrackingBasis } from './src/domain/priceBasis';
@@ -1160,7 +1160,8 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
   const [url, setUrl] = useState(initialUrl ?? '');
   const [parsedProduct, setParsedProduct] = useState<ParsedProduct | undefined>();
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<TrackingSaveState>({ phase: 'idle' });
+  const saving = saveState.phase === 'verifying' || saveState.phase === 'saving';
   const [error, setError] = useState<string | undefined>();
   const [checkPreference, setCheckPreference] = useState<CheckPreference>('daily');
   const [alertMode, setAlertMode] = useState<AlertMode>('price_drop');
@@ -1294,21 +1295,7 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
     });
   }, []);
 
-  async function persistTracking(productToSave: ParsedProduct) {
-    const id = await createTrackedProduct({
-      parsed: productToSave,
-      sourceUrl: normalizedUrl,
-      checkPreference,
-      alertMode,
-      targetPriceMinor: alertMode === 'target_price' ? targetPriceMinor : undefined,
-      minimumPriceDropMinor: alertMode === 'price_drop' ? parseTargetPriceInput(minimumPriceDrop) : undefined,
-      restockAlertEnabled,
-      folder,
-      category: categoryEdited ? productCategory : undefined,
-      categoryExcluded,
-      variant: productToSave.selectedVariant
-    });
-    setSaving(false);
+  function showTrackedProduct(id: number) {
     if (returnTab === 'opportunities') {
       Alert.alert(
         'Now tracking',
@@ -1323,42 +1310,31 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
     navigate({ name: 'detail', id });
   }
 
+  function showDuplicate(product: TrackedProduct) {
+    Alert.alert('Duplicate product',
+      '"' + product.title + '" is already in your watchlist' + (product.variant?.label ? ' (' + product.variant.label + ')' : '') + '.',
+      [
+        { text: 'Open product', onPress: () => navigate({ name: 'detail', id: product.id }) },
+        { text: 'Cancel', style: 'cancel' }
+      ]);
+  }
+
   async function saveProduct() {
-    if (!parsedProduct) {
-      return;
-    }
-    setSaving(true);
-    let productToSave = previewProduct ?? parsedProduct;
-    if (parsedProduct.siteKey === 'the_deal' && selectedVariant) {
-      const result = await fetchTheDealVariantForSaving(parsedProduct, toVariantSelection(selectedVariant));
-      if (!result.ok) {
-        setError(result.message);
-        setSaving(false);
-        return;
-      }
-      productToSave = { ...result.product, sourceMetadata: mergeProductMetadata(parsedProduct.sourceMetadata, result.product.sourceMetadata) };
-    }
-
-    const tracked = await listTrackedProducts();
-    const matches = findTrackingMatches(productToSave, tracked);
-
-    if (matches.exact) {
-      setSaving(false);
-      Alert.alert(
-        'Duplicate product',
-        `"${productToSave.title}" is already in your watchlist${matches.exact.variant?.label ? ` (${matches.exact.variant.label})` : ''}.`,
-        [
-          { text: 'Open product', onPress: () => navigate({ name: 'detail', id: matches.exact!.id }) },
-          { text: 'Cancel', style: 'cancel' }
-        ]
-      );
-      return;
-    }
-
-    await persistTracking(productToSave).catch(() => {
-      setSaving(false);
-      setError('Could not save this product. Please try again.');
-    });
+    if (!parsedProduct || saving) { return; }
+    if (trackingMatches?.exact) { showDuplicate(trackingMatches.exact); return; }
+    setError(undefined);
+    const productToSave = previewProduct ?? parsedProduct;
+    const result = await saveTracking({
+      parsed: productToSave, sourceUrl: normalizedUrl, checkPreference, alertMode,
+      targetPriceMinor: alertMode === 'target_price' ? targetPriceMinor : undefined,
+      minimumPriceDropMinor: alertMode === 'price_drop' ? parseTargetPriceInput(minimumPriceDrop) : undefined,
+      restockAlertEnabled, folder, category: categoryEdited ? productCategory : undefined,
+      categoryExcluded, variant: productToSave.selectedVariant
+    }, (phase) => setSaveState({ phase }));
+    setSaveState({ phase: 'settled', result });
+    if (result.kind === 'error') { setError(result.message); }
+    else if (result.kind === 'existing') { showDuplicate(result.product); }
+    else { showTrackedProduct(result.id); }
   }
 
   return (
@@ -2255,14 +2231,16 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const [searchError, setSearchError] = useState<string>();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResult, setSearchResult] = useState<ProductSearchResult>();
-  const [searchBusy, setSearchBusy] = useState(false);
+  const { feed: feedRequest, search: searchRequest, begin, queue, cancel, isBusy, pendingIntent } = useExploreRequests();
+  const searchBusy = searchRequest.phase === 'running';
+  const catalogBusy = feedRequest.phase === 'queued' || feedRequest.phase === 'running';
+  const loading = feedRequest.phase === 'queued' || (feedRequest.phase === 'running' && !feedRequest.published);
+  const refreshing = (feedRequest.phase === 'running' && feedRequest.intent === 'refresh') || (searchRequest.phase === 'running' && searchRequest.intent === 'refresh');
   const [searchRetailer, setSearchRetailer] = useState<SiteKey>();
-  const searchGeneration = useRef(0);
   const discoveryScroll = useRef(0);
   const savedDiscoveryScroll = useRef(0);
   const restoreScroll = useRef(false);
   const scopeCache = useRef(new Map<string, CachedDiscoveryScope>());
-  const autoLoadLock = useRef(false);
   const lastAutoLoadAt = useRef(0);
   const atBottom = useRef(false);
   const viewportHeight = useRef(0);
@@ -2276,8 +2254,6 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const personalized = useMemo(() => hasDiscoveryTasteProfile(tasteProfile), [tasteProfile]);
   const profileSummary = useMemo(() => discoveryTasteSummary(tasteProfile), [tasteProfile]);
   const hasTrackers = useMemo(() => trackedProducts.some((product) => product.isActive && !product.isArchived), [trackedProducts]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [trackingProductId, setTrackingProductId] = useState<string>();
   const [category, setCategory] = useState<DiscoveryCategory>();
   const [brand, setBrand] = useState<string>();
@@ -2287,8 +2263,6 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const [showFilters, setShowFilters] = useState(false);
   const [collectionId, setCollectionId] = useState<string>();
   const [batchLimit, setBatchLimit] = useState(24);
-  const [catalogBusy, setCatalogBusy] = useState(false);
-  const loadGeneration = useRef(0);
   const [catalog, setCatalog] = useState<DiscoveryCatalogResult>();
   const [discoveryVisibleCount, setDiscoveryVisibleCount] = useState(12);
   const [searchVisibleCount, setSearchVisibleCount] = useState(12);
@@ -2296,7 +2270,8 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const [compareGroupId, setCompareGroupId] = useState<string>();
   const [pendingProduct, setPendingProduct] = useState<{ listing: DiscoveryProduct; parsed: ParsedProduct }>();
   const [variantAttributes, setVariantAttributes] = useState<VariantAttributes>({});
-  const [savingVariant, setSavingVariant] = useState(false);
+  const [variantSaveState, setVariantSaveState] = useState<TrackingSaveState>({ phase: 'idle' });
+  const savingVariant = variantSaveState.phase === 'verifying' || variantSaveState.phase === 'saving';
   const [variantError, setVariantError] = useState<string>();
   const trackingBusy = useRef(false);
   const [maximumPrice, setMaximumPrice] = useState('');
@@ -2306,109 +2281,91 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
     if (active) { listTrackedProducts().then(setTrackedProducts).catch(() => {}); }
   }, [active]);
 
-  const load = useCallback(async (force = false) => {
-    if (!preferences || searchQuery) { return; }
-    const generation = ++loadGeneration.current;
-    const isCancelled = () => generation !== loadGeneration.current;
-    const scopeKey = `${category ?? 'watch'}|${retailer ?? ''}|${collectionId ?? ''}|${browseAll ? 'all' : ''}|${batchLimit}|${watchedCategoryKey}`;
-    const cached = force ? undefined : scopeCache.current.get(scopeKey);
-    if (cached && Date.now() - cached.cachedAt < DISCOVERY_SCOPE_TTL_MS) {
-      setCatalog({ products: cached.products, refreshedAt: cached.refreshedAt, stale: cached.stale, failedCollectionIds: cached.failedCollectionIds, sources: cached.sources, ...(cached.historyUnavailable ? { historyUnavailable: true } : {}) });
-      setCatalogBusy(false);
-      setCatalogState({ refreshedAt: cached.refreshedAt, stale: cached.stale });
-      setDiscoveryProducts(cached.products);
-      setLoading(false);
-      autoLoadLock.current = false;
-      return;
-    }
-    const tracked = await listTrackedProducts();
-    if (isCancelled()) { return; }
-    setTrackedProducts(tracked);
-    const update = (next: DiscoveryCatalogResult) => {
-      if (isCancelled()) { return; }
+  const load = useCallback(async (force = false, request: ExploreRequestLease = begin('feed', force ? 'refresh' : pendingIntent('feed'))) => {
+    if (!preferences || searchQuery) { request.cancel(); return; }
+    const scopeKey = [category ?? 'watch', retailer ?? '', collectionId ?? '', browseAll ? 'all' : '', batchLimit, watchedCategoryKey].join('|');
+    const update = (next: DiscoveryCatalogResult) => request.publish(() => {
       setCatalog(next);
-      setCatalogBusy(Boolean(next.refreshing));
       setDiscoveryProducts(next.products);
       setCatalogState({ refreshedAt: next.refreshedAt, stale: next.stale });
-      setLoading(false);
-    };
+    });
     try {
-      const result = await loadDiscoveryCatalog(undefined, { force, onUpdate: update, isCancelled, scope: {
+      const cached = force ? undefined : scopeCache.current.get(scopeKey);
+      if (cached && Date.now() - cached.cachedAt < DISCOVERY_SCOPE_TTL_MS) {
+        update({ products: cached.products, refreshedAt: cached.refreshedAt, stale: cached.stale, failedCollectionIds: cached.failedCollectionIds, sources: cached.sources, ...(cached.historyUnavailable ? { historyUnavailable: true } : {}) });
+        return;
+      }
+      const tracked = await listTrackedProducts();
+      if (!request.isCurrent()) { return; }
+      setTrackedProducts(tracked);
+      const result = await loadDiscoveryCatalog(undefined, { force, onUpdate: update, isCancelled: () => !request.isCurrent(), scope: {
         categories: category ? [category] : browseAll || retailer || collectionId ? [] : watchedCategoryKey ? watchedCategoryKey.split(',') as ShoppingCategory[] : watchlistCategories(tracked),
         siteKey: retailer, collectionId, limit: batchLimit
       } });
-      if (!isCancelled()) {
+      if (request.isCurrent()) {
         update(result);
         scopeCache.current.set(scopeKey, {
-          products: result.products,
-          refreshedAt: result.refreshedAt,
-          stale: result.stale,
-          sources: result.sources,
-          failedCollectionIds: result.failedCollectionIds,
-          historyUnavailable: result.historyUnavailable,
-          cachedAt: Date.now()
+          products: result.products, refreshedAt: result.refreshedAt, stale: result.stale, sources: result.sources,
+          failedCollectionIds: result.failedCollectionIds, historyUnavailable: result.historyUnavailable, cachedAt: Date.now()
         });
       }
-    } finally {
-      if (!isCancelled()) {
-        setCatalogBusy(false);
-        setLoading(false);
-        autoLoadLock.current = false;
+    } catch {
+      if (request.isCurrent()) {
+        const message = 'Could not refresh products. Your saved listings are still available.';
+        setNotice({ message });
+        request.fail(message);
       }
-    }
-  }, [preferences, category, retailer, collectionId, browseAll, batchLimit, searchQuery, watchedCategoryKey]);
+    } finally { request.finish(); }
+  }, [preferences, category, retailer, collectionId, browseAll, batchLimit, searchQuery, watchedCategoryKey, begin, pendingIntent]);
 
-  useEffect(() => { getDiscoveryPreferences().then(setPreferences).catch(() => setLoading(false)); }, []);
-  const cancelLoad = useCallback(() => { loadGeneration.current++; }, []);
-  useEffect(() => () => { searchGeneration.current++; }, []);
+  useEffect(() => { getDiscoveryPreferences().then(setPreferences).catch(() => cancel('feed')); }, [cancel]);
 
   async function runProductSearch(query: string, force = false, previous?: ProductSearchResult) {
-    const generation = ++searchGeneration.current;
-    const isCancelled = () => generation !== searchGeneration.current;
-    cancelLoad(); setCatalogBusy(false);
+    const request = begin('search', previous ? 'more' : force ? 'refresh' : 'initial');
+    cancel('feed');
     if (!searchQuery) { savedDiscoveryScroll.current = discoveryScroll.current; }
     if (query !== searchQuery) { setSearchResult(undefined); setSearchRetailer(undefined); setBrand(undefined); }
     setSearchInput(query);
-    setSearchQuery(query); setSearchBusy(true); setNotice(undefined); setSearchError(undefined);
+    setSearchQuery(query); setNotice(undefined); setSearchError(undefined);
     if (!previous) { setSearchVisibleCount(12); scrollRef.current?.scrollTo({ y: 0, animated: false }); atBottom.current = false; }
-    const update = (result: ProductSearchResult) => { if (!isCancelled()) { setSearchResult(result); } };
+    const update = (result: ProductSearchResult) => request.publish(() => setSearchResult(result));
     try {
       const tracked = await listTrackedProducts();
-      if (isCancelled()) { return; }
+      if (!request.isCurrent()) { return; }
       setTrackedProducts(tracked);
-      update(await loadProductSearch(query, { force, previous, loadMore: Boolean(previous), isCancelled, onUpdate: update }));
-    } catch { if (!isCancelled()) { setNotice({ message: 'Search could not finish. Pull down to retry; saved matches remain available.' }); } }
-    finally { if (!isCancelled()) { setSearchBusy(false); } }
+      update(await loadProductSearch(query, { force, previous, loadMore: Boolean(previous), isCancelled: () => !request.isCurrent(), onUpdate: update }));
+    } catch {
+      if (request.isCurrent()) {
+        const message = 'Search could not finish. Pull down to retry; saved matches remain available.';
+        setNotice({ message }); request.fail(message);
+      }
+    } finally { request.finish(); }
   }
 
   function submitSearch(value = searchInput) {
     const normalized = normalizeSearchQuery(value);
-    if (!buildSearchRequests(normalized).length) {
-      setSearchError('Enter at least two letters or numbers.');
-      return;
-    }
+    if (!buildSearchRequests(normalized).length) { setSearchError('Enter at least two letters or numbers.'); return; }
     runProductSearch(normalized).catch(() => undefined);
   }
 
   function clearProductSearch() {
-    searchGeneration.current++; setSearchBusy(false); setSearchQuery(''); setSearchInput(''); setSearchError(undefined); setSearchResult(undefined); setSearchRetailer(undefined);
+    cancel('search');
+    if (searchQuery) { queue('feed', 'initial'); }
+    setSearchQuery(''); setSearchInput(''); setSearchError(undefined); setSearchResult(undefined); setSearchRetailer(undefined);
     restoreScroll.current = true;
     atBottom.current = false;
   }
 
   useEffect(() => {
-    load().catch(() => setNotice({ message: 'Could not refresh products. Pull to try again.' })).finally(() => setLoading(false));
-    return cancelLoad;
-  }, [load, cancelLoad]);
+    if (!preferences || searchQuery) { return; }
+    const request = begin('feed', pendingIntent('feed'));
+    load(false, request);
+    return request.cancel;
+  }, [load, preferences, searchQuery, begin, pendingIntent, feedRequest.revision]);
 
   async function refresh() {
-    setRefreshing(true);
-    if (searchQuery) {
-      try { await runProductSearch(searchQuery, true); } finally { setRefreshing(false); }
-      return;
-    }
-    try { await load(true); } catch { setNotice({ message: 'Could not refresh products. Your saved listings are still available.' }); }
-    finally { setRefreshing(false); }
+    if (searchQuery) { await runProductSearch(searchQuery, true); }
+    else { await load(true); }
   }
 
   const dismissedIds = useMemo(() => {
@@ -2501,23 +2458,20 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
    */
   function maybeLoadMore() {
     const now = Date.now();
-    if (autoLoadLock.current || now - lastAutoLoadAt.current < 700) { return; }
+    if (now - lastAutoLoadAt.current < 700) { return; }
     lastAutoLoadAt.current = now;
     if (searchQuery) {
-      if (searchBusy) { return; }
+      if (isBusy('search')) { return; }
       if (searchVisibleCount < displayGroups.length) {
         setSearchVisibleCount((count) => count + 12);
         return;
       }
       if (searchResult?.sources.some((source) => source.nextUrl)) {
-        autoLoadLock.current = true;
-        runProductSearch(searchQuery, false, searchResult)
-          .catch(() => undefined)
-          .finally(() => { autoLoadLock.current = false; });
+        runProductSearch(searchQuery, false, searchResult).catch(() => undefined);
       }
       return;
     }
-    if (loading || catalogBusy) { return; }
+    if (isBusy('feed')) { return; }
     if (discoveryVisibleCount < displayGroups.length) {
       setDiscoveryVisibleCount((count) => count + 12);
       return;
@@ -2528,14 +2482,12 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
     // itself, so continuing to fetch more of that scope is correct.
     if (brand || maximumPrice.trim()) { return; }
     if (hasMoreListings) {
-      autoLoadLock.current = true;
+      queue('feed', 'more');
       setBatchLimit((current) => current + 24);
     }
   }
   maybeLoadMoreRef.current = maybeLoadMore;
 
-  useEffect(() => { if (!searchBusy) { autoLoadLock.current = false; } }, [searchBusy]);
-  useEffect(() => { if (!catalogBusy) { autoLoadLock.current = false; } }, [catalogBusy]);
   useEffect(() => {
     if (!searchBusy && searchQuery && atBottom.current) { maybeLoadMoreRef.current(); }
   }, [searchBusy, searchQuery]);
@@ -2559,14 +2511,14 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   function selectDepartment(selected: DiscoveryCategory) {
     const deselect = selected === category && !retailer && !collectionId;
     const nextCategory = deselect ? undefined : selected;
-    if (!scopeIsCached(nextCategory)) { setLoading(true); }
+    if (!scopeIsCached(nextCategory)) { queue('feed', 'initial'); }
     resetBrowse();
     if (!deselect) { setCategory(selected); }
     setBrowseAll(false);
   }
   function clearFilters() {
     setCategory(undefined); setBrand(undefined); setRetailer(undefined); setSearchRetailer(undefined); setCollectionId(undefined); setMaximumPrice('');
-    if (!searchQuery && !scopeIsCached(undefined)) { setLoading(true); }
+    if (!searchQuery && !scopeIsCached(undefined)) { queue('feed', 'initial'); }
   }
   function applyFilters(next: SearchFilters) {
     const scopeChanged = next.category !== category || next.siteKey !== (searchQuery ? searchRetailer : retailer);
@@ -2577,7 +2529,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
     else {
       if (next.siteKey !== retailer) { setCollectionId(undefined); }
       setRetailer(next.siteKey);
-      if (scopeChanged && !scopeIsCached(next.category, next.siteKey)) { setLoading(true); }
+      if (scopeChanged && !scopeIsCached(next.category, next.siteKey)) { queue('feed', 'initial'); }
     }
   }
   async function handleDismissGroup(group: DiscoveryProductGroup) {
@@ -2619,7 +2571,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
         return;
       }
 
-      const id = await createTrackedProduct({
+      const outcome = await saveTracking({
         parsed: verified,
         sourceUrl: product.url,
         brand: product.brand === 'Other brands' ? undefined : product.brand,
@@ -2628,9 +2580,11 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
         alertMode: 'price_drop',
         restockAlertEnabled: true
       });
-      setTrackedProducts(await listTrackedProducts());
-      setNotice({ message: `Tracking ${result.product.title}`, trackedId: id });
-      await markDiscoveryProductsSeen([product.id]);
+      if (outcome.kind === 'error') { setNotice({ message: outcome.message }); return; }
+      if (outcome.kind === 'existing') { navigate({ name: 'detail', id: outcome.product.id }); return; }
+      setNotice({ message: `Tracking ${result.product.title}`, trackedId: outcome.id });
+      listTrackedProducts().then(setTrackedProducts).catch(() => undefined);
+      markDiscoveryProductsSeen([product.id]).catch(() => undefined);
     } catch { setNotice({ message: 'Could not save this product. Please try again.' }); }
     finally { trackingBusy.current = false; setTrackingProductId(undefined); }
   }
@@ -2659,28 +2613,23 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 
   async function saveVariant() {
     if (!pendingProduct || !selectedVariant || savingVariant) { return; }
-    setSavingVariant(true);
-    try {
-      let parsed: ParsedProduct = { ...pendingProduct.parsed, imageUrl: selectedVariant.imageUrl ?? pendingProduct.parsed.imageUrl,
-        priceMinor: selectedVariant.priceMinor, currency: selectedVariant.currency ?? pendingProduct.parsed.currency,
-        availability: selectedVariant.availability, sku: selectedVariant.sku ?? pendingProduct.parsed.sku,
-        selectedVariant: { ...toVariantSelection(selectedVariant), label: selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ') ?? selectedVariant.label } };
-      if (parsed.siteKey === 'the_deal') {
-        const result = await fetchTheDealVariantForSaving(parsed, toVariantSelection(selectedVariant));
-        if (!result.ok) { setVariantError(result.message); return; }
-        parsed = result.product;
-      }
-      const existing = (await listTrackedProducts()).find((item) => cleanUrl(item.canonicalUrl || item.url) === cleanUrl(parsed.canonicalUrl || pendingProduct.listing.url) && item.variant?.id === selectedVariant.id);
-      const id = existing?.id ?? await createTrackedProduct({ parsed, sourceUrl: pendingProduct.listing.url,
-        brand: pendingProduct.listing.brand === 'Other brands' ? undefined : pendingProduct.listing.brand,
-        category: Object.prototype.hasOwnProperty.call(SHOPPING_CATEGORY_LABELS, pendingProduct.listing.category) ? pendingProduct.listing.category as ShoppingCategory : undefined,
-        variant: parsed.selectedVariant, checkPreference: availableCheckPreferences(parsed.siteKey)[0] ?? 'daily', alertMode: 'price_drop', restockAlertEnabled: true });
-      setTrackedProducts(await listTrackedProducts());
-      setNotice({ message: existing ? 'You are already tracking this option.' : `Tracking ${parsed.selectedVariant?.label ?? selectedVariant.label}`, trackedId: id });
-      await markDiscoveryProductsSeen([pendingProduct.listing.id]);
-      setPendingProduct(undefined);
-    } catch { setVariantError('Could not save this option. Please try again.'); }
-    finally { setSavingVariant(false); }
+    setVariantError(undefined);
+    const outcome = await saveTracking({
+      parsed: pendingProduct.parsed, sourceUrl: pendingProduct.listing.url,
+      variant: { ...toVariantSelection(selectedVariant), label: selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ') ?? selectedVariant.label },
+      brand: pendingProduct.listing.brand === 'Other brands' ? undefined : pendingProduct.listing.brand,
+      category: Object.prototype.hasOwnProperty.call(SHOPPING_CATEGORY_LABELS, pendingProduct.listing.category) ? pendingProduct.listing.category as ShoppingCategory : undefined,
+      checkPreference: availableCheckPreferences(pendingProduct.parsed.siteKey)[0] ?? 'daily',
+      alertMode: 'price_drop', restockAlertEnabled: true
+    }, (phase) => setVariantSaveState({ phase }));
+    setVariantSaveState({ phase: 'settled', result: outcome });
+    if (outcome.kind === 'error') { setVariantError(outcome.message); return; }
+    const id = outcome.kind === 'existing' ? outcome.product.id : outcome.id;
+    setPendingProduct(undefined);
+    setNotice({ message: outcome.kind === 'existing' ? 'You are already tracking this option.' : 'Tracking ' + (selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ') ?? selectedVariant.label), trackedId: id });
+    // Saving has succeeded; a feedback/read failure must not invite another save.
+    listTrackedProducts().then(setTrackedProducts).catch(() => undefined);
+    markDiscoveryProductsSeen([pendingProduct.listing.id]).catch(() => undefined);
   }
 
   return (
@@ -2824,10 +2773,10 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
                   </View>
                   <Pressable accessibilityRole="button" accessibilityLabel={category || browseAll || retailer || collectionId ? 'Show watchlist picks' : 'Show all products'} onPress={() => {
                     if (category || browseAll || retailer || collectionId) {
-                      if (!scopeIsCached(undefined)) { setLoading(true); }
+                      if (!scopeIsCached(undefined)) { queue('feed', 'initial'); }
                       resetBrowse(); setBrowseAll(false);
                     } else {
-                      if (!scopeIsCached(undefined, undefined, undefined, true)) { setLoading(true); }
+                      if (!scopeIsCached(undefined, undefined, undefined, true)) { queue('feed', 'initial'); }
                       resetBrowse(); setBrowseAll(true);
                     }
                   }} style={styles.discoveryToolbarAction}>
@@ -2879,7 +2828,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
         </View>
       </ScrollView>
 
-      <DiscoveryBrowseSheet visible={showSources} sources={catalog?.sources} onClose={() => setShowSources(false)} onCategory={(selected) => { if (!scopeIsCached(selected)) { setLoading(true); } resetBrowse(); setCategory(selected); setBrowseAll(false); setShowSources(false); }} onRetailer={(selected) => { if (!scopeIsCached(undefined, selected, undefined, true)) { setLoading(true); } resetBrowse(); setRetailer(selected); setBrowseAll(true); setShowSources(false); }} onCollection={(source) => { if (!scopeIsCached(undefined, source.siteKey, source.id, true)) { setLoading(true); } resetBrowse(); setCollectionId(source.id); setRetailer(source.siteKey); setBrowseAll(true); setShowSources(false); }} />
+      <DiscoveryBrowseSheet visible={showSources} sources={catalog?.sources} onClose={() => setShowSources(false)} onCategory={(selected) => { if (!scopeIsCached(selected)) { queue('feed', 'initial'); } resetBrowse(); setCategory(selected); setBrowseAll(false); setShowSources(false); }} onRetailer={(selected) => { if (!scopeIsCached(undefined, selected, undefined, true)) { queue('feed', 'initial'); } resetBrowse(); setRetailer(selected); setBrowseAll(true); setShowSources(false); }} onCollection={(source) => { if (!scopeIsCached(undefined, source.siteKey, source.id, true)) { queue('feed', 'initial'); } resetBrowse(); setCollectionId(source.id); setRetailer(source.siteKey); setBrowseAll(true); setShowSources(false); }} />
       <SearchFilterSheet
         visible={showFilters}
         filters={filterSelection}
