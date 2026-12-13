@@ -74,6 +74,7 @@ The site registry is `src/domain/sites.ts`. It controls hostnames, enabled statu
 - The preferred-time presets are Morning (9:00 AM), Afternoon (2:00 PM), and Evening (8:00 PM); selecting one saves and reschedules immediately.
 - First-launch onboarding asks for notification permission and battery-optimization configuration. Both steps can be skipped and the overlay is stored as completed.
 - Android hardware back navigation is handled within the manual route stack.
+- Settings includes **View Qeemat on GitHub**, which opens the project repository in the device's browser.
 
 ### Responsive layout
 

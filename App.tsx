@@ -3149,6 +3149,13 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
         </View>
       </View>
       <PrimaryButton
+        label="View Qeemat on GitHub"
+        variant="outline"
+        onPress={() => Linking.openURL('https://github.com/AdamJeddy/Qeemat').catch(() => {
+          Alert.alert('Could not open GitHub', 'Please try again in a moment.');
+        })}
+      />
+      <PrimaryButton
         label="Delete all local data"
         variant="danger"
         onPress={() =>
