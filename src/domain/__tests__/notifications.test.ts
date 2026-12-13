@@ -87,6 +87,21 @@ describe('variant notifications', () => {
     expect(NativeModules.QeematNotifications.notifyPriceAlert).not.toHaveBeenCalled();
   });
 
+  it('sends one restock alert for a Salomon size first tracked without a price', async () => {
+    const tracker = { ...product, siteKey: 'salomon_gcc' as const, currentPriceMinor: undefined, restockAlertEnabled: true };
+    const unavailable = { ...outOfStock, siteKey: 'salomon_gcc' as const };
+    const restocked = { ...unavailable, availability: 'in_stock' as const, priceMinor: 45000 };
+    await maybeNotifyForCheck(tracker, unavailable, undefined, undefined, 'out_of_stock');
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).not.toHaveBeenCalled();
+
+    await maybeNotifyForCheck(tracker, restocked, undefined, restocked.priceMinor, 'out_of_stock');
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).toHaveBeenCalledWith(
+      'Back in stock', 'Example sneaker (Size: EU 43) is available again.', 7
+    );
+    await maybeNotifyForCheck(tracker, restocked, restocked.priceMinor, restocked.priceMinor, 'in_stock');
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).toHaveBeenCalledTimes(1);
+  });
+
   it('does not repeat a target-price alert while a product remains out of stock', async () => {
     await maybeNotifyForCheck(
       { ...product, alertMode: 'target_price', targetPriceMinor: 10000 },

@@ -2,7 +2,8 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 );
 
-import { createTrackedProductIfMissing, deleteAllLocalData, listActivityEvents, listSnapshots, listTrackedProducts } from '../database';
+import { createTrackedProductIfMissing, deleteAllLocalData, listActivityEvents, listSnapshots, listTrackedProducts, recordSuccessfulCheck } from '../database';
+import { saveTracking } from '../../domain/tracking';
 import type { ProductDraft } from '../../domain/types';
 
 const draft: ProductDraft = {
@@ -35,5 +36,27 @@ describe('atomic tracker creation', () => {
     const outcomes = await Promise.all([createTrackedProductIfMissing(input), createTrackedProductIfMissing(input)]);
     expect(outcomes.map((outcome) => outcome.kind)).toEqual(['created', 'existing']);
     expect((await listTrackedProducts())[0].variant).toEqual(variant);
+  });
+
+  it('keeps a new unavailable Salomon size price-free until that exact size restocks', async () => {
+    const url = 'https://salomongcc.com/products/shoe';
+    const variant = { id: 'source-43', label: 'Size: 43', attributes: [{ name: 'Size', value: '43' }] };
+    const input: ProductDraft = {
+      ...draft, sourceUrl: url, variant, restockAlertEnabled: true,
+      parsed: { ...draft.parsed, siteKey: 'salomon_gcc', canonicalUrl: url,
+        variants: [{ ...variant, availability: 'out_of_stock', priceMinor: 45500 }] }
+    };
+    expect((await saveTracking(input)).kind).toBe('created');
+    expect((await saveTracking(input)).kind).toBe('existing');
+    const [tracked] = await listTrackedProducts();
+    expect(tracked).toEqual(expect.objectContaining({ variant, lastAvailability: 'out_of_stock', restockAlertEnabled: true }));
+    expect(tracked.currentPriceMinor).toBeUndefined();
+    expect((await listSnapshots(tracked.id))[0].priceMinor).toBeUndefined();
+    expect(await listActivityEvents()).toHaveLength(0);
+
+    await recordSuccessfulCheck(tracked, { ...input.parsed, selectedVariant: variant, availability: 'in_stock', priceMinor: 44000 }, 'background');
+    expect((await listTrackedProducts())[0]).toEqual(expect.objectContaining({
+      variant, currentPriceMinor: 44000, lastAvailability: 'in_stock'
+    }));
   });
 });

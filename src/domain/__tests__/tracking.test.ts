@@ -90,6 +90,28 @@ describe('saveTracking', () => {
     expect(phase.mock.calls.map(([value]) => value)).toEqual(['verifying', 'saving']);
   });
 
+  it.each([undefined, 12000])('saves an out-of-stock Salomon size without using its advertised price (%s)', async (priceMinor) => {
+    const unavailable = { ...option, availability: 'out_of_stock' as const, priceMinor };
+    const input = draft({ siteKey: 'salomon_gcc', variants: [unavailable] });
+    input.variant = option;
+    input.restockAlertEnabled = true;
+
+    expect(await saveTracking(input)).toEqual({ kind: 'created', id: 10 });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      restockAlertEnabled: true,
+      variant: expect.objectContaining({ id: option.id }),
+      parsed: expect.objectContaining({ availability: 'out_of_stock', priceMinor: undefined })
+    }));
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unadvertised Salomon size even when another out-of-stock size is present', async () => {
+    const input = draft({ siteKey: 'salomon_gcc', variants: [{ ...option, availability: 'out_of_stock' }] });
+    input.variant = { ...option, id: 'missing-size' };
+    expect(await saveTracking(input)).toEqual({ kind: 'error', message: expect.any(String) });
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('returns a retailer verification failure without creating a tracker', async () => {
     const input = draft({ siteKey: 'the_deal', variants: [option] });
     input.variant = option;

@@ -204,6 +204,40 @@ describe('AddScreen', () => {
     create.mockRestore();
   });
 
+  it.each([false, true])('tracks an unavailable Salomon size with restock alerts (whole page out of stock: %s)', async (allOutOfStock) => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing').mockResolvedValue({ kind: 'created', id: 106 });
+    const url = 'https://salomongcc.com/products/aero-blaze-2';
+    const unavailable = { id: '46178301018368', label: 'Color: White · Size (UK): 8', attributes: [{ name: 'Color', value: 'White' }, { name: 'Size (UK)', value: '8' }], priceMinor: 45500, currency: 'AED', availability: 'out_of_stock' };
+    mockFetchAndParseProduct.mockResolvedValueOnce({ ok: true, product: {
+      siteKey: 'salomon_gcc', title: 'AERO BLAZE 2', canonicalUrl: url,
+      priceMinor: allOutOfStock ? undefined : 45500, currency: 'AED', availability: allOutOfStock ? 'out_of_stock' : 'in_stock',
+      variants: [unavailable, { ...unavailable, id: '46178301051136', attributes: [{ name: 'Color', value: 'White' }, { name: 'Size (UK)', value: '8.5' }], availability: allOutOfStock ? 'out_of_stock' : 'in_stock' }]
+    } });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<AddScreen initialUrl={url} shareEventId={1} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(tree!.root.findByProps({ label: 'Confirm Tracking' }).props.disabled).toBe(true);
+      const pressOption = (label: string) => tree!.root.findAll((node) => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')[0];
+      act(() => pressOption(allOutOfStock ? 'Color White, out of stock' : 'Color White').props.onPress());
+      const size = pressOption('Size (UK) 8, out of stock');
+      expect(size.props.disabled).toBe(false);
+      act(() => size.props.onPress());
+      expect(tree!.root.findByProps({ label: 'Confirm Tracking' }).props.disabled).toBe(false);
+      await act(async () => { await tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress(); });
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({
+        restockAlertEnabled: true, variant: expect.objectContaining({ id: unavailable.id, attributes: unavailable.attributes }),
+        parsed: expect.objectContaining({ availability: 'out_of_stock', priceMinor: undefined })
+      }));
+      expect(navigate).toHaveBeenCalledWith({ name: 'detail', id: 106 });
+    } finally {
+      await act(async () => tree?.unmount());
+      create.mockRestore();
+      listTracked.mockRestore();
+    }
+  });
+
   it('automatically finds a product when its URL is shared to the app', async () => {
     const navigate = jest.fn();
     mockFetchAndParseProduct.mockResolvedValueOnce({
@@ -1370,10 +1404,14 @@ describe('OpportunityScreen', () => {
     await act(async () => tree!.unmount());
   });
 
-  it.each(['created', 'existing'] as const)('tracks the selected Explore source option with its exact identity and a friendly label (%s)', async (outcome) => {
+  it.each([
+    ['created', 'decathlon_uae', 'in_stock'], ['existing', 'decathlon_uae', 'in_stock'],
+    ['created', 'salomon_gcc', 'out_of_stock'], ['existing', 'salomon_gcc', 'out_of_stock']
+  ] as const)('tracks the selected Explore source option with its exact identity and a friendly label (%s, %s, %s)', async (outcome, siteKey, availability) => {
     jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
-    const listing = makeProduct({ id: 'decathlon_uae:option-shoe', siteKey: 'decathlon_uae', title: 'Brand Source Running Shoe', url: 'https://decathlon.ae/products/source-shoe' });
-    const variantUrl = 'https://decathlon.ae/products/source-shoe?variant=source-43';
+    const url = siteKey === 'salomon_gcc' ? 'https://salomongcc.com/products/source-shoe' : 'https://decathlon.ae/products/source-shoe';
+    const listing = makeProduct({ id: `${siteKey}:option-shoe`, siteKey, title: 'Brand Source Running Shoe', url });
+    const variantUrl = `${url}?variant=source-43`;
     const selected = { id: 'source-43', label: 'EU 43', url: variantUrl, attributes: [{ name: 'Model code', value: 'M43' }, { name: 'Size', value: 'EU 43' }] };
     const existing = makeTrackedProduct({ id: 83, title: listing.title, siteKey: listing.siteKey, url: listing.url, canonicalUrl: listing.url, currentPriceMinor: 9900, variant: selected });
     const create = jest.spyOn(require('./src/data/database'), 'createTrackedProductIfMissing')
@@ -1384,7 +1422,7 @@ describe('OpportunityScreen', () => {
       siteKey: listing.siteKey, canonicalUrl: listing.url, title: listing.title,
       priceMinor: 7000, currency: 'AED', availability: 'in_stock', variants: [
         { id: 'source-42', label: 'Model code: M42 · Size: EU 42', attributes: [{ name: 'Model code', value: 'M42' }, { name: 'Size', value: 'EU 42' }], priceMinor: 8900, currency: 'AED', availability: 'in_stock' },
-        { ...selected, label: 'Model code: M43 · Size: EU 43', priceMinor: 9900, currency: 'AED', availability: 'in_stock' }
+        { ...selected, label: 'Model code: M43 · Size: EU 43', priceMinor: 9900, currency: 'AED', availability }
       ]
     } });
     mockMarkDiscoveryProductsSeen.mockClear();
@@ -1402,9 +1440,11 @@ describe('OpportunityScreen', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       sourceUrl: listing.url,
+      restockAlertEnabled: true,
       variant: expect.objectContaining({ id: 'source-43', url: variantUrl, label: 'EU 43', attributes: selected.attributes }),
       parsed: expect.objectContaining({
-        priceMinor: 9900,
+        priceMinor: availability === 'out_of_stock' ? undefined : 9900,
+        availability,
         selectedVariant: expect.objectContaining({ id: 'source-43', url: variantUrl, label: 'EU 43' })
       })
     }));
