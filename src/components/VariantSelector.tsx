@@ -11,10 +11,11 @@ type VariantSelectorProps = {
   variants: ProductVariant[];
   selectedAttributes: VariantAttributes;
   onSelect: (name: string, value: string) => void;
+  allowOutOfStock?: boolean;
 };
 
-export function VariantSelector({ variants, selectedAttributes, onSelect }: VariantSelectorProps) {
-  const groups = getVariantOptionGroups(variants);
+export function VariantSelector({ variants, selectedAttributes, onSelect, allowOutOfStock = false }: VariantSelectorProps) {
+  const groups = getVariantOptionGroups(variants, allowOutOfStock);
   const [groupWidths, setGroupWidths] = useState<Record<string, number>>({});
 
   return (
@@ -39,7 +40,7 @@ export function VariantSelector({ variants, selectedAttributes, onSelect }: Vari
                 <Pressable
                   key={option.value}
                   accessibilityRole="button"
-                  accessibilityLabel={`${group.name} ${option.value}`}
+                  accessibilityLabel={`${group.name} ${option.value}${option.outOfStock ? ', out of stock' : ''}`}
                   accessibilityState={{ selected, disabled: option.disabled }}
                   disabled={option.disabled}
                   onPress={() => onSelect(group.name, option.value)}
@@ -54,7 +55,7 @@ export function VariantSelector({ variants, selectedAttributes, onSelect }: Vari
                   <AppText weight="medium" style={[styles.optionText, selected && styles.optionTextSelected, option.disabled && styles.optionTextDisabled]}>
                     {option.value}
                   </AppText>
-                  {option.disabled ? <AppText muted style={styles.unavailable}>Unavailable</AppText> : null}
+                  {option.outOfStock ? <AppText muted style={styles.unavailable}>{option.disabled ? 'Unavailable' : 'Out of stock'}</AppText> : null}
                 </Pressable>
               );
             })}

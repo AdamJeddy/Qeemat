@@ -1,13 +1,18 @@
-import { ProductVariant, VariantAttribute, VariantSelection } from './types';
+import { ProductVariant, SiteKey, VariantAttribute, VariantSelection } from './types';
 
 export type VariantAttributes = Record<string, string>;
 
 export type VariantOptionGroup = {
   name: string;
-  values: Array<{ value: string; disabled: boolean }>;
+  values: Array<{ value: string; disabled: boolean; outOfStock: boolean }>;
 };
 
-export function getVariantOptionGroups(variants: ProductVariant[]): VariantOptionGroup[] {
+/** Salomon exposes stable size IDs and stock even for unavailable options. */
+export function canTrackOutOfStockVariants(siteKey?: SiteKey): boolean {
+  return siteKey === 'salomon_gcc';
+}
+
+export function getVariantOptionGroups(variants: ProductVariant[], allowOutOfStock = false): VariantOptionGroup[] {
   const names = uniqueAttributeNames(variants);
 
   return names.map((name) => {
@@ -16,8 +21,12 @@ export function getVariantOptionGroups(variants: ProductVariant[]): VariantOptio
       name,
       values: values.map((value) => ({
         value,
-        disabled: !variants.some((variant) =>
+        outOfStock: !variants.some((variant) =>
           variant.availability !== 'out_of_stock' &&
+          getAttributeValue(variant.attributes, name) === value
+        ),
+        disabled: !variants.some((variant) =>
+          (allowOutOfStock || variant.availability !== 'out_of_stock') &&
           getAttributeValue(variant.attributes, name) === value
         )
       }))
@@ -29,7 +38,8 @@ export function updateSelectedVariantAttributes(
   variants: ProductVariant[],
   selected: VariantAttributes,
   name: string,
-  value: string
+  value: string,
+  allowOutOfStock = false
 ): VariantAttributes {
   const next = { ...selected, [name]: value };
 
@@ -39,7 +49,7 @@ export function updateSelectedVariantAttributes(
     }
 
     const matchesCurrentSelection = variants.some(
-      (variant) => variant.availability !== 'out_of_stock' && matchesAttributes(variant.attributes, next)
+      (variant) => (allowOutOfStock || variant.availability !== 'out_of_stock') && matchesAttributes(variant.attributes, next)
     );
     if (!matchesCurrentSelection) {
       delete next[attributeName];
@@ -49,10 +59,10 @@ export function updateSelectedVariantAttributes(
   return next;
 }
 
-export function resolveSelectedVariant(variants: ProductVariant[], selected: VariantAttributes): ProductVariant | undefined {
+export function resolveSelectedVariant(variants: ProductVariant[], selected: VariantAttributes, allowOutOfStock = false): ProductVariant | undefined {
   return variants.find(
     (variant) =>
-      variant.availability !== 'out_of_stock' &&
+      (allowOutOfStock || variant.availability !== 'out_of_stock') &&
       variant.attributes.length === Object.keys(selected).length &&
       matchesAttributes(variant.attributes, selected)
   );

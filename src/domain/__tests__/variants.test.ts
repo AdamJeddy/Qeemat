@@ -1,4 +1,5 @@
 import {
+  canTrackOutOfStockVariants,
   findTrackedVariant,
   getVariantOptionGroups,
   resolveSelectedVariant,
@@ -51,8 +52,8 @@ describe('variant selection', () => {
     const size = groups.find((group) => group.name === 'Size');
 
     expect(size?.values).toEqual([
-      { value: 'EU 42', disabled: false },
-      { value: 'EU 43', disabled: false }
+      { value: 'EU 42', disabled: false, outOfStock: false },
+      { value: 'EU 43', disabled: false, outOfStock: false }
     ]);
   });
 
@@ -74,7 +75,21 @@ describe('variant selection', () => {
 
     const size = getVariantOptionGroups(unavailableVariants).find((group) => group.name === 'Size');
 
-    expect(size?.values).toContainEqual({ value: 'EU 44', disabled: true });
+    expect(size?.values).toContainEqual({ value: 'EU 44', disabled: true, outOfStock: true });
+  });
+
+  it('allows exact out-of-stock options for Salomon restock tracking while retaining stock labels', () => {
+    expect(canTrackOutOfStockVariants('salomon_gcc')).toBe(true);
+    expect(canTrackOutOfStockVariants('the_deal')).toBe(false);
+    expect(canTrackOutOfStockVariants()).toBe(false);
+    const unavailable = [variants[1]];
+    expect(getVariantOptionGroups(unavailable, true).find((group) => group.name === 'Size')?.values)
+      .toEqual([{ value: 'EU 43', disabled: false, outOfStock: true }]);
+    const selected = updateSelectedVariantAttributes(variants, { Colour: 'Black', Size: 'EU 42' }, 'Size', 'EU 43', true);
+    expect(selected).toEqual({ Colour: 'Black', Size: 'EU 43' });
+    expect(resolveSelectedVariant(variants, selected, true)).toEqual(variants[1]);
+    expect(resolveSelectedVariant(variants, { Colour: 'White', Size: 'EU 42' }, true)).toBeUndefined();
+    expect(resolveSelectedVariant(variants, { Size: 'EU 43' }, true)).toBeUndefined();
   });
 
   it('clears an incompatible selection when another attribute changes', () => {

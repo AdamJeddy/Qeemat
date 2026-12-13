@@ -128,7 +128,7 @@ import {
   WatchlistSort
 } from './src/domain/watchlist';
 import { findTrackingMatches, trackingOptionLabel, TrackingMatch } from './src/domain/duplicates';
-import { resolveSelectedVariant, toVariantSelection, updateSelectedVariantAttributes, VariantAttributes } from './src/domain/variants';
+import { canTrackOutOfStockVariants, resolveSelectedVariant, toVariantSelection, updateSelectedVariantAttributes, VariantAttributes } from './src/domain/variants';
 import {
   DISCOVERY_CATEGORY_LABELS,
   discoveryFeedbackId,
@@ -1226,9 +1226,10 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
   const detectedSite = useMemo(() => detectSupportedSite(normalizedUrl), [normalizedUrl]);
   const targetPriceMinor = parseTargetPriceInput(targetPrice);
   const variants = useMemo(() => parsedProduct?.variants ?? [], [parsedProduct]);
+  const allowOutOfStock = canTrackOutOfStockVariants(parsedProduct?.siteKey);
   const selectedVariant = useMemo(
-    () => resolveSelectedVariant(variants, selectedVariantAttributes),
-    [variants, selectedVariantAttributes]
+    () => resolveSelectedVariant(variants, selectedVariantAttributes, allowOutOfStock),
+    [variants, selectedVariantAttributes, allowOutOfStock]
   );
   const selectedCurrency = selectedVariant?.currency ?? parsedProduct?.currency ?? 'AED';
   const previewProduct = useMemo(() => {
@@ -1239,7 +1240,8 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
     return {
       ...parsedProduct,
       imageUrl: selectedVariant.imageUrl ?? parsedProduct.imageUrl,
-      priceMinor: selectedVariant.priceMinor,
+      priceMinor: selectedVariant.availability === 'out_of_stock' ? undefined : selectedVariant.priceMinor,
+      rawPriceText: selectedVariant.availability === 'out_of_stock' ? undefined : parsedProduct.rawPriceText,
       currency: selectedVariant.currency ?? parsedProduct.currency,
       availability: selectedVariant.availability,
       sku: selectedVariant.sku ?? parsedProduct.sku,
@@ -1441,12 +1443,14 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
                 </AppText>
                 <VariantSelector
                   variants={variants}
+                  allowOutOfStock={allowOutOfStock}
                   selectedAttributes={selectedVariantAttributes}
                   onSelect={(name, value) =>
-                    setSelectedVariantAttributes((current) => updateSelectedVariantAttributes(variants, current, name, value))
+                    setSelectedVariantAttributes((current) => updateSelectedVariantAttributes(variants, current, name, value, allowOutOfStock))
                   }
                 />
-                {!selectedVariant ? <AppText muted style={styles.variantHint}>Select an available option to continue.</AppText> : null}
+                {!selectedVariant ? <AppText muted style={styles.variantHint}>{allowOutOfStock ? 'Select an option to continue.' : 'Select an available option to continue.'}</AppText> : null}
+                {selectedVariant?.availability === 'out_of_stock' ? <AppText muted style={styles.variantHint}>This option is out of stock. Enable back-in-stock alerts below to be notified when it returns.</AppText> : null}
               </View>
             ) : (
               <AppText muted style={styles.variantHint}>No selectable options found. This product will be tracked at page level.</AppText>
@@ -2436,7 +2440,8 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const selectedCollection = DISCOVERY_SOURCE_MAPS.find((source) => source.id === collectionId);
   const hasMoreListings = !searchQuery && !collectionId && selectDiscoveryCollections({ categories: category ? [category] : browseAll || retailer ? [] : watchedCategories, siteKey: retailer, offset: batchLimit, limit: 1 }).length > 0;
   const variantChoices = discoveryVariantChoices(pendingProduct?.parsed.variants ?? []);
-  const selectedChoice = resolveSelectedVariant(variantChoices, variantAttributes);
+  const allowOutOfStock = canTrackOutOfStockVariants(pendingProduct?.parsed.siteKey);
+  const selectedChoice = resolveSelectedVariant(variantChoices, variantAttributes, allowOutOfStock);
   const selectedVariant = pendingProduct?.parsed.variants?.find((variant) => variant.id === selectedChoice?.id);
   const feedTitle = category ? DISCOVERY_CATEGORY_LABELS[category] : selectedCollection ? `${getSiteByKey(selectedCollection.siteKey).shortName} · ${selectedCollection.label}` : browseAll ? 'All products' : 'For you';
   const feedLoading = loading || (catalogBusy && !displayGroups.length);
@@ -2854,8 +2859,8 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
       <Modal visible={Boolean(pendingProduct)} transparent animationType="slide" onRequestClose={() => !savingVariant && setPendingProduct(undefined)}>
         <View style={styles.discoveryModalBackdrop}><SafeAreaView edges={['bottom']} style={styles.discoveryOptionSheet}><Header title="Choose your option" onBack={() => !savingVariant && setPendingProduct(undefined)} /><ScrollView contentContainerStyle={styles.screenContent}>
           <AppText weight="bold" accessibilityRole="header" style={styles.discoverySectionTitle}>{pendingProduct?.parsed.title}</AppText>
-          <VariantSelector variants={variantChoices} selectedAttributes={variantAttributes} onSelect={(name, value) => setVariantAttributes((current) => updateSelectedVariantAttributes(variantChoices, current, name, value))} />
-          <AppText muted>{selectedVariant ? `${selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ')} · ${formatPrice(selectedVariant.priceMinor, selectedVariant.currency ?? pendingProduct?.parsed.currency ?? 'AED', selectedVariant.priceBasis ?? pendingProduct?.parsed.priceBasis)}` : 'Choose an available option to track its exact price and stock.'}</AppText>
+          <VariantSelector variants={variantChoices} allowOutOfStock={allowOutOfStock} selectedAttributes={variantAttributes} onSelect={(name, value) => setVariantAttributes((current) => updateSelectedVariantAttributes(variantChoices, current, name, value, allowOutOfStock))} />
+          <AppText muted>{selectedVariant ? `${selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ')} · ${selectedVariant.availability === 'out_of_stock' ? 'Out of stock. We’ll notify you when it returns.' : formatPrice(selectedVariant.priceMinor, selectedVariant.currency ?? pendingProduct?.parsed.currency ?? 'AED', selectedVariant.priceBasis ?? pendingProduct?.parsed.priceBasis)}` : allowOutOfStock ? 'Choose an option to track its exact price and stock, including out-of-stock sizes.' : 'Choose an available option to track its exact price and stock.'}</AppText>
           {variantError ? <AppText accessibilityLiveRegion="polite">{variantError}</AppText> : null}
           <PrimaryButton label="Track this option" onPress={saveVariant} disabled={!selectedVariant} loading={savingVariant} />
         </ScrollView></SafeAreaView></View>
@@ -3148,6 +3153,13 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
           ) : null}
         </View>
       </View>
+      <PrimaryButton
+        label="View Qeemat on GitHub"
+        variant="outline"
+        onPress={() => Linking.openURL('https://github.com/AdamJeddy/Qeemat').catch(() => {
+          Alert.alert('Could not open GitHub', 'Please try again in a moment.');
+        })}
+      />
       <PrimaryButton
         label="Delete all local data"
         variant="danger"

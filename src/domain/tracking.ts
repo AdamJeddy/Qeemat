@@ -1,7 +1,7 @@
 import { createTrackedProductIfMissing, CreateTrackingResult } from '../data/database';
 import { fetchTheDealVariantForSaving } from './parser';
 import { mergeProductMetadata } from './productMetadata';
-import { toVariantSelection } from './variants';
+import { canTrackOutOfStockVariants, toVariantSelection } from './variants';
 import type { ProductDraft } from './types';
 
 export type TrackingPhase = 'verifying' | 'saving';
@@ -14,10 +14,12 @@ export async function saveTracking(draft: ProductDraft, onPhase?: (phase: Tracki
     let parsed = draft.parsed;
     let selection = draft.variant ?? parsed.selectedVariant;
     if (parsed.variants?.length) {
-      const variant = parsed.variants.find((option) => option.id === selection?.id && option.availability !== 'out_of_stock');
-      if (!variant) { return { kind: 'error', message: 'Select an available product option before tracking.' }; }
+      const variant = parsed.variants.find((option) => option.id === selection?.id &&
+        (canTrackOutOfStockVariants(parsed.siteKey) || option.availability !== 'out_of_stock'));
+      if (!variant) { return { kind: 'error', message: 'Select a product option available for tracking.' }; }
       selection = { ...toVariantSelection(variant), label: selection?.label ?? variant.label };
-      parsed = { ...parsed, selectedVariant: selection, priceMinor: variant.priceMinor,
+      parsed = { ...parsed, selectedVariant: selection, priceMinor: variant.availability === 'out_of_stock' ? undefined : variant.priceMinor,
+        rawPriceText: variant.availability === 'out_of_stock' ? undefined : parsed.rawPriceText,
         currency: variant.currency ?? parsed.currency, availability: variant.availability,
         imageUrl: variant.imageUrl ?? parsed.imageUrl, sku: variant.sku ?? parsed.sku,
         priceBasis: variant.priceBasis ?? parsed.priceBasis };
