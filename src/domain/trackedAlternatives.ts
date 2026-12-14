@@ -219,11 +219,13 @@ export function buildTrackedSearchQuery(product: TrackedSearchQueryInput): strin
   }
   const brand = resolveTrackedBrand(product);
   const signature = productSignatureTokens(title, brand);
-  // A one-token signature cannot satisfy the shared identity rules.
-  if (signature.length < 2) {
+  const hardTokens = new Set([...productModelTokens(signature), ...productVariantHardTokens(signature)]);
+  // Without a model/capacity token the shared identity rules need at least
+  // three distinctive tokens; with one, two tokens can still be distinctive
+  // enough. Anything shorter cannot produce a conservative match.
+  if (signature.length < (hardTokens.size > 0 ? 2 : 3)) {
     return undefined;
   }
-  const hardTokens = new Set([...productModelTokens(signature), ...productVariantHardTokens(signature)]);
   const keywords = relevanceKeywords(title, brand);
   if (!keywords.length) {
     return undefined;

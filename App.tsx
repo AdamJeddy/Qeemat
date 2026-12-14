@@ -65,6 +65,7 @@ import { PriceDirectionBadge } from './src/components/PriceDirectionBadge';
 import { PrimaryButton } from './src/components/PrimaryButton';
 import { ProductCard } from './src/components/ProductCard';
 import { ProductCategoryPicker } from './src/components/ProductCategoryPicker';
+import { OtherStoresSection } from './src/components/OtherStoresSection';
 import { SearchCompareSheet } from './src/components/SearchCompareSheet';
 import { SearchFilterSheet, SearchFilters } from './src/components/SearchFilterSheet';
 import { SearchProductRow } from './src/components/SearchProductRow';
@@ -1688,6 +1689,17 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
     }
   }
 
+  function openOtherStoreOffer(offer: DiscoveryProduct) {
+    Linking.openURL(cleanUrl(offer.url)).catch(() => {
+      Alert.alert('Could not open retailer', 'Please try again in a moment.');
+    });
+  }
+
+  function trackOtherStoreOffer(offer: DiscoveryProduct) {
+    // Reuse the Add flow's page verification, duplicate checks and variant sheet.
+    navigate({ name: 'add', initialUrl: offer.url });
+  }
+
   const site = getSiteByKey(product.siteKey);
   const currentPrice = product.currentPriceMinor;
   const changedFrom = product.lastPriceChangeMinor;
@@ -1806,7 +1818,13 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
         <ProductInformation product={product} />
         <SectionTitle title="Price Snapshots" />
         <SnapshotList snapshots={snapshots} currency={product.currency} />
-      </ScrollView>      <View style={styles.bottomActionRow}>
+        <OtherStoresSection
+          product={product}
+          onOpenOffer={openOtherStoreOffer}
+          onTrackOffer={trackOtherStoreOffer}
+        />
+      </ScrollView>
+      <View style={styles.bottomActionRow}>
         <PrimaryButton label="Check now" variant="outline" onPress={checkNow} loading={checking} style={styles.bottomActionHalf}
           icon={!checking ? <RefreshCcw size={18} color={colors.primary} /> : undefined} />
         <PrimaryButton label="Open link" variant="outline" onPress={() => Linking.openURL(productLink)} style={styles.bottomActionHalf}

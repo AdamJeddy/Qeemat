@@ -74,6 +74,7 @@ describe('tracked-product search query', () => {
   it('uses the leading brand word when the tracker has no brand and omits ambiguous short titles', () => {
     expect(buildTrackedSearchQuery({ title: PEGASUS })).toBe('zoom pegasus 41');
     expect(buildTrackedSearchQuery({ title: 'Shoes', brand: 'Nike' })).toBeUndefined();
+    expect(buildTrackedSearchQuery({ title: 'Nike Running Shoes', brand: 'Nike' })).toBeUndefined();
     expect(buildTrackedSearchQuery({ title: '  ', brand: 'Nike' })).toBeUndefined();
   });
 
