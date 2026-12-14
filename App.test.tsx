@@ -270,6 +270,40 @@ describe('AddScreen', () => {
     expect(tree!.root.findAllByType(AppText).some((text) => text.props.children === 'Check preference')).toBe(true);
   });
 
+  it('detects and loads a shared Amazon short link', async () => {
+    const navigate = jest.fn();
+    mockFetchAndParseProduct.mockResolvedValueOnce({
+      ok: true,
+      product: {
+        siteKey: 'amazon_ae',
+        title: 'LG UltraWide Monitor',
+        canonicalUrl: 'https://www.amazon.ae/dp/B0GR7QW7MM',
+        imageUrl: undefined,
+        priceMinor: 199900,
+        currency: 'AED',
+        availability: 'in_stock'
+      }
+    });
+
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(
+        <AddScreen
+          initialUrl="https://amzn.eu/d/0hxB9ge3"
+          shareEventId={1}
+          navigate={navigate}
+        />
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+
+    expect(mockFetchAndParseProduct).toHaveBeenCalledWith('https://amzn.eu/d/0hxB9ge3');
+    const labels = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join(''));
+    expect(labels).toContain('Amazon link detected');
+    expect(labels).toContain('LG UltraWide Monitor');
+    await act(async () => tree!.unmount());
+  });
+
   it('does not automatically find a product for an ordinary URL prefill', () => {
     const navigate = jest.fn();
 
