@@ -106,7 +106,7 @@ describe('OtherStoresSection storage isolation', () => {
 
     const snapshot = await getTrackedAlternativesSnapshot(product.id);
     expect(snapshot).toBeDefined();
-    expect(snapshot!.query).toBe('Nike zoom pegasus 41');
+    expect(snapshot!.query).toBe('Nike air zoom pegasus 41');
     expect(snapshot!.candidates.length).toBeGreaterThan(0);
     expect(snapshot!.coverage.checkedStores).toBeGreaterThan(0);
     expect(snapshot!.coverage.unavailableStores).toContain('zara_uae');

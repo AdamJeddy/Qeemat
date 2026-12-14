@@ -17,7 +17,9 @@ import type { DiscoveryProduct, SiteKey, TrackedProduct } from '../../domain/typ
 
 jest.mock('../../data/trackedAlternativesCache', () => ({
   getTrackedAlternativesSnapshot: jest.fn(),
-  saveTrackedAlternativesSnapshot: jest.fn()
+  saveTrackedAlternativesSnapshot: jest.fn(),
+  TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
+  TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS: 24 * 60 * 60 * 1000
 }));
 jest.mock('../../domain/trackedAlternativesSearch', () => ({
   loadTrackedAlternativesSearch: jest.fn()
@@ -28,8 +30,7 @@ const mockSaveSnapshot = jest.requireMock('../../data/trackedAlternativesCache')
 const mockLoadSearch = jest.requireMock('../../domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
 
 const OBSERVED_AT = '2026-12-14T08:00:00.000Z';
-const SAVED_AT = '2026-12-14T08:05:00.000Z';
-const QUERY = 'Nike zoom pegasus 41';
+const QUERY = 'Nike air zoom pegasus 41';
 const PEGASUS = 'Nike Air Zoom Pegasus 41 Running Shoes';
 
 function listing(siteKey: SiteKey, overrides: Partial<DiscoveryProduct> = {}): DiscoveryProduct {
@@ -93,14 +94,26 @@ function snapshotFor(
   coverage: TrackedAlternativesSnapshot['coverage']
 ): TrackedAlternativesSnapshot {
   return {
+    version: 2,
     query: buildTrackedSearchQuery(product)!,
     title: product.title,
     brand: resolveTrackedBrand(product),
     candidates,
     coverage,
     observedAt: OBSERVED_AT,
-    savedAt: SAVED_AT
+    savedAt: new Date().toISOString()
   };
+}
+
+function allSourceResults(status: 'empty' | 'unavailable' | 'loading' = 'empty'): TrackedAlternativesSourceResult[] {
+  return buildSearchRequests(QUERY)
+    .filter((request) => request.siteKey !== 'noon')
+    .map((request) => ({
+      request,
+      status,
+      products: [],
+      ...(status !== 'unavailable' ? { observedAt: OBSERVED_AT } : {})
+    }));
 }
 
 async function flush(): Promise<void> {
@@ -266,6 +279,8 @@ describe('OtherStoresSection', () => {
     expect(text).toContain('AED 9 · 1000ml pack');
     expect(text).toContain('AED 1.50 cheaper at Noon');
     expect(text).toContain('AED 1.50 lower than your tracked price');
+    expect(text).toContain('Seller: Carrefour');
+    expect(text).not.toContain('Option: Sold by Carrefour');
     expect(text).not.toContain('may not match the option');
     await act(async () => tree.unmount());
   });
@@ -289,7 +304,8 @@ describe('OtherStoresSection', () => {
   it('blocks claims for out-of-stock and failed tracked checks while still showing other prices', async () => {
     for (const [overrides, expectedTitle] of [
       [{ lastAvailability: 'out_of_stock' as const }, 'Out of stock at Noon'],
-      [{ lastErrorCode: 'network_error' as const }, 'Last check failed at Noon']
+      [{ lastErrorCode: 'network_error' as const }, 'Last check failed at Noon'],
+      [{ lastAvailability: 'unknown' as const }, 'Availability not confirmed at Noon']
     ] as const) {
       const product = tracked(overrides);
       mockGetSnapshot.mockResolvedValueOnce(snapshotFor(product, [listing('amazon_ae', { id: 'amazon', priceMinor: 34900 })], {
@@ -311,15 +327,44 @@ describe('OtherStoresSection', () => {
   });
 
   it('distinguishes verified no-match, partial coverage and total search failure', async () => {
-    // Verified empty: a store responded, but no other store matched.
-    mockLoadSearch.mockResolvedValueOnce(searchResult([source('amazon_ae', 'empty')]));
+    // Every store responded with verified empty results.
+    mockLoadSearch.mockResolvedValueOnce(searchResult(allSourceResults('empty')));
     const empty = await renderSection(tracked());
     act(() => findPrimaryButton(empty.tree, 'Check other stores')!.props.onPress());
     await flush();
     expect(sectionText(empty.tree)).toContain('No other store matched this product');
-    expect(sectionText(empty.tree)).toContain('Checked 1 of 19 other stores.');
-    expect(sectionText(empty.tree)).not.toContain('Could not check other stores');
+    expect(sectionText(empty.tree)).toContain('Checked 19 of 19 other stores.');
+    expect(sectionText(empty.tree)).not.toContain('Some searches failed');
     await act(async () => empty.tree.unmount());
+
+    // No match when a store failed: never claim no other store matched.
+    const partialEmptySources = allSourceResults('empty').map((entry) =>
+      entry.request.siteKey === 'sun_sand_sports' ? { ...entry, status: 'unavailable' as const } : entry
+    );
+    mockLoadSearch.mockResolvedValueOnce(searchResult(partialEmptySources));
+    const partialEmpty = await renderSection(tracked());
+    act(() => findPrimaryButton(partialEmpty.tree, 'Check other stores')!.props.onPress());
+    await flush();
+    const partialEmptyText = sectionText(partialEmpty.tree);
+    expect(partialEmptyText).toContain('No match in the stores checked');
+    expect(partialEmptyText).not.toContain('No other store matched this product');
+    expect(partialEmptyText).toContain('Some searches failed for Sun & Sand.');
+    expect(partialEmptyText).toContain('Checked 18 of 19 other stores.');
+    await act(async () => partialEmpty.tree.unmount());
+
+    // One failed audience request must not be hidden by the other audiences.
+    const weightedPartialSources = allSourceResults('empty').map((entry) =>
+      entry.request.id === 'search-ounass-men' ? { ...entry, status: 'unavailable' as const } : entry
+    );
+    mockLoadSearch.mockResolvedValueOnce(searchResult(weightedPartialSources));
+    const weightedPartial = await renderSection(tracked());
+    act(() => findPrimaryButton(weightedPartial.tree, 'Check other stores')!.props.onPress());
+    await flush();
+    const weightedText = sectionText(weightedPartial.tree);
+    expect(weightedText).toContain('No match in the stores checked');
+    expect(weightedText).toContain('Some searches failed for Ounass.');
+    expect(weightedText).toContain('Checked 19 of 19 other stores.');
+    await act(async () => weightedPartial.tree.unmount());
 
     // Partial coverage: one store returned a match, another failed.
     mockLoadSearch.mockResolvedValueOnce(searchResult([
@@ -330,7 +375,7 @@ describe('OtherStoresSection', () => {
     act(() => findPrimaryButton(partial.tree, 'Check other stores')!.props.onPress());
     await flush();
     expect(sectionText(partial.tree)).toContain('AED 40 cheaper at Amazon');
-    expect(sectionText(partial.tree)).toContain('Could not check Sun & Sand.');
+    expect(sectionText(partial.tree)).toContain('Some searches failed for Sun & Sand.');
     expect(sectionText(partial.tree)).toContain('Checked 1 of 19 other stores.');
     await act(async () => partial.tree.unmount());
 
@@ -341,6 +386,7 @@ describe('OtherStoresSection', () => {
     await flush();
     expect(sectionText(failed.tree)).toContain('Could not check other stores right now');
     expect(sectionText(failed.tree)).not.toContain('No other store matched');
+    expect(sectionText(failed.tree)).not.toContain('No match in the stores checked');
     expect(findPrimaryButton(failed.tree, 'Try again')).toBeDefined();
     await act(async () => failed.tree.unmount());
   });
@@ -364,6 +410,78 @@ describe('OtherStoresSection', () => {
     await act(async () => tree.unmount());
   });
 
+  it('does not conclude no match while other stores are still checking', async () => {
+    let options!: TrackedAlternativesSearchOptions;
+    let resolveSearch!: (result: TrackedAlternativesSearchResult) => void;
+    mockLoadSearch.mockImplementationOnce((_query: string, searchOptions: TrackedAlternativesSearchOptions) => {
+      options = searchOptions;
+      return new Promise<TrackedAlternativesSearchResult>((resolve) => { resolveSearch = resolve; });
+    });
+    const { tree } = await renderSection(tracked());
+    act(() => findPrimaryButton(tree, 'Check other stores')!.props.onPress());
+    await act(async () => {
+      options.onUpdate?.(searchResult([source('amazon_ae', 'empty')]));
+      await Promise.resolve();
+    });
+    await flush();
+    const during = sectionText(tree);
+    expect(during).toContain('Still checking other stores… 1 of 19 checked');
+    expect(during).not.toContain('No other store matched this product');
+    expect(during).not.toContain('No match in the stores checked');
+
+    await act(async () => {
+      resolveSearch(searchResult(allSourceResults('empty')));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    expect(sectionText(tree)).toContain('No other store matched this product');
+    await act(async () => tree.unmount());
+  });
+
+  it('scopes the tracked-lowest headline to compared stores when a cheaper unconfirmed row is visible', async () => {
+    const product = tracked();
+    const unknown = listing('amazon_ae', { id: 'unknown', availability: 'unknown', priceMinor: 35000 });
+    const inStock = listing('sun_sand_sports', { id: 'in-stock', priceMinor: 43000 });
+    mockGetSnapshot.mockResolvedValueOnce(snapshotFor(product, [unknown, inStock], {
+      totalStores: 19,
+      checkedStores: 2,
+      unavailableStores: []
+    }));
+    const { tree } = await renderSection(product);
+    const text = sectionText(tree);
+    expect(text).toContain('Your tracked price is AED 11 lower than the lowest compared store');
+    expect(text).not.toContain('lowest other store');
+    expect(text).toContain('1 other listing was not directly comparable');
+    expect(text).toContain('AED 350');
+    expect(text).toContain('Not directly comparable · availability not confirmed');
+    expect(text).toContain('AED 430');
+    await act(async () => tree.unmount());
+  });
+
+  it('shows stale saved prices with an out-of-date warning and no directional claim', async () => {
+    const product = tracked();
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    mockGetSnapshot.mockResolvedValueOnce({
+      ...snapshotFor(product, [listing('amazon_ae', { id: 'amazon', priceMinor: 37900 })], {
+        totalStores: 19,
+        checkedStores: 1,
+        unavailableStores: []
+      }),
+      observedAt: old,
+      savedAt: old
+    });
+    const { tree } = await renderSection(product);
+    const text = sectionText(tree);
+    expect(text).toContain('Saved prices are out of date');
+    expect(text).toContain('Refresh prices before comparing cheaper or lowest offers.');
+    expect(text).toContain('Not compared · saved prices are out of date');
+    expect(text).toContain('AED 379');
+    expect(text).toContain('Saved prices checked');
+    expect(text).not.toContain('cheaper at');
+    expect(text).not.toContain('lower than your tracked price');
+    await act(async () => tree.unmount());
+  });
+
   it('explains when the product name is too ambiguous to search safely', async () => {
     const product = tracked({ title: 'Shoes', brand: 'Nike', currentPriceMinor: 20000 });
     const { tree } = await renderSection(product);
@@ -371,6 +489,14 @@ describe('OtherStoresSection', () => {
     expect(text).toContain('can’t safely recognise this product at other stores');
     expect(findPrimaryButton(tree, 'Check other stores')).toBeUndefined();
     expect(mockLoadSearch).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('explains when no brand was captured for an ambiguous product', async () => {
+    const product = tracked({ title: 'Shoes', brand: undefined, sourceMetadata: undefined, currentPriceMinor: 20000 });
+    const { tree } = await renderSection(product);
+    expect(sectionText(tree)).toContain('no brand was captured');
+    expect(findPrimaryButton(tree, 'Check other stores')).toBeUndefined();
     await act(async () => tree.unmount());
   });
 

@@ -8,7 +8,7 @@ import { DEFAULT_DISCOVERY_PREFERENCES, discoveryFeedbackId } from '../domain/di
 import { migrateDiscoveryBudgets, normalizeDiscoveryCategories } from '../domain/discoveryCategories';
 import { clearDiscoveryHistory } from './discoveryHistory';
 import { SEARCH_SOURCE_KEY } from './discoverySearch';
-import { TRACKED_ALTERNATIVES_CACHE_KEY } from './trackedAlternativesCache';
+import { clearTrackedAlternativesCache } from './trackedAlternativesCache';
 
 const PREFERENCES_KEY = 'qeemat.discovery.preferences.v1';
 const CACHE_KEY = 'qeemat.discovery.cache.v1';
@@ -125,7 +125,9 @@ export async function listCachedDiscoveryCollectionIds(): Promise<string[]> {
 export async function clearDiscoveryData(): Promise<void> {
   legacyFeedbackAliases = undefined;
   const keys = await AsyncStorage.getAllKeys();
-    await AsyncStorage.multiRemove([PREFERENCES_KEY, CACHE_KEY, DISCOVERY_OFFSET_KEY, 'qeemat.discovery.search.v1', SEARCH_SOURCE_KEY, 'qeemat.discovery.background.cursor.v1', TRACKED_ALTERNATIVES_CACHE_KEY, ...keys.filter((key) => key.startsWith(SOURCE_CACHE_PREFIX) || key.startsWith(SOURCE_ATTEMPT_PREFIX))]);
+    await AsyncStorage.multiRemove([PREFERENCES_KEY, CACHE_KEY, DISCOVERY_OFFSET_KEY, 'qeemat.discovery.search.v1', SEARCH_SOURCE_KEY, 'qeemat.discovery.background.cursor.v1', ...keys.filter((key) => key.startsWith(SOURCE_CACHE_PREFIX) || key.startsWith(SOURCE_ATTEMPT_PREFIX))]);
+  // Serialized with the alternatives cache so pending saves cannot resurrect it.
+  await clearTrackedAlternativesCache();
   await clearDiscoveryHistory();
 }
 

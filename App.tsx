@@ -158,7 +158,7 @@ import { DISCOVERY_SOURCE_MAPS, selectDiscoveryCollections } from './src/domain/
 type TabKey = 'watchlist' | 'opportunities' | 'activity' | 'settings';
 type Route =
   | { name: 'tabs'; tab: TabKey }
-  | { name: 'add'; initialUrl?: string; shareEventId?: number; returnTab?: TabKey }
+  | { name: 'add'; initialUrl?: string; shareEventId?: number; autoParse?: boolean; returnTab?: TabKey }
   | { name: 'detail'; id: number }
   | { name: 'trackingSettings'; id: number };
 
@@ -355,7 +355,7 @@ export default function App() {
             onOpenUpdate={openUpdatePopup}
           />
         </View>
-        {route.name === 'add' ? <AddScreen initialUrl={route.initialUrl} shareEventId={route.shareEventId} returnTab={route.returnTab} navigate={setRoute} /> : null}
+        {route.name === 'add' ? <AddScreen initialUrl={route.initialUrl} shareEventId={route.shareEventId} autoParse={route.autoParse} returnTab={route.returnTab} navigate={setRoute} /> : null}
         {route.name === 'detail' ? <DetailScreen productId={route.id} navigate={setRoute} /> : null}
         {route.name === 'trackingSettings' ? <TrackingSettingsScreen productId={route.id} navigate={setRoute} /> : null}
         {showOnboarding ? <OnboardingOverlay onClose={() => setShowOnboarding(false)} /> : null}
@@ -1157,7 +1157,7 @@ function FolderPicker({ value, folders, onChange }: { value: string; folders: st
   );
 }
 
-export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { initialUrl?: string; shareEventId?: number; returnTab?: TabKey; navigate: (route: Route) => void }) {
+export function AddScreen({ initialUrl, shareEventId, autoParse, returnTab, navigate }: { initialUrl?: string; shareEventId?: number; autoParse?: boolean; returnTab?: TabKey; navigate: (route: Route) => void }) {
   const [url, setUrl] = useState(initialUrl ?? '');
   const [parsedProduct, setParsedProduct] = useState<ParsedProduct | undefined>();
   const [loading, setLoading] = useState(false);
@@ -1218,10 +1218,10 @@ export function AddScreen({ initialUrl, shareEventId, returnTab, navigate }: { i
     setError(undefined);
     setLoading(false);
 
-    if (shareEventId !== undefined) {
+    if (shareEventId !== undefined || autoParse) {
       parseUrl(initialUrl);
     }
-  }, [initialUrl, shareEventId, parseUrl]);
+  }, [initialUrl, shareEventId, autoParse, parseUrl]);
 
   const normalizedUrl = cleanUrl(normalizeUrl(url));
   const detectedSite = useMemo(() => detectSupportedSite(normalizedUrl), [normalizedUrl]);
@@ -1697,7 +1697,7 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
 
   function trackOtherStoreOffer(offer: DiscoveryProduct) {
     // Reuse the Add flow's page verification, duplicate checks and variant sheet.
-    navigate({ name: 'add', initialUrl: offer.url });
+    navigate({ name: 'add', initialUrl: offer.url, autoParse: true });
   }
 
   const site = getSiteByKey(product.siteKey);

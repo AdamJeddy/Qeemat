@@ -3,7 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getTrackedAlternativesSnapshot,
   saveTrackedAlternativesSnapshot,
-  type TrackedAlternativesSnapshot
+  TRACKED_ALTERNATIVES_CACHE_VERSION,
+  TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS,
+  type TrackedAlternativesSnapshot,
+  type TrackedAlternativesSnapshotInput
 } from '../data/trackedAlternativesCache';
 import {
   buildTrackedSearchQuery,
@@ -154,7 +157,7 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
       }
       const current = productRef.current;
       const candidates = matchTrackedAlternatives(current, result.sources.flatMap((source) => source.products));
-      const snapshot: TrackedAlternativesSnapshot = {
+      const snapshotInput: TrackedAlternativesSnapshotInput = {
         query,
         title: current.title,
         brand: resolveTrackedBrand(current),
@@ -163,10 +166,14 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
         observedAt: result.observedAt,
         savedAt: new Date().toISOString()
       };
+      const snapshot: TrackedAlternativesSnapshot = {
+        ...snapshotInput,
+        version: TRACKED_ALTERNATIVES_CACHE_VERSION
+      };
       setLiveResult(result);
       setCachedSnapshot(snapshot);
       setSearchIssue(coverage.unavailableStores.length > 0 ? 'partial' : undefined);
-      saveTrackedAlternativesSnapshot(current.id, snapshot).catch(() => undefined);
+      saveTrackedAlternativesSnapshot(current.id, snapshotInput).catch(() => undefined);
     }).catch(() => {
       if (!isCurrent()) {
         return;
@@ -186,6 +193,7 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
   // Guard against a stale snapshot during the render before an effect resets
   // state after the tracked product or query changes.
   const currentCachedSnapshot = cachedSnapshot &&
+    cachedSnapshot.version === TRACKED_ALTERNATIVES_CACHE_VERSION &&
     cachedSnapshot.query === query &&
     cachedSnapshot.title === product.title &&
     (cachedSnapshot.brand ?? undefined) === (brand ?? undefined)
@@ -200,7 +208,11 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     () => (useLive ? matchTrackedAlternatives(product, rawProducts) : currentCachedSnapshot?.candidates ?? []),
     [useLive, product, rawProducts, currentCachedSnapshot]
   );
-  const evaluation = useMemo(() => evaluateMatchedAlternatives(product, candidates), [product, candidates]);
+  const cachedPricesStale = !useLive && currentCachedSnapshot !== undefined && isSavedSnapshotStale(currentCachedSnapshot);
+  const evaluation = useMemo(
+    () => evaluateMatchedAlternatives(product, candidates, { pricesStale: cachedPricesStale }),
+    [product, candidates, cachedPricesStale]
+  );
   const hasData = currentCachedSnapshot !== undefined || useLive;
   const fromCache = hasData && !useLive;
   const observedAt = useLive && liveResult ? liveResult.observedAt : currentCachedSnapshot?.observedAt;
@@ -221,4 +233,9 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     },
     check
   };
+}
+
+function isSavedSnapshotStale(snapshot: TrackedAlternativesSnapshot): boolean {
+  const savedAt = Date.parse(snapshot.savedAt);
+  return !Number.isFinite(savedAt) || Date.now() - savedAt > TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS;
 }

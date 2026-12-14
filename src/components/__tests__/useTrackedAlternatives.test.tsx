@@ -14,7 +14,9 @@ import type { DiscoveryProduct, SiteKey, TrackedProduct } from '../../domain/typ
 
 jest.mock('../../data/trackedAlternativesCache', () => ({
   getTrackedAlternativesSnapshot: jest.fn(),
-  saveTrackedAlternativesSnapshot: jest.fn()
+  saveTrackedAlternativesSnapshot: jest.fn(),
+  TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
+  TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS: 24 * 60 * 60 * 1000
 }));
 jest.mock('../../domain/trackedAlternativesSearch', () => ({
   loadTrackedAlternativesSearch: jest.fn()
@@ -25,8 +27,8 @@ const mockSaveSnapshot = jest.requireMock('../../data/trackedAlternativesCache')
 const mockLoadSearch = jest.requireMock('../../domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
 
 const OBSERVED_AT = '2026-12-14T08:00:00.000Z';
-const SAVED_AT = '2026-12-14T08:05:00.000Z';
-const QUERY = 'Nike zoom pegasus 41';
+const SAVED_AT = new Date().toISOString();
+const QUERY = 'Nike air zoom pegasus 41';
 const PEGASUS = 'Nike Air Zoom Pegasus 41 Running Shoes';
 
 function listing(siteKey: SiteKey, overrides: Partial<DiscoveryProduct> = {}): DiscoveryProduct {
@@ -86,6 +88,7 @@ function searchResult(sources: TrackedAlternativesSourceResult[]): TrackedAltern
 
 function snapshotFor(product: TrackedProduct, candidates: DiscoveryProduct[], coverage: TrackedAlternativesSnapshot['coverage']): TrackedAlternativesSnapshot {
   return {
+    version: 2,
     query: buildTrackedSearchQuery(product)!,
     title: product.title,
     brand: resolveTrackedBrand(product),
@@ -159,6 +162,39 @@ describe('useTrackedAlternatives', () => {
     const product = tracked();
     mockGetSnapshot.mockResolvedValueOnce(snapshotFor(product, [listing('amazon_ae')], { totalStores: 19, checkedStores: 1, unavailableStores: [] }));
     const tree = await mount({ ...product, title: 'Nike Air Force 1 07 Shoes' });
+    expect(latestState.hasData).toBe(false);
+    expect(latestState.offers).toEqual([]);
+    expect(mockLoadSearch).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('keeps saved rows but suppresses claims when the cached snapshot is older than the claim window', async () => {
+    const product = tracked();
+    const candidate = listing('amazon_ae', { id: 'amazon', priceMinor: 37900 });
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    mockGetSnapshot.mockResolvedValueOnce({
+      ...snapshotFor(product, [candidate], { totalStores: 19, checkedStores: 1, unavailableStores: [] }),
+      observedAt: old,
+      savedAt: old
+    });
+    const tree = await mount(product);
+    expect(latestState).toMatchObject({ hasData: true, fromCache: true });
+    expect(latestState.offers).toHaveLength(1);
+    expect(latestState.offers[0]).toMatchObject({ claimEligible: false, reason: 'prices_stale' });
+    expect(latestState.reference).toMatchObject({ claimable: false, reason: 'prices_stale' });
+    expect(latestState.summary).toMatchObject({ kind: 'reference-unavailable' });
+    expect(latestState.summary?.savingMinor).toBeUndefined();
+    expect(mockLoadSearch).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('ignores a cached snapshot from an older cache version', async () => {
+    const product = tracked();
+    mockGetSnapshot.mockResolvedValueOnce({
+      ...snapshotFor(product, [listing('amazon_ae')], { totalStores: 19, checkedStores: 1, unavailableStores: [] }),
+      version: 1
+    });
+    const tree = await mount(product);
     expect(latestState.hasData).toBe(false);
     expect(latestState.offers).toEqual([]);
     expect(mockLoadSearch).not.toHaveBeenCalled();

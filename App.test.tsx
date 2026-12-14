@@ -31,6 +31,8 @@ jest.mock('./src/domain/discoverySearchCatalog', () => ({ loadProductSearch: jes
 jest.mock('./src/data/trackedAlternativesCache', () => ({
   getTrackedAlternativesSnapshot: jest.fn(),
   saveTrackedAlternativesSnapshot: jest.fn(),
+  TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
+  TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS: 24 * 60 * 60 * 1000,
   TRACKED_ALTERNATIVES_CACHE_KEY: 'qeemat.tracked.alternatives.v1'
 }));
 jest.mock('./src/domain/trackedAlternativesSearch', () => ({ loadTrackedAlternativesSearch: jest.fn() }));
@@ -106,6 +108,20 @@ describe('AddScreen', () => {
     await act(async () => { await tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress(); });
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ category: 'footwear' }));
     create.mockRestore();
+  });
+
+  it('auto-starts verification for a Track here offer without a share event', async () => {
+    mockFetchAndParseProduct.mockResolvedValueOnce({ ok: true, product: { siteKey: 'amazon_ae', title: 'Sony WH-1000XM5', canonicalUrl: 'https://www.amazon.ae/dp/B0SONY', priceMinor: 119900, currency: 'AED', availability: 'in_stock' } });
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(<AddScreen initialUrl="https://www.amazon.ae/dp/B0SONY" autoParse navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+    expect(mockFetchAndParseProduct).toHaveBeenCalledWith('https://www.amazon.ae/dp/B0SONY');
+    const text = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+    expect(text).toContain('Sony WH-1000XM5');
+    await act(async () => tree!.unmount());
   });
 
   it('blocks a duplicate page-level tracker and offers to open the existing one', async () => {
@@ -706,13 +722,14 @@ describe('DetailScreen', () => {
     };
     mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
     mockGetTrackedAlternativesSnapshot.mockResolvedValueOnce({
-      query: 'Nike zoom pegasus 41',
+      version: 2,
+      query: 'Nike air zoom pegasus 41',
       title: product.title,
       brand: 'Nike',
       candidates: [offer],
       coverage: { totalStores: 19, checkedStores: 1, unavailableStores: [] },
       observedAt: '2026-12-14T08:00:00.000Z',
-      savedAt: '2026-12-14T08:05:00.000Z'
+      savedAt: new Date().toISOString()
     });
     const navigate = jest.fn();
     const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
@@ -736,7 +753,7 @@ describe('DetailScreen', () => {
 
     const trackOffer = tree!.root.findAll((node) => node.props.accessibilityLabel === 'Track at Amazon' && typeof node.props.onPress === 'function')[0];
     act(() => trackOffer.props.onPress());
-    expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: 'https://www.amazon.ae/dp/B0PEGASUS1' });
+    expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: 'https://www.amazon.ae/dp/B0PEGASUS1', autoParse: true });
     openUrl.mockRestore();
     await act(async () => tree!.unmount());
   });
@@ -774,7 +791,7 @@ describe('DetailScreen', () => {
     };
     mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
     mockLoadTrackedAlternativesSearch.mockResolvedValueOnce({
-      query: 'Nike zoom pegasus 41',
+      query: 'Nike air zoom pegasus 41',
       observedAt: '2026-12-14T08:00:00.000Z',
       sources: [{ request: { siteKey: 'amazon_ae' }, status: 'ready', products: [offer], observedAt: '2026-12-14T08:00:00.000Z' }]
     });
@@ -795,7 +812,7 @@ describe('DetailScreen', () => {
     await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
 
     expect(mockLoadTrackedAlternativesSearch).toHaveBeenCalledTimes(1);
-    expect(mockLoadTrackedAlternativesSearch).toHaveBeenCalledWith('Nike zoom pegasus 41', expect.objectContaining({
+    expect(mockLoadTrackedAlternativesSearch).toHaveBeenCalledWith('Nike air zoom pegasus 41', expect.objectContaining({
       requests: expect.any(Array),
       isCancelled: expect.any(Function),
       onUpdate: expect.any(Function)

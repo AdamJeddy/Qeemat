@@ -10,10 +10,12 @@ import { useTrackedAlternatives } from './useTrackedAlternatives';
 import { formatRelativeTime } from '../domain/dates';
 import { formatPrice } from '../domain/price';
 import { getSiteByKey } from '../domain/sites';
-import type {
-  AlternativeNotComparableReason,
-  TrackedAlternativeOffer,
-  TrackedComparisonSummaryKind
+import {
+  resolveTrackedBrand,
+  type AlternativeNotComparableReason,
+  type TrackedAlternativeOffer,
+  type TrackedComparisonSummaryKind,
+  type TrackedReferenceReason
 } from '../domain/trackedAlternatives';
 import type { Availability, DiscoveryProduct, TrackedProduct } from '../domain/types';
 import { colors, layoutMetrics, radius, spacing } from '../theme/theme';
@@ -60,6 +62,16 @@ function notComparableText(reason?: AlternativeNotComparableReason): string | un
       return 'Not directly comparable · availability not confirmed';
     case 'tracked_variant':
       return 'Not compared · may be a different option';
+    case 'colour_mismatch':
+      return 'Not directly comparable · different colour';
+    case 'colour_unconfirmed':
+      return 'Not directly comparable · colour not confirmed';
+    case 'gender_mismatch':
+      return 'Not directly comparable · different gender fit';
+    case 'gender_unconfirmed':
+      return 'Not directly comparable · gender fit not confirmed';
+    case 'prices_stale':
+      return 'Not compared · saved prices are out of date';
     case 'tracked_reference_unavailable':
       return 'Not compared · tracked price unavailable';
     default:
@@ -102,21 +114,25 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
     ? `${reference.checkFailed ? 'Last check failed' : 'Checked'} ${formatRelativeTime(product.lastCheckedAt)}`
     : undefined;
   const trackedMeta = [trackedAvailability, trackedCheck].filter(Boolean).join(' · ');
-  const optionLabel = reference.variantLabel ?? product.variant?.label;
+  const hasBrand = Boolean(resolveTrackedBrand(product));
+  const optionLabel = reference.variantSpecific ? reference.variantLabel ?? product.variant?.label : undefined;
+  const sellerLabel = !reference.variantSpecific && product.variant?.label
+    ? product.variant.label.replace(/^Sold by\s+/i, '')
+    : undefined;
   const unavailableCount = coverage.unavailableStores.length;
   const unavailableNames = coverage.unavailableStores.slice(0, 3).map((siteKey) => getSiteByKey(siteKey).shortName);
   const unavailableNote = unavailableCount === 0
     ? undefined
     : unavailableCount <= 3
-      ? `Could not check ${unavailableNames.join(', ')}.`
-      : `Could not check ${unavailableCount} stores.`;
+      ? `Some searches failed for ${unavailableNames.join(', ')}.`
+      : `Some searches failed for ${unavailableCount} stores.`;
   const checkButtonLabel = hasData
     ? 'Refresh prices'
     : searchIssue === 'failed'
       ? 'Try again'
       : 'Check other stores';
   const showRows = hasData && offers.length > 0;
-  const showNoMatch = hasData && offers.length === 0 && coverage.checkedStores > 0;
+  const showNoMatch = !searching && hasData && offers.length === 0 && coverage.checkedStores > 0;
   const showFailure = !searching && searchIssue === 'failed' && !hasData;
   const showRefreshFailure = !searching && searchIssue === 'failed' && hasData;
   const summaryCopy = buildSummaryCopy({
@@ -129,7 +145,11 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
     savingMinor: summary?.savingMinor,
     lowestOffer: summary?.lowestOffer,
     referencePriceMinor: reference.priceMinor,
-    referenceCurrency: reference.currency
+    referenceCurrency: reference.currency,
+    checkedStores: coverage.checkedStores,
+    totalStores: coverage.totalStores,
+    unavailableCount,
+    notComparableOfferCount: summary?.notComparableOfferCount ?? 0
   });
 
   return (
@@ -152,8 +172,11 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
           </View>
           <AppText weight="bold" style={styles.referencePrice}>{trackedPrice}</AppText>
         </View>
-        {product.variant?.label ? (
+        {reference.variantSpecific && product.variant?.label ? (
           <AppText muted style={styles.metaText}>Option: {product.variant.label}</AppText>
+        ) : null}
+        {sellerLabel ? (
+          <AppText muted style={styles.metaText}>Seller: {sellerLabel}</AppText>
         ) : null}
         {reference.variantSpecific ? (
           <AppText muted style={styles.caveatCopy}>
@@ -165,8 +188,9 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
 
       {!query ? (
         <AppText muted style={styles.copy}>
-          Qeemat can’t safely recognise this product at other stores because the name needs more detail, such as a brand
-          or model. Try searching for it in the Explore tab.
+          {hasBrand
+            ? 'Qeemat can’t safely recognise this product at other stores because its name is too generic to match reliably. Try searching for it in the Explore tab.'
+            : 'Qeemat can’t safely recognise this product at other stores because no brand was captured. Try searching for it in the Explore tab.'}
         </AppText>
       ) : null}
 
@@ -273,22 +297,27 @@ type SummaryCopy = {
 
 function buildSummaryCopy(input: {
   hasData: boolean;
-  referenceReason?: 'variant_specific' | 'no_price' | 'out_of_stock' | 'check_failed';
+  referenceReason?: TrackedReferenceReason;
   variantSpecific: boolean;
   trackedStore: string;
   summaryKind?: TrackedComparisonSummaryKind;
   comparedOfferCount: number;
+  notComparableOfferCount: number;
   savingMinor?: number;
   lowestOffer?: TrackedAlternativeOffer;
   referencePriceMinor?: number;
   referenceCurrency: string;
+  checkedStores: number;
+  totalStores: number;
+  unavailableCount: number;
 }): SummaryCopy | undefined {
   if (!input.hasData) {
     return undefined;
   }
   if (input.summaryKind === 'no-match') {
+    const allStoresChecked = input.totalStores > 0 && input.checkedStores >= input.totalStores && input.unavailableCount === 0;
     return {
-      title: 'No other store matched this product',
+      title: allStoresChecked ? 'No other store matched this product' : 'No match in the stores checked',
       detail: 'Retailers may word titles differently; only conservative same-product matches are shown. Try a wider search in Explore if you still can’t find it.',
       tone: 'neutral'
     };
@@ -311,6 +340,20 @@ function buildSummaryCopy(input: {
         tone: 'warning'
       };
     }
+    if (input.referenceReason === 'availability_unconfirmed') {
+      return {
+        title: `Availability not confirmed at ${input.trackedStore}`,
+        detail: 'Its listed price isn’t used to claim a cheaper or lowest price.',
+        tone: 'warning'
+      };
+    }
+    if (input.referenceReason === 'prices_stale') {
+      return {
+        title: 'Saved prices are out of date',
+        detail: 'Refresh prices before comparing cheaper or lowest offers.',
+        tone: 'warning'
+      };
+    }
     return {
       title: 'No tracked price to compare',
       detail: 'Other-store prices are shown without a cheaper or lowest claim.',
@@ -320,7 +363,7 @@ function buildSummaryCopy(input: {
   if (input.summaryKind === 'not-comparable') {
     return {
       title: 'Prices found, but not directly comparable',
-      detail: 'A comparison needs a single in-stock price in the same currency and pack or weight basis.',
+      detail: 'A comparison needs a single in-stock price for the same colour and gender fit, in the same currency and pack or weight basis.',
       tone: 'warning'
     };
   }
@@ -330,25 +373,28 @@ function buildSummaryCopy(input: {
   }
   const store = getSiteByKey(lowest.product.siteKey).shortName;
   const lowestPrice = formatPrice(lowest.product.priceMinor, lowest.product.currency, lowest.product.priceBasis);
+  const excludedNote = input.notComparableOfferCount > 0
+    ? ` ${plural(input.notComparableOfferCount, 'other listing was', 'other listings were')} not directly comparable.`
+    : '';
   if (input.summaryKind === 'cheaper-elsewhere' && input.savingMinor !== undefined && input.referencePriceMinor !== undefined) {
     return {
       title: `${formatPrice(input.savingMinor, input.referenceCurrency)} cheaper at ${store}`,
-      detail: `${lowestPrice} vs your tracked price · lowest of ${plural(input.comparedOfferCount, 'compared store', 'compared stores')}.`,
+      detail: `${lowestPrice} vs your tracked price · lowest of ${plural(input.comparedOfferCount, 'compared store', 'compared stores')}.${excludedNote}`,
       tone: 'good'
     };
   }
   if (input.summaryKind === 'same-price') {
     return {
       title: `Same price at ${store}`,
-      detail: `${lowestPrice} matches your tracked price · ${plural(input.comparedOfferCount, 'compared store', 'compared stores')}.`,
+      detail: `${lowestPrice} matches your tracked price · ${plural(input.comparedOfferCount, 'compared store', 'compared stores')}.${excludedNote}`,
       tone: 'neutral'
     };
   }
   if (input.summaryKind === 'tracked-lowest' && input.referencePriceMinor !== undefined && lowest.product.priceMinor !== undefined) {
     const difference = lowest.product.priceMinor - input.referencePriceMinor;
     return {
-      title: `Your tracked price is ${formatPrice(difference, input.referenceCurrency)} lower than the lowest other store`,
-      detail: `${store} lists it at ${lowestPrice} · lowest of ${plural(input.comparedOfferCount, 'compared store', 'compared stores')}.`,
+      title: `Your tracked price is ${formatPrice(difference, input.referenceCurrency)} lower than the lowest compared store`,
+      detail: `${store} lists it at ${lowestPrice} · lowest of ${plural(input.comparedOfferCount, 'compared store', 'compared stores')}.${excludedNote}`,
       tone: 'good'
     };
   }
