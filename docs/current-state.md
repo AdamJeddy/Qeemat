@@ -1,6 +1,6 @@
 # Qeemat Current State
 
-**Last reconciled with the implementation:** 2026-11-15
+**Last reconciled with the implementation:** 2026-12-14
 **Published release:** [`v0.6.5-alpha`](https://github.com/AdamJeddy/Qeemat/releases/tag/v0.6.5-alpha) (14 November 2026)
 **Development line:** `dev`; releases are promoted with a `dev` → `main` PR.
 
@@ -84,6 +84,7 @@ The site registry is `src/domain/sites.ts`. It controls hostnames, enabled statu
 
 - Non-Amazon product URLs remove known tracking parameters and fragments before save and fetch.
 - Recognized Amazon `/dp/<ASIN>` and `/gp/product/<ASIN>` links normalize to `https://<amazon-host>/dp/<ASIN>`. Product detail copies this clean URL.
+- Amazon `amzn.eu` share links resolve through at most five HTTPS redirects before parsing. Every hop must stay on `amzn.eu` or a supported Amazon host without credentials or a non-standard port; the final host must be a supported Amazon marketplace with a product ASIN. Supported destinations normalize to `https://<amazon-host>/dp/<ASIN>` so a short link and its direct product URL deduplicate, while unsupported marketplaces, unsafe redirects, loops and failed redirects return a clear error.
 - Amazon Renewed and return offers expose `/clp/<ASIN>` canonical URLs that render a modal shell without a buy box. These are rewritten to `/dp/<ASIN>?th=1&psc=1` before fetching (and stored that way after a successful check), so those products keep checking. Short bare `/dp/<ASIN>` links receive the same query to avoid Amazon's checkpoint page, and checkpoint interstitials are reported as blocked so the existing WebView fallback handles them.
 - Parsers return title, image, price, currency, availability, canonical URL, and SKU when available.
 - Confirmed out-of-stock products can parse successfully without a price. Storage preserves the last known product price and the UI shows an OOS state.

@@ -7,6 +7,7 @@ import { parseCarrefourProduct } from './carrefour';
 import { withBflSizeVariants } from './bfl';
 import { parseHmCatalogue } from './hm';
 import { extractProductMetadata, mergeProductMetadata, metadataForVariant } from './productMetadata';
+import { isAmazonShortLink, resolveAmazonShortLink } from './amazonShortLinks';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -99,7 +100,19 @@ export async function fetchAndParseProduct(rawUrl: string, selectedVariant?: Var
   // which render a modal shell without a buy box. Short /dp/ASIN URLs can also
   // be answered with Amazon's checkpoint page. Normalize both before fetching so
   // a saved product keeps resolving to a real product page.
-  const productUrl = site.key === 'amazon_ae' ? normalizeAmazonProductUrl(normalizedUrl) : normalizedUrl;
+  let amazonUrl = normalizedUrl;
+  if (site.key === 'amazon_ae' && isAmazonShortLink(normalizedUrl)) {
+    const resolved = await resolveAmazonShortLink(normalizedUrl);
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        code: resolved.code,
+        message: resolved.message
+      };
+    }
+    amazonUrl = resolved.url;
+  }
+  const productUrl = site.key === 'amazon_ae' ? normalizeAmazonProductUrl(amazonUrl) : normalizedUrl;
 
   // Primary path: standard fetch (fast, works for most sites)
   let fetchResult = await fetchAndParseWithFetch(productUrl, site.key, selectedVariant);
