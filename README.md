@@ -94,6 +94,18 @@ npm run lint
 npm test -- --runInBand
 ```
 
+For fast UI iteration without an emulator, the same component tree can run in
+a desktop browser through Vite and `react-native-web`:
+
+```bash
+npm run web       # http://127.0.0.1:5173/
+npm run web:smoke # with the dev server running
+```
+
+See [web preview for UI testing](docs/web-preview.md) for what works and
+what remains Android-only. Test notes from the preview session are in
+[web preview findings](docs/web-preview-findings.md).
+
 Build an Android release from `android/`:
 
 ```bash

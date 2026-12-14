@@ -1,4 +1,3 @@
-// @ts-nocheck -- Vite runs this config in Node, outside the app tsconfig.
 import path from 'node:path';
 import { defineConfig } from 'vite';
 
@@ -22,7 +21,7 @@ function assetRequirePlugin() {
   };
 }
 
-function isPrivateHost(hostname: string): boolean {
+function isPrivateHost(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host || host === 'localhost' || host === '0.0.0.0' || host.includes(':')) {
     return true;
@@ -36,7 +35,7 @@ function isPrivateHost(hostname: string): boolean {
   return false;
 }
 
-function validateProxyTarget(value: string): URL {
+function validateProxyTarget(value) {
   const parsed = new URL(value);
   if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error('Only plain HTTP(S) URLs without credentials can be previewed.');
@@ -67,7 +66,7 @@ function proxyMiddleware(req, res, next) {
     }
 
     let current = validateProxyTarget(target);
-    let forwardedHeaders: Record<string, string> = {};
+    let forwardedHeaders = {};
     const rawHeaders = req.headers['x-qeemat-proxy-headers'];
     if (typeof rawHeaders === 'string') {
       try {
