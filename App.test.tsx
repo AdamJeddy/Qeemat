@@ -29,6 +29,7 @@ jest.mock('./src/domain/discoveryCatalog', () => ({
 }));
 jest.mock('./src/domain/discoverySearchCatalog', () => ({ loadProductSearch: jest.fn() }));
 jest.mock('./src/data/trackedAlternativesCache', () => ({
+  ...jest.requireActual('./src/data/trackedAlternativesCache'),
   getTrackedAlternativesSnapshot: jest.fn(),
   saveTrackedAlternativesSnapshot: jest.fn(),
   TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
