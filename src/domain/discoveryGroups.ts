@@ -36,7 +36,7 @@ type GroupingOptions = {
   trackedProducts?: TrackedProduct[];
 };
 
-type ListingIdentity = {
+export type ListingIdentity = {
   brandKey?: string;
   /** Distinctive tokens, de-duplicated and sorted. */
   signature: string[];
@@ -280,7 +280,7 @@ function buildIdentity(title: string, brand?: string): ListingIdentity {
   };
 }
 
-function buildListingIdentity(product: DiscoveryProduct): ListingIdentity {
+export function buildListingIdentity(product: { title: string; brand?: string }): ListingIdentity {
   const brand = typeof product.brand === 'string' ? product.brand : undefined;
   const title = typeof product.title === 'string' ? product.title : '';
   return buildIdentity(title, brand);
@@ -347,7 +347,7 @@ function candidateBucketKeys(identity: ListingIdentity): string[] {
  * agree. A retailer-appended model code ("WH1000XM5B165935990") still matches
  * the shorter model token when one contains the other.
  */
-function identitiesMatch(left: ListingIdentity, right: ListingIdentity): boolean {
+export function identitiesMatch(left: ListingIdentity, right: ListingIdentity): boolean {
   if (!brandKeysCompatible(left.brandKey, right.brandKey) && !inferredBrandCompatible(left, right)) {
     return false;
   }
