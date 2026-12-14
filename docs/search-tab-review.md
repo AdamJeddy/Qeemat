@@ -5,6 +5,8 @@
 **Date:** 14 November 2026
 **Scope:** the former Search tab (`OpportunityScreen` in `App.tsx`, `src/components/Discovery*.tsx`, `src/domain/discovery*.ts`, `src/data/discovery*.ts`) compared with the Watchlist tab, the implemented cross-retailer comparison behaviour and UI upgrade, and the follow-up Explore iteration. Source review, tests and the existing design/QA docs were used; device evidence is recorded in `design-qa.md`.
 
+**Superseded (15 December 2026):** Later Explore slices changed several behaviours described below: automatic continuation is now bounded with a no-progress stop and explicit Load more control; Explore can open from a saved feed snapshot and revalidates on tab/foreground return while preserving search pagination and scroll; background discovery prioritizes the default feed/displayed sources, skips fresh/failed sources, enforces a budget and yields to foreground Explore work; and rows/compare offers show price direction since the last displayed sighting plus recent local observation history. This document remains the historical review and evidence record; see [current-state.md](current-state.md) for the shipped behaviour and limits.
+
 ## 1. What the tab was at review time
 
 At review time the tab was labelled **Search** and had two different jobs bolted together:
@@ -103,6 +105,7 @@ The first device look showed the Search banner content sitting on the screen edg
 
 - Product image, brand/category, full title; lowest price and best store; saving across comparable offers; observed time.
 - Per-store rows: site icon, store, price, availability, “From” marker, previous observed price with direction, relative check time, and a short “not directly comparable” explanation where relevant.
+  - **Superseded by issue #113:** Explore rows and the compare sheet now compare the current observation with a per-listing last-seen baseline recorded when the listing is shown, and the compare sheet exposes recent local observations; the previous-observation “was” summary is no longer shown. See [current-state.md](current-state.md) for the shipped behaviour and limits.
 - Tracked annotation with **Open tracker** when matched.
 - Actions: **Track lowest price**, per-store **Track**/**Open**, **Not interested**, **More like this**.
 - Truthful single-offer state: price shown, no “lowest” claim.

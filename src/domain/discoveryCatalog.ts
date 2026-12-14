@@ -6,6 +6,7 @@ import { fetchPageHtmlViaWebView } from './webViewFetcher';
 import { DiscoveryScope, selectDiscoveryCollections } from './discoverySources';
 import { withDiscoveryPriceBasis } from './priceBasis';
 import { recordDiscoveryObservations } from '../data/discoveryHistory';
+import { isDiscoveryForegroundActive } from './discoveryForeground';
 
 type FetchResponse = {
   ok: boolean;
@@ -28,8 +29,35 @@ export type DiscoveryCatalogResult = {
 };
 
 let webViewQueue: Promise<unknown> = Promise.resolve();
-let catalogQueue: Promise<unknown> = Promise.resolve();
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+export const DISCOVERY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+type CatalogPriority = 'foreground' | 'background';
+type PendingCatalogLoad = {
+  priority: CatalogPriority;
+  run: () => Promise<DiscoveryCatalogResult>;
+  resolve: (result: DiscoveryCatalogResult) => void;
+  reject: (reason: unknown) => void;
+};
+
+const catalogPending: PendingCatalogLoad[] = [];
+let catalogRunning: CatalogPriority | undefined;
+
+/** True while Explore is foregrounded or a foreground catalogue load is queued/running. Background work yields to it. */
+export function isForegroundDiscoveryLoadActive(): boolean {
+  return isDiscoveryForegroundActive() || catalogRunning === 'foreground' || catalogPending.some((pending) => pending.priority === 'foreground');
+}
+
+function pumpCatalogQueue(): void {
+  if (catalogRunning || !catalogPending.length) {
+    return;
+  }
+  const pending = catalogPending.shift()!;
+  catalogRunning = pending.priority;
+  pending.run().then(pending.resolve, pending.reject).finally(() => {
+    catalogRunning = undefined;
+    pumpCatalogQueue();
+  });
+}
 
 export function fetchDiscoveryHtmlViaWebView(url: string, isCancelled?: () => boolean): Promise<string | null> {
   const request = webViewQueue.then(() => isCancelled?.() ? null : fetchPageHtmlViaWebView(url));
@@ -42,13 +70,29 @@ type DiscoveryCatalogOptions = {
   scope?: DiscoveryScope;
   isCancelled?: () => boolean;
   onUpdate?: (catalog: DiscoveryCatalogResult) => void;
+  /** Foreground Explore loads jump ahead of queued background refreshes. */
+  priority?: CatalogPriority;
 };
 
 export function loadDiscoveryCatalog(fetcher: DiscoveryFetcher = fetch, options: DiscoveryCatalogOptions = {}): Promise<DiscoveryCatalogResult> {
-  // A pull-to-refresh must follow the current load's writes and notifications.
-  const request = catalogQueue.then(() => refreshDiscoveryCatalog(fetcher, options));
-  catalogQueue = request.catch(() => undefined);
-  return request;
+  return new Promise<DiscoveryCatalogResult>((resolve, reject) => {
+    const pending: PendingCatalogLoad = {
+      priority: options.priority ?? 'foreground',
+      run: () => refreshDiscoveryCatalog(fetcher, options),
+      resolve,
+      reject
+    };
+    // A pull-to-refresh must follow the current load's writes and notifications;
+    // foreground loads are placed before queued background loads, while loads of
+    // the same priority keep their arrival order.
+    const backgroundIndex = catalogPending.findIndex((item) => item.priority === 'background');
+    if (pending.priority === 'foreground' && backgroundIndex >= 0) {
+      catalogPending.splice(backgroundIndex, 0, pending);
+    } else {
+      catalogPending.push(pending);
+    }
+    pumpCatalogQueue();
+  });
 }
 
 async function refreshDiscoveryCatalog(fetcher: DiscoveryFetcher, options: DiscoveryCatalogOptions): Promise<DiscoveryCatalogResult> {
@@ -57,7 +101,7 @@ async function refreshDiscoveryCatalog(fetcher: DiscoveryFetcher, options: Disco
   const sources = selectDiscoveryCollections(options.scope);
   const entries = await Promise.all(sources.map(async (source) => {
     const [cached, attempt] = await Promise.all([getDiscoveryCache(source.id), getDiscoveryAttempt(source.id)]);
-    const recent = (timestamp: number) => Number.isFinite(timestamp) && Date.now() >= timestamp && Date.now() - timestamp < CACHE_TTL_MS;
+    const recent = (timestamp: number) => Number.isFinite(timestamp) && Date.now() >= timestamp && Date.now() - timestamp < DISCOVERY_CACHE_TTL_MS;
     const fresh = cached?.parserVersion === DISCOVERY_PARSER_VERSION && recent(Date.parse(cached.fetchedAt));
     return { source, cached, failed: attempt?.failed ?? false,
       needsRefresh: Boolean(options.force || (!fresh && !(attempt && recent(attempt.attemptedAt)))) };
@@ -68,13 +112,20 @@ async function refreshDiscoveryCatalog(fetcher: DiscoveryFetcher, options: Disco
       category: entry.source.category, categories: [entry.source.category], collectionIds: [entry.source.id]
     })))),
     refreshedAt: entries.map((entry) => entry.cached?.fetchedAt).filter((date): date is string => Boolean(date)).sort()[0],
-    stale: entries.some((entry) => entry.failed || (entry.cached && Date.now() - Date.parse(entry.cached.fetchedAt) >= CACHE_TTL_MS)),
+    stale: entries.some((entry) => entry.failed || (entry.cached && Date.now() - Date.parse(entry.cached.fetchedAt) >= DISCOVERY_CACHE_TTL_MS)),
     refreshing: entries.some((entry) => entry.needsRefresh),
     ...(historyUnavailable ? { historyUnavailable: true } : {}),
     failedCollectionIds: entries.filter((entry) => entry.failed).map((entry) => entry.source.id),
     sources: entries.map((entry) => ({ id: entry.source.id, count: entry.cached?.products.length ?? 0, fetchedAt: entry.cached?.fetchedAt, failed: entry.failed }))
   });
-  options.onUpdate?.(snapshot());
+  let lastPublished: DiscoveryCatalogResult | undefined;
+  const publish = (): DiscoveryCatalogResult => {
+    const next = snapshot();
+    lastPublished = next;
+    options.onUpdate?.(next);
+    return next;
+  };
+  publish();
   let index = 0;
   const workers = await Promise.allSettled(Array.from({ length: 4 }, async () => {
     while (index < entries.length) {
@@ -98,13 +149,15 @@ async function refreshDiscoveryCatalog(fetcher: DiscoveryFetcher, options: Disco
       await saveDiscoveryAttempt(entry.source.id, entry.failed);
       entry.needsRefresh = false;
       if (__DEV__) { console.info(`[Discovery] ${entry.source.id}: ${entry.cached?.products.length ?? 0} products${entry.failed ? ' (refresh failed)' : ''}`); }
-      options.onUpdate?.(snapshot());
+      publish();
     }
   }));
   // Do not release the queue while another worker can still write or publish.
   const failedWorker = workers.find((worker) => worker.status === 'rejected');
   if (failedWorker?.status === 'rejected') { throw failedWorker.reason; }
-  return snapshot();
+  // Callers can avoid a duplicate final publish: this is the exact snapshot
+  // they last received through onUpdate.
+  return lastPublished ?? publish();
 }
 
 async function fetchDiscoveryCollection(source: DiscoveryCollection, fetcher: DiscoveryFetcher, observedAt: string, isCancelled?: () => boolean): Promise<DiscoveryProduct[]> {

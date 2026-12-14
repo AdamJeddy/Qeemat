@@ -6,8 +6,12 @@ import {
 } from '../domain/types';
 import { DEFAULT_DISCOVERY_PREFERENCES, discoveryFeedbackId } from '../domain/discovery';
 import { migrateDiscoveryBudgets, normalizeDiscoveryCategories } from '../domain/discoveryCategories';
+import { clearDiscoveryFeedSnapshot } from './discoveryFeedSnapshot';
 import { clearDiscoveryHistory } from './discoveryHistory';
+import { clearDiscoverySeen } from './discoverySeen';
 import { SEARCH_SOURCE_KEY } from './discoverySearch';
+import { clearDiscoveryBackgroundStatus, clearDiscoveryWatch } from './discoveryWatch';
+import { notifyDiscoveryDataCleared } from './discoveryDataEvents';
 
 const PREFERENCES_KEY = 'qeemat.discovery.preferences.v1';
 const CACHE_KEY = 'qeemat.discovery.cache.v1';
@@ -125,7 +129,14 @@ export async function clearDiscoveryData(): Promise<void> {
   legacyFeedbackAliases = undefined;
   const keys = await AsyncStorage.getAllKeys();
     await AsyncStorage.multiRemove([PREFERENCES_KEY, CACHE_KEY, DISCOVERY_OFFSET_KEY, 'qeemat.discovery.search.v1', SEARCH_SOURCE_KEY, 'qeemat.discovery.background.cursor.v1', ...keys.filter((key) => key.startsWith(SOURCE_CACHE_PREFIX) || key.startsWith(SOURCE_ATTEMPT_PREFIX))]);
-  await clearDiscoveryHistory();
+  await Promise.all([
+    clearDiscoveryHistory(),
+    clearDiscoverySeen(),
+    clearDiscoveryFeedSnapshot(),
+    clearDiscoveryWatch(),
+    clearDiscoveryBackgroundStatus()
+  ]);
+  notifyDiscoveryDataCleared();
 }
 
 async function getLegacyFeedbackAliases(): Promise<Map<string, string>> {
