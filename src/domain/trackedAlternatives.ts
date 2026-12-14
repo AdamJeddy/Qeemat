@@ -30,13 +30,17 @@ import {
   type ListingIdentity
 } from './discoveryGroups';
 import {
+  isModelQualifierToken,
   isUnknownBrand,
   normalizeBrandKey,
+  productColorTokens,
+  productGenderGroups,
   productModelTokens,
   productSignatureTokens,
   productTypeKey,
   productVariantHardTokens,
-  relevanceKeywords
+  relevanceKeywords,
+  sameAccessoryIntent
 } from './productTokens';
 import type { Availability, DiscoveryProduct, SiteKey, TrackedProduct } from './types';
 
@@ -58,7 +62,13 @@ export type TrackedAlternativeInput = Pick<
   | 'lastErrorCode'
 >;
 
-export type TrackedReferenceReason = 'variant_specific' | 'no_price' | 'out_of_stock' | 'check_failed';
+export type TrackedReferenceReason =
+  | 'variant_specific'
+  | 'no_price'
+  | 'out_of_stock'
+  | 'check_failed'
+  | 'availability_unconfirmed'
+  | 'prices_stale';
 
 export type TrackedPriceReference = {
   priceMinor?: number;
@@ -82,7 +92,20 @@ export type AlternativeNotComparableReason =
   | 'different_basis'
   | 'availability_unconfirmed'
   | 'tracked_variant'
+  | 'colour_mismatch'
+  | 'colour_unconfirmed'
+  | 'gender_mismatch'
+  | 'gender_unconfirmed'
+  | 'prices_stale'
   | 'tracked_reference_unavailable';
+
+export type TrackedAlternativesEvaluationOptions = {
+  /**
+   * True when the comparison is based on a saved snapshot that is too old for
+   * a cheaper/lowest claim. Prices stay visible but are not compared.
+   */
+  pricesStale?: boolean;
+};
 
 export type TrackedAlternativeOffer = {
   product: DiscoveryProduct;
@@ -127,8 +150,9 @@ export type TrackedAlternativesSourceStatus = 'loading' | 'ready' | 'empty' | 'u
 
 export type TrackedAlternativesCoverage = {
   totalStores: number;
+  /** Stores where at least one weighted search request returned usable results. */
   checkedStores: number;
-  /** Stores where every checked request failed or was unreadable. */
+  /** Stores where at least one search request failed or was unreadable (may overlap checkedStores). */
   unavailableStores: SiteKey[];
 };
 
@@ -176,7 +200,10 @@ export function isOptionSpecificVariant(variant: TrackedProduct['variant']): boo
   });
 }
 
-export function buildTrackedReference(product: TrackedAlternativeInput): TrackedPriceReference {
+export function buildTrackedReference(
+  product: TrackedAlternativeInput,
+  options: TrackedAlternativesEvaluationOptions = {}
+): TrackedPriceReference {
   const priceMinor = readPrice(product.currentPriceMinor);
   const availability: Availability = product.lastAvailability ?? 'unknown';
   const checkFailed = isFailedCheck(product.lastErrorCode);
@@ -189,7 +216,11 @@ export function buildTrackedReference(product: TrackedAlternativeInput): Tracked
         ? 'out_of_stock'
         : checkFailed
           ? 'check_failed'
-          : undefined;
+          : availability !== 'in_stock'
+            ? 'availability_unconfirmed'
+            : options.pricesStale
+              ? 'prices_stale'
+              : undefined;
   return {
     ...(priceMinor !== undefined ? { priceMinor } : {}),
     currency: readCurrency(product.currency) ?? DEFAULT_CURRENCY,
@@ -220,34 +251,50 @@ export function buildTrackedSearchQuery(product: TrackedSearchQueryInput): strin
   const brand = resolveTrackedBrand(product);
   const signature = productSignatureTokens(title, brand);
   const hardTokens = new Set([...productModelTokens(signature), ...productVariantHardTokens(signature)]);
-  // Without a model/capacity token the shared identity rules need at least
-  // three distinctive tokens; with one, two tokens can still be distinctive
-  // enough. Anything shorter cannot produce a conservative match.
-  if (signature.length < (hardTokens.size > 0 ? 2 : 3)) {
-    return undefined;
-  }
   const keywords = relevanceKeywords(title, brand);
   if (!keywords.length) {
     return undefined;
   }
   const brandTokens = queryBrandTokens(brand);
   const isTypeToken = (token: string) => productTypeKey([token]) !== 'other';
+  const typeKey = productTypeKey(signature);
+  const hasBrand = brandTokens.length > 0;
+  // Brand + model code ("New Balance 550"), brand + two distinctive tokens
+  // ("Apple Pencil Pro", "Nike Dunk Low") or brand + one distinctive product
+  // word ("Dyson Supersonic") can identify a product. Type-only generic names
+  // ("Nike Shoes") still cannot.
+  const hasDistinctiveSingleToken = signature.length === 1 &&
+    typeKey === 'other' &&
+    keywords.some((token) => token.length >= 4 && !isModelQualifierToken(token) && !isTypeToken(token));
+  if (hasBrand) {
+    if (hardTokens.size === 0 && signature.length < 2 && !hasDistinctiveSingleToken) {
+      return undefined;
+    }
+  } else if (signature.length < 2) {
+    return undefined;
+  }
   let selected: string[];
   if (hardTokens.size > 0) {
-    // Keep every model/capacity/pack token and the distinctive words nearest
-    // to the first one. Type words are dropped because another retailer may
-    // omit them; the matcher still enforces the canonical type.
+    // Keep every model/capacity/pack token and all model qualifiers (Pro, Max,
+    // Ultra, XL, ...), then fill the remaining context budget from distinctive
+    // words before and after the first hard token. Type words are dropped
+    // because another retailer may omit them; the matcher enforces the type.
+    const qualifierTokens = keywords.filter(isModelQualifierToken);
     const firstHardIndex = keywords.findIndex((token) => hardTokens.has(token));
     const before = firstHardIndex > 0
-      ? keywords.slice(0, firstHardIndex).filter((token) => !hardTokens.has(token) && !isTypeToken(token))
+      ? keywords.slice(0, firstHardIndex).filter((token) => !hardTokens.has(token) && !isTypeToken(token) && !isModelQualifierToken(token))
       : [];
     const after = firstHardIndex >= 0
-      ? keywords.slice(firstHardIndex + 1).filter((token) => !hardTokens.has(token) && !isTypeToken(token))
+      ? keywords.slice(firstHardIndex + 1).filter((token) => !hardTokens.has(token) && !isTypeToken(token) && !isModelQualifierToken(token))
       : [];
-    const context = before.length
-      ? before.slice(-MAX_CONTEXT_WORDS)
-      : after.slice(0, 1);
-    const selectedSet = new Set<string>([...context, ...keywords.filter((token) => hardTokens.has(token))]);
+    const beforeContext = before.slice(-MAX_CONTEXT_WORDS);
+    const afterContext = after.slice(0, Math.max(0, MAX_CONTEXT_WORDS - beforeContext.length));
+    const selectedSet = new Set<string>([
+      ...qualifierTokens,
+      ...beforeContext,
+      ...afterContext,
+      ...keywords.filter((token) => hardTokens.has(token))
+    ]);
     selected = keywords.filter((token) => selectedSet.has(token));
   } else {
     // Without a model token the matcher needs the product-type word, so keep
@@ -306,6 +353,9 @@ export function matchTrackedAlternatives(
     if (!isUsableListing(product) || product.siteKey === tracked.siteKey) {
       continue;
     }
+    if (!sameAccessoryIntent(tracked.title, product.title)) {
+      continue;
+    }
     const key = `${product.siteKey}\u0000${product.id || product.url}`;
     if (seen.has(key)) {
       continue;
@@ -328,14 +378,22 @@ export function matchTrackedAlternatives(
  */
 export function evaluateMatchedAlternatives(
   tracked: TrackedAlternativeInput,
-  matchedProducts: readonly DiscoveryProduct[]
+  matchedProducts: readonly DiscoveryProduct[],
+  options: TrackedAlternativesEvaluationOptions = {}
 ): TrackedAlternativesEvaluation {
-  const reference = buildTrackedReference(tracked);
+  const reference = buildTrackedReference(tracked, options);
+  const trackedColours = productColorTokens(tracked.title);
+  const trackedGenders = productGenderGroups(tracked.title);
   const candidates: DiscoveryProduct[] = [];
   const seen = new Set<string>();
   if (Array.isArray(matchedProducts)) {
     for (const product of matchedProducts) {
       if (!isUsableListing(product) || product.siteKey === tracked?.siteKey) {
+        continue;
+      }
+      // Defence in depth for cached candidates saved before an identity rule
+      // changed: never show an accessory/related listing as the same product.
+      if (!sameAccessoryIntent(tracked.title, product.title)) {
         continue;
       }
       const key = `${product.siteKey}\u0000${product.id || product.url}`;
@@ -345,7 +403,8 @@ export function evaluateMatchedAlternatives(
       }
     }
   }
-  const evaluated = candidates.map((product, order) => evaluateOffer(product, order, tracked, reference));
+  const evaluated = candidates.map((product, order) =>
+    evaluateOffer(product, order, tracked, reference, trackedColours, trackedGenders));
   const byStore = new Map<SiteKey, TrackedAlternativeOffer>();
   for (const offer of evaluated) {
     const existing = byStore.get(offer.product.siteKey);
@@ -392,22 +451,31 @@ export function evaluateMatchedAlternatives(
 
 export function evaluateTrackedAlternatives(
   tracked: TrackedAlternativeInput,
-  products: readonly DiscoveryProduct[]
+  products: readonly DiscoveryProduct[],
+  options: TrackedAlternativesEvaluationOptions = {}
 ): TrackedAlternativesEvaluation {
-  return evaluateMatchedAlternatives(tracked, matchTrackedAlternatives(tracked, products));
+  return evaluateMatchedAlternatives(tracked, matchTrackedAlternatives(tracked, products), options);
 }
 
 /**
  * Summarize how many other stores responded. Weighted audience/section
- * requests for one store count as one store; a store is checked when at least
- * one of its requests was readable (ready or verified empty), and unavailable
- * only when every settled request failed.
+ * requests for one store count as one store. A store counts as checked when at
+ * least one of its requests returned usable results, and is also marked
+ * unavailable when any of its requests failed, so one successful audience
+ * cannot hide another audience's failure.
  */
 export function summarizeTrackedSearchCoverage(
   requests: readonly { siteKey: SiteKey }[],
   sources: readonly TrackedAlternativesSourceSummary[]
 ): TrackedAlternativesCoverage {
-  const siteKeys = [...new Set((Array.isArray(requests) ? requests : []).map((request) => request.siteKey))];
+  const requestsBySite = new Map<SiteKey, number>();
+  for (const request of Array.isArray(requests) ? requests : []) {
+    const siteKey = request?.siteKey;
+    if (siteKey) {
+      requestsBySite.set(siteKey, (requestsBySite.get(siteKey) ?? 0) + 1);
+    }
+  }
+  const siteKeys = [...requestsBySite.keys()];
   const statusesBySite = new Map<SiteKey, TrackedAlternativesSourceStatus[]>();
   for (const source of Array.isArray(sources) ? sources : []) {
     const siteKey = source?.request?.siteKey;
@@ -422,13 +490,19 @@ export function summarizeTrackedSearchCoverage(
   const unavailableStores: SiteKey[] = [];
   for (const siteKey of siteKeys) {
     const statuses = statusesBySite.get(siteKey) ?? [];
+    const expected = requestsBySite.get(siteKey) ?? 0;
+    // A partial/streaming snapshot is not yet conclusive for this store.
+    if (expected === 0 || statuses.length < expected) {
+      continue;
+    }
     if (statuses.some((status) => status === 'loading')) {
       continue;
     }
+    if (statuses.some((status) => status === 'unavailable')) {
+      unavailableStores.push(siteKey);
+    }
     if (statuses.some((status) => status === 'ready' || status === 'empty')) {
       checkedStores += 1;
-    } else if (statuses.length > 0 && statuses.every((status) => status === 'unavailable')) {
-      unavailableStores.push(siteKey);
     }
   }
   return { totalStores: siteKeys.length, checkedStores, unavailableStores };
@@ -438,10 +512,14 @@ function evaluateOffer(
   product: DiscoveryProduct,
   order: number,
   tracked: TrackedAlternativeInput,
-  reference: TrackedPriceReference
+  reference: TrackedPriceReference,
+  trackedColours: readonly string[],
+  trackedGenders: readonly string[]
 ): TrackedAlternativeOffer {
   const priceMinor = readPrice(product.priceMinor);
   const currency = readCurrency(product.currency) ?? DEFAULT_CURRENCY;
+  const offerColours = productColorTokens(product.title);
+  const offerGenders = productGenderGroups(product.title);
   let reason: AlternativeNotComparableReason | undefined;
   if (priceMinor === undefined) {
     reason = 'no_price';
@@ -457,6 +535,16 @@ function evaluateOffer(
     reason = 'availability_unconfirmed';
   } else if (reference.variantSpecific) {
     reason = 'tracked_variant';
+  } else if (trackedColours.length > 0 && offerColours.length === 0) {
+    reason = 'colour_unconfirmed';
+  } else if (trackedColours.length > 0 && !sameStringLists(trackedColours, offerColours)) {
+    reason = 'colour_mismatch';
+  } else if (trackedGenders.length > 0 && offerGenders.length === 0) {
+    reason = 'gender_unconfirmed';
+  } else if (trackedGenders.length > 0 && !sameStringLists(trackedGenders, offerGenders)) {
+    reason = 'gender_mismatch';
+  } else if (reference.reason === 'prices_stale') {
+    reason = 'prices_stale';
   } else if (!reference.claimable) {
     reason = 'tracked_reference_unavailable';
   }
@@ -521,15 +609,8 @@ function queryBrandTokens(brand?: string): string[] {
   if (!key) {
     return [];
   }
-  const tokens = key.split(' ').filter(Boolean);
-  const long = tokens.filter((token) => token.length >= 2);
-  if (long.length > 0) {
-    // Preserve the retailer's capitalization while selecting the brand word.
-    const rawWords = typeof brand === 'string' ? brand.match(/[A-Za-z0-9]+/g) ?? [] : [];
-    const rawMatch = rawWords.find((word) => word.toLowerCase() === long[0]);
-    return [rawMatch ?? long[0]];
-  }
-  // Short brand keys such as H&M read better as the retailer's own spelling.
+  // Keep the retailer's own brand spelling so multi-word brands such as
+  // "New Balance" and "The North Face" stay useful in the query.
   const raw = typeof brand === 'string' ? brand.trim() : '';
   return raw ? [raw] : [];
 }
@@ -576,4 +657,8 @@ function availabilityRank(availability: DiscoveryProduct['availability']): numbe
 
 function priceOrder(price: number | undefined): number {
   return typeof price === 'number' && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY;
+}
+
+function sameStringLists(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }

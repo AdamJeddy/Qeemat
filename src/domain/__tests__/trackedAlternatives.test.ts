@@ -54,7 +54,7 @@ function tracked(overrides: Partial<TrackedProduct> = {}): TrackedProduct {
 
 describe('tracked-product search query', () => {
   it('keeps brand, model and capacity words while dropping marketing noise', () => {
-    expect(buildTrackedSearchQuery({ title: PEGASUS, brand: 'Nike' })).toBe('Nike zoom pegasus 41');
+    expect(buildTrackedSearchQuery({ title: PEGASUS, brand: 'Nike' })).toBe('Nike air zoom pegasus 41');
     expect(buildTrackedSearchQuery({ title: "Nike Air Force 1 '07 Men's Shoes", brand: 'Nike' })).toBe('Nike air force 1 7');
     expect(buildTrackedSearchQuery({ title: 'Apple iPhone 16 Pro 128GB', brand: 'Apple' })).toBe('Apple 16 pro 128gb');
     expect(buildTrackedSearchQuery({ title: 'Dior Sauvage EDP 100ml', brand: 'Dior' })).toBe('Dior sauvage 100ml');
@@ -62,19 +62,43 @@ describe('tracked-product search query', () => {
     expect(buildTrackedSearchQuery({ title: 'Adidas Samba OG Shoes', brand: 'Adidas' })).toBe('Adidas samba og shoes');
   });
 
+  it('keeps model qualifiers after the first hard token', () => {
+    expect(buildTrackedSearchQuery({ title: 'Apple iPhone 16 Pro Max 256GB', brand: 'Apple' })).toBe('Apple 16 pro max 256gb');
+    expect(buildTrackedSearchQuery({ title: 'Samsung Galaxy S24 Ultra 256GB', brand: 'Samsung' })).toBe('Samsung galaxy s24 ultra 256gb');
+    expect(buildTrackedSearchQuery({ title: 'Google Pixel 9 Pro XL 256GB', brand: 'Google' })).toBe('Google pixel 9 pro xl 256gb');
+    expect(buildTrackedSearchQuery({ title: 'Samsung Galaxy S25 Edge', brand: 'Samsung' })).toBe('Samsung galaxy s25 edge');
+    expect(buildTrackedSearchQuery({ title: 'Samsung Galaxy S24+', brand: 'Samsung' })).toBe('Samsung galaxy s24 plus');
+    expect(buildTrackedSearchQuery({ title: 'Sony WH-1000XM5 Wireless Headphones', brand: 'Sony' })).toBe('Sony wh 1000xm5 wireless');
+  });
+
+  it('builds queries for concise official titles instead of treating them as missing detail', () => {
+    expect(buildTrackedSearchQuery({ title: 'Apple Pencil Pro', brand: 'Apple' })).toBe('Apple pencil pro');
+    expect(buildTrackedSearchQuery({ title: 'Beats Studio Pro', brand: 'Beats' })).toBe('Beats studio pro');
+    expect(buildTrackedSearchQuery({ title: 'Nike Dunk Low', brand: 'Nike' })).toBe('Nike dunk low');
+    expect(buildTrackedSearchQuery({ title: 'New Balance 550', brand: 'New Balance' })).toBe('New Balance 550');
+    expect(buildTrackedSearchQuery({ title: 'Adidas Samba OG', brand: 'Adidas' })).toBe('Adidas samba og');
+    expect(buildTrackedSearchQuery({ title: 'Dyson Supersonic', brand: 'Dyson' })).toBe('Dyson supersonic');
+    expect(buildTrackedSearchQuery({ title: 'Apple Pencil', brand: 'Apple' })).toBe('Apple pencil');
+  });
+
   it('produces queries that the existing search tokenizer accepts for the same product', () => {
     const nike = listing('amazon_ae', { title: "Nike Air Zoom Pegasus 41 Men's Running Shoes - Black" });
     const apple = listing('amazon_ae', { title: 'Apple iPhone 16 Pro 128 GB', brand: 'Apple' });
     const dior = listing('amazon_ae', { title: 'Dior Sauvage Eau de Parfum 100ml', brand: 'Dior' });
-    expect(matchesProductSearch(nike, 'Nike zoom pegasus 41')).toBe(true);
+    const pencil = listing('amazon_ae', { title: 'Apple Pencil Pro', brand: 'Apple' });
+    const balance = listing('amazon_ae', { title: 'New Balance 550 Sneakers', brand: 'New Balance' });
+    expect(matchesProductSearch(nike, 'Nike air zoom pegasus 41')).toBe(true);
     expect(matchesProductSearch(apple, 'Apple 16 pro 128gb')).toBe(true);
     expect(matchesProductSearch(dior, 'Dior sauvage 100ml')).toBe(true);
+    expect(matchesProductSearch(pencil, 'Apple pencil pro')).toBe(true);
+    expect(matchesProductSearch(balance, 'New Balance 550')).toBe(true);
   });
 
   it('uses the leading brand word when the tracker has no brand and omits ambiguous short titles', () => {
-    expect(buildTrackedSearchQuery({ title: PEGASUS })).toBe('zoom pegasus 41');
+    expect(buildTrackedSearchQuery({ title: PEGASUS })).toBe('air zoom pegasus 41');
     expect(buildTrackedSearchQuery({ title: 'Shoes', brand: 'Nike' })).toBeUndefined();
-    expect(buildTrackedSearchQuery({ title: 'Nike Running Shoes', brand: 'Nike' })).toBeUndefined();
+    expect(buildTrackedSearchQuery({ title: 'Nike Running Shoes', brand: 'Nike' })).toBe('Nike running shoes');
+    expect(buildTrackedSearchQuery({ title: 'Nike Air', brand: 'Nike' })).toBeUndefined();
     expect(buildTrackedSearchQuery({ title: '  ', brand: 'Nike' })).toBeUndefined();
   });
 
@@ -188,6 +212,192 @@ describe('grouping-identity parity', () => {
       left: listing('noon', { title: 'Acme Hydrating Face Serum 1.5 ml', brand: 'Acme', id: 'a' }),
       right: listing('amazon_ae', { title: 'Acme Hydrating Face Serum 2.5 ml', brand: 'Acme', id: 'b' }),
       expected: false
+    },
+    {
+      name: 'equivalent litre and millilitre pack sizes match',
+      left: listing('noon', { title: 'Almarai Full Fat Milk 1 L', brand: 'Almarai', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Almarai Full Fat Milk 1000 ml', brand: 'Almarai', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'different pack sizes stay apart',
+      left: listing('noon', { title: 'Almarai Full Fat Milk 1 L', brand: 'Almarai', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Almarai Full Fat Milk 500 ml', brand: 'Almarai', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Apple Watch with a bundled sport band is still the watch',
+      left: listing('noon', { title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Watch Series 10 46mm GPS with Sport Band', brand: 'Apple', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'Apple Watch does not match a sport band',
+      left: listing('noon', { title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Watch Series 10 46mm Sport Band', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Apple Watch does not match a case or screen protector',
+      left: listing('noon', { title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Case for Apple Watch Series 10 46mm with Screen Protector', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Apple Watch sport band does not match the watch',
+      left: listing('noon', { title: 'Apple Watch Sport Band 46mm', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Samsung TV does not match a wall mount or stand',
+      left: listing('noon', { title: 'Samsung 55 inch Crystal UHD 4K Smart TV', brand: 'Samsung', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Samsung 55 inch TV Wall Mount Stand', brand: 'Samsung', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'iPhone does not match a clear case',
+      left: listing('noon', { title: 'Apple iPhone 16 Pro 128GB', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple iPhone 16 Pro 128GB Clear Case', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Nike Pegasus shoes do not match running socks',
+      left: listing('noon', { title: PEGASUS, brand: 'Nike', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Nike Pegasus 41 Running Socks', brand: 'Nike', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Nike Pegasus shoes do not match a running hat',
+      left: listing('noon', { title: PEGASUS, brand: 'Nike', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Nike Pegasus 41 Running Hat', brand: 'Nike', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'AirPods with a MagSafe case stay the same product',
+      left: listing('noon', { title: 'Apple AirPods Pro 2', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple AirPods Pro 2 with MagSafe Charging Case (USB-C)', brand: 'Apple', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'both accessory listings can still match each other',
+      left: listing('noon', { title: 'Elago Clear designed for AirPods Pro 2 case cover with Strap - Transparent', brand: 'Elago', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Elago Clear designed for AirPods Pro 2 case cover with Strap - Lavender', brand: 'Elago', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'exact Sony WH-1000XM5 title',
+      left: listing('noon', { title: 'Sony WH-1000XM5', brand: 'Sony', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Sony WH-1000XM5', brand: 'Sony', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'concise Sony title versus a longer retailer title',
+      left: listing('noon', { title: 'Sony WH-1000XM5', brand: 'Sony', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Sony WH-1000XM5 Wireless Noise Canceling Headphones', brand: 'Sony', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'exact Apple Pencil Pro title',
+      left: listing('noon', { title: 'Apple Pencil Pro', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Pencil Pro', brand: 'Apple', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'concise Apple Pencil title versus a longer accessory title',
+      left: listing('noon', { title: 'Apple Pencil Pro', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Pencil Pro Stylus', brand: 'Apple', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'Apple Pencil Pro does not match a case for the pencil',
+      left: listing('noon', { title: 'Apple Pencil Pro', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Pencil Pro Case', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Apple Watch Sport Band does not match a case for the band',
+      left: listing('noon', { title: 'Apple Watch Sport Band 46mm', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Watch Sport Band 46mm Case', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'exact New Balance 550 title',
+      left: listing('noon', { title: 'New Balance 550', brand: 'New Balance', id: 'a' }),
+      right: listing('amazon_ae', { title: 'New Balance 550', brand: 'New Balance', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'concise New Balance 550 title versus a longer retailer title',
+      left: listing('noon', { title: 'New Balance 550', brand: 'New Balance', id: 'a' }),
+      right: listing('amazon_ae', { title: 'New Balance 550 Sneakers', brand: 'New Balance', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'exact Dyson Supersonic title',
+      left: listing('noon', { title: 'Dyson Supersonic', brand: 'Dyson', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Dyson Supersonic', brand: 'Dyson', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'concise Dyson Supersonic title versus a longer retailer title',
+      left: listing('noon', { title: 'Dyson Supersonic', brand: 'Dyson', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Dyson Supersonic Hair Dryer', brand: 'Dyson', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'exact Beats Studio Pro title',
+      left: listing('noon', { title: 'Beats Studio Pro', brand: 'Beats', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Beats Studio Pro', brand: 'Beats', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'concise Nike Dunk Low title versus a longer retailer title',
+      left: listing('noon', { title: 'Nike Dunk Low', brand: 'Nike', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Nike Dunk Low Shoes', brand: 'Nike', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'concise Adidas Samba OG title versus a longer retailer title',
+      left: listing('noon', { title: 'Adidas Samba OG', brand: 'Adidas', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Adidas Samba OG Shoes', brand: 'Adidas', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'Pixel 9 Pro XL stays apart from Pixel 9 Pro',
+      left: listing('noon', { title: 'Google Pixel 9 Pro XL 256GB', brand: 'Google', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Google Pixel 9 Pro 256GB', brand: 'Google', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Galaxy S25 Edge stays apart from Galaxy S25',
+      left: listing('noon', { title: 'Samsung Galaxy S25 Edge 256GB', brand: 'Samsung', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Samsung Galaxy S25 256GB', brand: 'Samsung', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Galaxy S24+ matches Galaxy S24 Plus',
+      left: listing('noon', { title: 'Samsung Galaxy S24+ 256GB', brand: 'Samsung', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Samsung Galaxy S24 Plus 256GB', brand: 'Samsung', id: 'b' }),
+      expected: true
+    },
+    {
+      name: 'Galaxy S24+ stays apart from Galaxy S24',
+      left: listing('noon', { title: 'Samsung Galaxy S24+ 256GB', brand: 'Samsung', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Samsung Galaxy S24 256GB', brand: 'Samsung', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Nike Air Force 1 Low stays apart from Nike Air Force 1 Mid',
+      left: listing('noon', { title: 'Nike Air Force 1 Low', brand: 'Nike', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Nike Air Force 1 Mid', brand: 'Nike', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Nike Dunk Low stays apart from Nike Dunk Low Retro',
+      left: listing('noon', { title: 'Nike Dunk Low', brand: 'Nike', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Nike Dunk Low Retro', brand: 'Nike', id: 'b' }),
+      expected: false
     }
   ];
 
@@ -240,6 +450,90 @@ describe('tracked-product matching', () => {
     expect(matchTrackedAlternatives(tracked({ brand: undefined, title: PEGASUS }), products)).toHaveLength(1);
     // Without a brand field, the title must still lead with the retailer's brand word.
     expect(matchTrackedAlternatives(tracked({ brand: 'Other brands', title: 'Air Zoom Pegasus 41 Running Shoes' }), products)).toEqual([]);
+  });
+
+  it('rejects accessory and related listings for device trackers', () => {
+    const watch = tracked({ title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', siteKey: 'noon', currentPriceMinor: 199900 });
+    const iphone = tracked({ title: 'Apple iPhone 16 Pro 128GB', brand: 'Apple', siteKey: 'noon', currentPriceMinor: 449900 });
+    const tv = tracked({ title: 'Samsung 55 inch Crystal UHD 4K Smart TV', brand: 'Samsung', siteKey: 'noon', currentPriceMinor: 199900 });
+    expect(matchTrackedAlternatives(watch, [
+      listing('amazon_ae', { id: 'watch', title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', priceMinor: 189900 }),
+      listing('amazon_ae', { id: 'watch-band', title: 'Apple Watch Series 10 46mm Sport Band', brand: 'Apple' }),
+      listing('amazon_ae', { id: 'watch-case', title: 'Case for Apple Watch Series 10 46mm', brand: 'Apple' }),
+      listing('amazon_ae', { id: 'watch-protector', title: 'Screen Protector for Apple Watch Series 10 46mm', brand: 'Apple' }),
+      listing('amazon_ae', { id: 'watch-bundle', title: 'Apple Watch Series 10 46mm GPS with Sport Band', brand: 'Apple' })
+    ]).map((product) => product.id)).toEqual(['watch', 'watch-bundle']);
+
+    expect(matchTrackedAlternatives(iphone, [
+      listing('amazon_ae', { id: 'iphone', title: 'Apple iPhone 16 Pro 128GB', brand: 'Apple' }),
+      listing('amazon_ae', { id: 'iphone-case', title: 'Apple iPhone 16 Pro 128GB Clear Case', brand: 'Apple' })
+    ]).map((product) => product.id)).toEqual(['iphone']);
+
+    expect(matchTrackedAlternatives(tv, [
+      listing('amazon_ae', { id: 'tv', title: 'Samsung 55 inch Crystal UHD 4K Smart TV', brand: 'Samsung' }),
+      listing('amazon_ae', { id: 'tv-mount', title: 'Samsung 55 inch TV Wall Mount Stand', brand: 'Samsung' }),
+      listing('amazon_ae', { id: 'tv-mount-for', title: 'Wall Mount for Samsung 55 inch TV', brand: 'Samsung' })
+    ]).map((product) => product.id)).toEqual(['tv']);
+
+    expect(matchTrackedAlternatives(tracked(), [
+      listing('amazon_ae', { id: 'pegasus', title: PEGASUS, priceMinor: 37900 }),
+      listing('amazon_ae', { id: 'socks', title: 'Nike Pegasus 41 Running Socks' }),
+      listing('amazon_ae', { id: 'hat', title: 'Nike Pegasus 41 Running Hat' })
+    ]).map((product) => product.id)).toEqual(['pegasus']);
+  });
+
+  it('does not match an accessory tracker against the main device and still matches the accessory itself', () => {
+    const band = tracked({ title: 'Apple Watch Sport Band 46mm', brand: 'Apple', siteKey: 'noon', currentPriceMinor: 19900 });
+    expect(matchTrackedAlternatives(band, [
+      listing('amazon_ae', { id: 'band', title: 'Apple Watch Sport Band 46mm', brand: 'Apple', priceMinor: 18900 }),
+      listing('amazon_ae', { id: 'watch', title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', priceMinor: 199900 })
+    ]).map((product) => product.id)).toEqual(['band']);
+
+    const airpods = tracked({ title: 'Apple AirPods Pro 2', brand: 'Apple', siteKey: 'noon', currentPriceMinor: 69900 });
+    expect(matchTrackedAlternatives(airpods, [
+      listing('amazon_ae', { id: 'airpods-case-bundle', title: 'Apple AirPods Pro 2 with MagSafe Charging Case (USB-C)', brand: 'Apple', priceMinor: 64900 }),
+      listing('amazon_ae', { id: 'airpods-case', title: 'Apple AirPods Pro 2 Silicone Case Cover', brand: 'Apple', priceMinor: 3900 })
+    ]).map((product) => product.id)).toEqual(['airpods-case-bundle']);
+  });
+
+  it('matches concise official titles and their longer retailer titles', () => {
+    const sony = tracked({ title: 'Sony WH-1000XM5', brand: 'Sony', siteKey: 'noon', currentPriceMinor: 129900 });
+    expect(matchTrackedAlternatives(sony, [
+      listing('amazon_ae', { id: 'sony-exact', title: 'Sony WH-1000XM5', brand: 'Sony', priceMinor: 119900 }),
+      listing('amazon_ae', { id: 'sony-long', title: 'Sony WH-1000XM5 Wireless Noise Canceling Headphones', brand: 'Sony', priceMinor: 124900 }),
+      listing('amazon_ae', { id: 'sony-old', title: 'Sony WH-1000XM4 Wireless Noise Canceling Headphones', brand: 'Sony', priceMinor: 99900 })
+    ]).map((product) => product.id)).toEqual(['sony-exact', 'sony-long']);
+
+    const pencil = tracked({ title: 'Apple Pencil Pro', brand: 'Apple', siteKey: 'noon', currentPriceMinor: 49900 });
+    expect(matchTrackedAlternatives(pencil, [
+      listing('amazon_ae', { id: 'pencil-exact', title: 'Apple Pencil Pro', brand: 'Apple', priceMinor: 44900 }),
+      listing('amazon_ae', { id: 'pencil-stylus', title: 'Apple Pencil Pro Stylus', brand: 'Apple', priceMinor: 45900 }),
+      listing('amazon_ae', { id: 'pencil-base', title: 'Apple Pencil', brand: 'Apple', priceMinor: 29900 }),
+      listing('amazon_ae', { id: 'pencil-case', title: 'Apple Pencil Pro Case', brand: 'Apple', priceMinor: 1900 })
+    ]).map((product) => product.id)).toEqual(['pencil-exact', 'pencil-stylus']);
+
+    const balance = tracked({ title: 'New Balance 550', brand: 'New Balance', siteKey: 'noon', currentPriceMinor: 39900 });
+    expect(matchTrackedAlternatives(balance, [
+      listing('amazon_ae', { id: 'nb-550', title: 'New Balance 550', brand: 'New Balance', priceMinor: 34900 }),
+      listing('amazon_ae', { id: 'nb-550-sneakers', title: 'New Balance 550 Sneakers', brand: 'New Balance', priceMinor: 35900 }),
+      listing('amazon_ae', { id: 'nb-530', title: 'New Balance 530 Sneakers', brand: 'New Balance', priceMinor: 29900 })
+    ]).map((product) => product.id)).toEqual(['nb-550', 'nb-550-sneakers']);
+
+    const dyson = tracked({ title: 'Dyson Supersonic', brand: 'Dyson', siteKey: 'noon', currentPriceMinor: 179900 });
+    expect(matchTrackedAlternatives(dyson, [
+      listing('amazon_ae', { id: 'dyson-exact', title: 'Dyson Supersonic', brand: 'Dyson', priceMinor: 169900 }),
+      listing('amazon_ae', { id: 'dyson-dryer', title: 'Dyson Supersonic Hair Dryer', brand: 'Dyson', priceMinor: 172900 })
+    ]).map((product) => product.id)).toEqual(['dyson-exact', 'dyson-dryer']);
+
+    const dunk = tracked({ title: 'Nike Dunk Low', brand: 'Nike', siteKey: 'noon', currentPriceMinor: 39900 });
+    expect(matchTrackedAlternatives(dunk, [
+      listing('amazon_ae', { id: 'dunk-shoes', title: 'Nike Dunk Low Shoes', brand: 'Nike', priceMinor: 36900 })
+    ]).map((product) => product.id)).toEqual(['dunk-shoes']);
+
+    const samba = tracked({ title: 'Adidas Samba OG', brand: 'Adidas', siteKey: 'noon', currentPriceMinor: 39900 });
+    expect(matchTrackedAlternatives(samba, [
+      listing('amazon_ae', { id: 'samba-shoes', title: 'Adidas Samba OG Shoes', brand: 'Adidas', priceMinor: 36900 })
+    ]).map((product) => product.id)).toEqual(['samba-shoes']);
   });
 
   it('tolerates malformed listings and inputs', () => {
@@ -396,8 +690,16 @@ describe('tracked price comparison', () => {
     const oos = tracked({ lastAvailability: 'out_of_stock' });
     const failed = tracked({ lastErrorCode: 'network_error', lastAvailability: 'in_stock' });
     const unpriced = tracked({ currentPriceMinor: undefined, lastAvailability: 'in_stock' });
+    const unknown = tracked({ lastAvailability: 'unknown' });
+    const legacyUnknown = tracked({ lastAvailability: undefined });
     const offer = listing('amazon_ae', { id: 'amazon', priceMinor: 34900 });
-    for (const [product, reason] of [[oos, 'out_of_stock'], [failed, 'check_failed'], [unpriced, 'no_price']] as const) {
+    for (const [product, reason] of [
+      [oos, 'out_of_stock'],
+      [failed, 'check_failed'],
+      [unpriced, 'no_price'],
+      [unknown, 'availability_unconfirmed'],
+      [legacyUnknown, 'availability_unconfirmed']
+    ] as const) {
       const evaluation = evaluateTrackedAlternatives(product, [offer]);
       expect(evaluation.reference).toMatchObject({ claimable: false, reason });
       expect(evaluation.offers).toHaveLength(1);
@@ -405,6 +707,117 @@ describe('tracked price comparison', () => {
       expect(evaluation.summary).toMatchObject({ kind: 'reference-unavailable', matchedOfferCount: 1, comparedOfferCount: 0 });
       expect(evaluation.summary.savingMinor).toBeUndefined();
     }
+  });
+
+  it('suppresses claims for saved prices when marked stale', () => {
+    const evaluation = evaluateTrackedAlternatives(tracked(), [listing('amazon_ae', { id: 'amazon', priceMinor: 37900 })], { pricesStale: true });
+    expect(evaluation.reference).toMatchObject({ claimable: false, reason: 'prices_stale' });
+    expect(evaluation.offers).toHaveLength(1);
+    expect(evaluation.offers[0]).toMatchObject({ claimEligible: false, reason: 'prices_stale' });
+    expect(evaluation.offers[0].priceDeltaMinor).toBeUndefined();
+    expect(evaluation.summary.kind).toBe('reference-unavailable');
+    expect(evaluation.summary.savingMinor).toBeUndefined();
+    // A variant caveat still takes precedence over stale prices.
+    const variant = evaluateTrackedAlternatives(
+      tracked({ variant: { id: 's', label: 'Size 42', attributes: [{ name: 'Size', value: '42' }] } }),
+      [listing('amazon_ae', { id: 'amazon', priceMinor: 37900 })],
+      { pricesStale: true }
+    );
+    expect(variant.reference.reason).toBe('variant_specific');
+  });
+
+  it('blocks claims for colour and gender mismatches or unconfirmed fits', () => {
+    const black = tracked({
+      title: 'Apple iPhone 16 Pro 128GB Black Titanium',
+      brand: 'Apple',
+      currentPriceMinor: 450000
+    });
+    const colours = evaluateTrackedAlternatives(black, [
+      listing('amazon_ae', { id: 'black', title: 'Apple iPhone 16 Pro 128GB Black Titanium', brand: 'Apple', priceMinor: 420000 }),
+      listing('sun_sand_sports', { id: 'white', title: 'Apple iPhone 16 Pro 128GB White Titanium', brand: 'Apple', priceMinor: 410000 }),
+      listing('carrefour_uae', { id: 'no-colour', title: 'Apple iPhone 16 Pro 128GB', brand: 'Apple', priceMinor: 400000 })
+    ]);
+    expect(colours.offers.map((offer) => [offer.product.id, offer.claimEligible, offer.reason])).toEqual([
+      ['black', true, undefined],
+      ['no-colour', false, 'colour_unconfirmed'],
+      ['white', false, 'colour_mismatch']
+    ]);
+    expect(colours.summary).toMatchObject({
+      kind: 'cheaper-elsewhere',
+      savingMinor: 30000,
+      comparedOfferCount: 1,
+      matchedOfferCount: 3,
+      notComparableOfferCount: 2
+    });
+    expect(colours.summary.lowestOffer?.product.id).toBe('black');
+
+    const mens = tracked({
+      title: "Nike Air Zoom Pegasus 41 Men's Running Shoes",
+      brand: 'Nike',
+      currentPriceMinor: 41900
+    });
+    const genders = evaluateTrackedAlternatives(mens, [
+      listing('amazon_ae', { id: 'mens', title: "Nike Air Zoom Pegasus 41 Men's Running Shoes", priceMinor: 37900 }),
+      listing('sun_sand_sports', { id: 'womens', title: "Nike Air Zoom Pegasus 41 Women's Running Shoes", priceMinor: 35900 }),
+      listing('carrefour_uae', { id: 'unstated', title: 'Nike Air Zoom Pegasus 41 Running Shoes', priceMinor: 34900 })
+    ]);
+    expect(genders.offers.map((offer) => [offer.product.id, offer.claimEligible, offer.reason])).toEqual([
+      ['mens', true, undefined],
+      ['unstated', false, 'gender_unconfirmed'],
+      ['womens', false, 'gender_mismatch']
+    ]);
+    expect(genders.summary).toMatchObject({
+      kind: 'cheaper-elsewhere',
+      savingMinor: 4000,
+      comparedOfferCount: 1,
+      matchedOfferCount: 3
+    });
+    expect(genders.summary.lowestOffer?.product.id).toBe('mens');
+
+    // A tracker without explicit colour/gender wording keeps the normal claim.
+    const generic = evaluateTrackedAlternatives(tracked(), [
+      listing('amazon_ae', { id: 'white-mens', title: "Nike Air Zoom Pegasus 41 Men's Running Shoes - White", priceMinor: 37900 })
+    ]);
+    expect(generic.offers[0]).toMatchObject({ claimEligible: true, priceDeltaMinor: -4000 });
+  });
+
+  it('drops accessory/related candidates even when they arrive from a cached match list', () => {
+    const watch = tracked({ title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', currentPriceMinor: 199900 });
+    const candidateWatch = listing('amazon_ae', { id: 'watch', title: 'Apple Watch Series 10 46mm GPS', brand: 'Apple', priceMinor: 189900 });
+    const candidateBand = listing('amazon_ae', { id: 'band', title: 'Apple Watch Series 10 46mm Sport Band', brand: 'Apple', priceMinor: 12900 });
+    const evaluation = evaluateMatchedAlternatives(watch, [candidateBand, candidateWatch]);
+    expect(evaluation.offers.map((offer) => offer.product.id)).toEqual(['watch']);
+    expect(evaluation.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 10000 });
+    expect(evaluateMatchedAlternatives(watch, [candidateBand]).summary.kind).toBe('no-match');
+
+    const pencil = tracked({ title: 'Apple Pencil Pro', brand: 'Apple', currentPriceMinor: 49900 });
+    const pencilEvaluation = evaluateMatchedAlternatives(pencil, [
+      listing('amazon_ae', { id: 'pencil-case', title: 'Apple Pencil Pro Case', brand: 'Apple', priceMinor: 1900 }),
+      listing('amazon_ae', { id: 'pencil', title: 'Apple Pencil Pro', brand: 'Apple', priceMinor: 44900 })
+    ]);
+    expect(pencilEvaluation.offers.map((offer) => offer.product.id)).toEqual(['pencil']);
+    expect(pencilEvaluation.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 5000 });
+  });
+
+  it('computes claims for concise official titles', () => {
+    const sony = tracked({ title: 'Sony WH-1000XM5', brand: 'Sony', currentPriceMinor: 129900 });
+    const sonyEvaluation = evaluateTrackedAlternatives(sony, [
+      listing('amazon_ae', { id: 'sony', title: 'Sony WH-1000XM5 Wireless Noise Canceling Headphones', brand: 'Sony', priceMinor: 119900 })
+    ]);
+    expect(sonyEvaluation.offers[0]).toMatchObject({ claimEligible: true, priceDeltaMinor: -10000 });
+    expect(sonyEvaluation.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 10000 });
+
+    const pencil = tracked({ title: 'Apple Pencil Pro', brand: 'Apple', currentPriceMinor: 49900 });
+    const pencilEvaluation = evaluateTrackedAlternatives(pencil, [
+      listing('amazon_ae', { id: 'pencil', title: 'Apple Pencil Pro', brand: 'Apple', priceMinor: 44900 })
+    ]);
+    expect(pencilEvaluation.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 5000 });
+
+    const balance = tracked({ title: 'New Balance 550', brand: 'New Balance', currentPriceMinor: 39900 });
+    const balanceEvaluation = evaluateTrackedAlternatives(balance, [
+      listing('amazon_ae', { id: 'balance', title: 'New Balance 550 Sneakers', brand: 'New Balance', priceMinor: 34900 })
+    ]);
+    expect(balanceEvaluation.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 5000 });
   });
 
   it('reports no-match with no offers when nothing conservatively matches', () => {
@@ -430,24 +843,33 @@ describe('tracked price comparison', () => {
 describe('other-store coverage summary', () => {
   const requests = buildSearchRequests('shoes').filter((request) => ['noon', 'ounass', 'amazon_ae', 'sun_sand_sports'].includes(request.siteKey));
 
-  it('counts weighted audience requests as one store and separates verified empty from unavailable', () => {
+  it('counts weighted audience requests as one store and marks it unavailable if any audience failed', () => {
+    const ounass = requests.filter((request) => request.siteKey === 'ounass');
     const sources = [
       { request: requests.find((request) => request.siteKey === 'noon')!, status: 'ready' as const },
-      { request: requests.find((request) => request.siteKey === 'ounass')!, status: 'ready' as const },
-      ...requests.filter((request) => request.siteKey === 'ounass').map((request) => ({ request, status: 'unavailable' as const })),
+      { request: ounass[0], status: 'ready' as const },
+      { request: ounass[1], status: 'ready' as const },
+      { request: ounass[2], status: 'unavailable' as const },
       ...requests.filter((request) => request.siteKey === 'amazon_ae').map((request) => ({ request, status: 'unavailable' as const })),
       { request: requests.find((request) => request.siteKey === 'sun_sand_sports')!, status: 'empty' as const }
     ];
     expect(summarizeTrackedSearchCoverage(requests, sources)).toEqual({
       totalStores: 4,
       checkedStores: 3,
-      unavailableStores: ['amazon_ae']
+      unavailableStores: ['amazon_ae', 'ounass']
     });
   });
 
-  it('does not count loading stores as checked or unavailable', () => {
+  it('does not count loading or incomplete snapshots as checked or unavailable', () => {
     const sources = requests.map((request) => ({ request, status: 'loading' as const }));
     expect(summarizeTrackedSearchCoverage(requests, sources)).toEqual({
+      totalStores: 4,
+      checkedStores: 0,
+      unavailableStores: []
+    });
+    // One ready audience request does not hide the two still-loading audiences.
+    const ounass = requests.filter((request) => request.siteKey === 'ounass');
+    expect(summarizeTrackedSearchCoverage(requests, [{ request: ounass[0], status: 'ready' }])).toEqual({
       totalStores: 4,
       checkedStores: 0,
       unavailableStores: []
