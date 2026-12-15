@@ -27,7 +27,7 @@ const mockGetSnapshot = jest.requireMock('../../data/trackedAlternativesCache').
 const mockSaveSnapshot = jest.requireMock('../../data/trackedAlternativesCache').saveTrackedAlternativesSnapshot as jest.Mock;
 const mockLoadSearch = jest.requireMock('../../domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
 
-const OBSERVED_AT = '2026-12-14T08:00:00.000Z';
+const OBSERVED_AT = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 const SAVED_AT = new Date().toISOString();
 const QUERY = 'Nike air zoom pegasus 41';
 const PEGASUS = 'Nike Air Zoom Pegasus 41 Running Shoes';

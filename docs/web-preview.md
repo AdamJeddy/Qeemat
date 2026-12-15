@@ -32,7 +32,8 @@ preview URL with `QEEMAT_WEB_URL`.
 - `web/main.tsx` mounts the existing `App` root with `react-dom`.
 - `react-native` resolves to `web/shims/react-native.ts`, which re-exports
   `react-native-web` and adds browser-safe `PermissionsAndroid` and
-  `BackHandler` shims plus a small DOM-backed `Alert.alert` so confirmation
+  `BackHandler` shims, `StyleSheet.absoluteFillObject` (missing from
+  `react-native-web`), and a small DOM-backed `Alert.alert` so confirmation
   buttons (remove product, delete local data, post-save choices) actually run
   their callbacks instead of hitting React Native Web's no-op implementation.
 - `react-native-svg` uses a small DOM SVG shim, and `lucide-react-native` is
@@ -43,6 +44,10 @@ preview URL with `QEEMAT_WEB_URL`.
   `localStorage`. Data therefore survives reloads for the same browser
   profile/origin and is cleared with **Settings -> Delete all local data** or
   browser storage tools.
+- On desktop-width windows the preview is presented in a centred 430px
+  handset frame; on narrow windows it fills the available width up to 430px.
+  The document never scrolls: screens scroll inside the frame, and overlays,
+  bottom sheets and the browser Alert are clipped to the same frame.
 - `web/vite.config.mjs` transforms the app's `require('...png')` asset calls
   and serves a local fetch proxy at `/__qeemat/proxy`.
 
