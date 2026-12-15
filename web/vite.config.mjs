@@ -1,4 +1,9 @@
+import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { defineConfig } from 'vite';
 
 const projectRoot = process.cwd();
@@ -21,18 +26,134 @@ function assetRequirePlugin() {
   };
 }
 
+function isPrivateAddress(address) {
+  if (!address) {
+    return true;
+  }
+  const normalized = address.toLowerCase();
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+      return true;
+    }
+    const [first, second, third] = parts;
+    if (first === 0 || first === 10 || first === 127) return true;
+    if (first === 100 && second >= 64 && second <= 127) return true;
+    if (first === 169 && second === 254) return true;
+    if (first === 172 && second >= 16 && second <= 31) return true;
+    if (first === 192 && second === 168) return true;
+    if (first === 192 && second === 0 && (third === 0 || third === 2)) return true;
+    if (first === 192 && second === 88 && third === 99) return true;
+    if (first === 198 && (second === 18 || second === 19)) return true;
+    if (first === 198 && second === 51 && third === 100) return true;
+    if (first === 203 && second === 0 && third === 113) return true;
+    if (first >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('::ffff:')) {
+      return isPrivateAddress(normalized.slice(7));
+    }
+    if (normalized.startsWith('fe80:') || normalized.startsWith('fec0:')) return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(normalized) || normalized.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
 function isPrivateHost(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host || host === 'localhost' || host === '0.0.0.0' || host.includes(':')) {
+  if (!host || host === 'localhost' || host.endsWith('.local')) {
     return true;
   }
-  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
-    return true;
-  }
-  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host) || /\.local$/.test(host)) {
-    return true;
+  if (net.isIP(host)) {
+    return isPrivateAddress(host);
   }
   return false;
+}
+
+function publicLookup(hostname, options, callback) {
+  const family = typeof options === 'number' ? options : options?.family ?? 0;
+  const wantsAll = typeof options === 'object' && options !== null && options.all === true;
+  dns.lookup(hostname, { family, all: true, verbatim: true }, (error, addresses) => {
+    if (error) {
+      callback(error);
+      return;
+    }
+    if (!Array.isArray(addresses) || addresses.length === 0) {
+      callback(new Error('The preview proxy could not resolve the destination.'));
+      return;
+    }
+    if (addresses.some((entry) => isPrivateAddress(entry.address))) {
+      callback(new Error('The preview proxy cannot reach local or private hosts.'));
+      return;
+    }
+    const chosen = addresses.find((entry) => entry.family === 4) || addresses[0];
+    if (wantsAll) {
+      callback(null, [chosen]);
+    } else {
+      callback(null, chosen.address, chosen.family);
+    }
+  });
+}
+
+function requestUpstream(target, method, headers, signal) {
+  return new Promise((resolve, reject) => {
+    const transport = target.protocol === 'https:' ? https : http;
+    const outgoing = transport.request(
+      target,
+      {
+        method,
+        headers: { ...headers, 'accept-encoding': 'identity' },
+        lookup: publicLookup,
+        signal
+      },
+      (response) => {
+        const chunks = [];
+        response.on('data', (chunk) => chunks.push(chunk));
+        response.on('end', () => {
+          let body = Buffer.concat(chunks);
+          const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
+          try {
+            if (encoding === 'gzip') body = zlib.gunzipSync(body);
+            else if (encoding === 'deflate') body = zlib.inflateSync(body);
+            else if (encoding === 'br') body = zlib.brotliDecompressSync(body);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          resolve({ status: response.statusCode ?? 0, headers: response.headers, body });
+        });
+        response.on('error', reject);
+      }
+    );
+    outgoing.on('error', reject);
+    outgoing.end();
+  });
+}
+
+function setProxyResponseHeaders(res) {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('content-security-policy', "sandbox; default-src 'none'");
+}
+
+function isRedirect(status) {
+  return [301, 302, 303, 307, 308].includes(status);
+}
+
+function encodedLocation(location) {
+  return Array.isArray(location) ? location[0] : location;
+}
+
+function proxyTargetFromLocation(location, current) {
+  const value = encodedLocation(location);
+  if (typeof value !== 'string' || !value) {
+    throw new Error('The destination returned a redirect without a location.');
+  }
+  return validateProxyTarget(new URL(value, current).toString());
 }
 
 function validateProxyTarget(value) {
@@ -56,11 +177,17 @@ function proxyMiddleware(req, res, next) {
   }
 
   (async () => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.statusCode = 405;
+      setProxyResponseHeaders(res);
+      res.end('Method not allowed.');
+      return;
+    }
     const requestUrl = new URL(req.url, 'http://localhost');
     const target = requestUrl.searchParams.get('url');
     if (!target) {
       res.statusCode = 400;
-      res.appendHeader('content-type', 'text/plain');
+      setProxyResponseHeaders(res);
       res.end('Missing url parameter.');
       return;
     }
@@ -86,43 +213,41 @@ function proxyMiddleware(req, res, next) {
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
-    req.on('close', () => controller.abort());
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    });
     try {
       let upstream;
       let redirects = 0;
       while (true) {
-        upstream = await fetch(current, {
-          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-          headers: forwardedHeaders,
-          redirect: 'manual',
-          signal: controller.signal
-        });
-        if ([301, 302, 303, 307, 308].includes(upstream.status)) {
-          const location = upstream.headers.get('location');
-          if (!location || redirects++ >= 8) {
+        upstream = await requestUpstream(current, req.method, forwardedHeaders, controller.signal);
+        if (isRedirect(upstream.status)) {
+          if (redirects++ >= 8) {
             throw new Error('Too many upstream redirects.');
           }
-          current = validateProxyTarget(new URL(location, current).toString());
+          current = proxyTargetFromLocation(upstream.headers.location, current);
           continue;
         }
         break;
       }
-      const body = Buffer.from(await upstream.arrayBuffer());
       res.statusCode = upstream.status;
-      res.setHeader('content-type', upstream.headers.get('content-type') || 'application/octet-stream');
+      setProxyResponseHeaders(res);
       res.setHeader('x-qeemat-final-url', current.href);
       res.setHeader('cache-control', 'no-store');
-      res.end(body);
+      res.end(upstream.body);
     } catch (error) {
       res.statusCode = 502;
-      res.setHeader('content-type', 'text/plain');
+      setProxyResponseHeaders(res);
       res.end(`Preview proxy failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       clearTimeout(timeout);
     }
   })().catch((error) => {
-    res.statusCode = 500;
-    res.end(String(error));
+    res.statusCode = 502;
+    setProxyResponseHeaders(res);
+    res.end(`Preview proxy failed: ${error instanceof Error ? error.message : String(error)}`);
   });
 }
 

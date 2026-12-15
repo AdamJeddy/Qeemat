@@ -48,7 +48,7 @@ try {
       break;
     }
     const text = await page.locator('body').innerText();
-    if (/Could not reach the stores/i.test(text)) {
+    if (/collections could not refresh|Could not reach the stores/i.test(text)) {
       exploreState = 'explicit offline state';
       break;
     }

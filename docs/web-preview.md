@@ -53,9 +53,12 @@ redirects), returns the body with the upstream status, and reports the final
 URL so the existing parser and canonical-URL logic still work.
 
 The proxy is deliberately bound to the local dev server. It only accepts
-HTTP(S) URLs on default ports, refuses credentials and local/private hosts,
-and is not intended for deployment. Retailers that block automated clients
-will still return 403/429/5xx responses; those are handled by the existing
+HTTP(S) URLs on default ports, refuses credentials and local/private hosts
+(including names whose DNS resolution points at a private or loopback
+address), follows redirects with the same checks, and returns responses as
+inert plain text so proxied HTML cannot execute on the preview origin. It is
+not intended for deployment. Retailers that block automated clients will
+still return 403/429/5xx responses; those are handled by the existing
 partial-failure UI. The Android WebView fallback is not available in the
 browser preview.
 
