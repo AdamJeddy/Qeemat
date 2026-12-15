@@ -165,6 +165,25 @@ describe('scoreDiscoveryGroup', () => {
     expect(relevance.reason).toBe('Because you track Nike Air Zoom Pegasus 41 Running Shoes…');
   });
 
+  it('explains keyword matches for a profile assembled without its internal cache', () => {
+    const built = buildDiscoveryTasteProfile([
+      trackedProduct(1, 'Nike Air Zoom Pegasus 41 Running Shoes', {
+        brand: 'Nike',
+        category: 'footwear',
+        currentPriceMinor: 20000
+      })
+    ]);
+    const reconstructed: DiscoveryTasteProfile = { ...built };
+
+    const relevance = scoreDiscoveryGroup(
+      discoveryGroup('keyword', { brand: 'Kiprun', title: 'Kiprun KD900X Running Shoes', offers: [offer('decathlon_uae', 17500)] }),
+      reconstructed
+    );
+
+    expect(relevance.tier).toBe(2);
+    expect(relevance.reason).toBe('Because you track Nike Air Zoom Pegasus 41 Running Shoes');
+  });
+
   it('keeps a category-only match at tier 1 with the category explanation', () => {
     const profile = buildDiscoveryTasteProfile([nikeRunningTracked]);
     const relevance = scoreDiscoveryGroup(

@@ -5,6 +5,14 @@ import renderer, { act } from 'react-test-renderer';
 import { SearchCompareSheet, SearchCompareSheetProps } from '../SearchCompareSheet';
 import { AppText } from '../AppText';
 import { PrimaryButton } from '../PrimaryButton';
+import { formatSnapshotTime } from '../../domain/dates';
+import {
+  classifyDiscoveryChange,
+  DiscoveryChange,
+  DiscoveryObservation,
+  DiscoverySeenBaseline,
+  discoveryListingKey
+} from '../../domain/discoveryChanges';
 import { DiscoveryOffer, DiscoveryProduct, DiscoveryProductGroup, TrackedProduct } from '../../domain/types';
 
 const noonProduct: DiscoveryProduct = {
@@ -86,6 +94,26 @@ function makeGroup(overrides: Partial<DiscoveryProductGroup> = {}): DiscoveryPro
   };
 }
 
+function seenBaseline(product: DiscoveryProduct, overrides: Partial<DiscoverySeenBaseline> = {}): DiscoverySeenBaseline {
+  return {
+    priceMinor: product.priceMinor,
+    currency: product.currency,
+    priceBasis: product.priceBasis,
+    hasPriceRange: product.hasPriceRange,
+    availability: product.availability,
+    observedAt: product.observedAt,
+    seenAt: '2026-11-14T07:00:00.000Z',
+    ...overrides
+  };
+}
+
+function changesFor(products: { product: DiscoveryProduct; baseline?: Partial<DiscoverySeenBaseline> }[]): Record<string, DiscoveryChange> {
+  return Object.fromEntries(products.map(({ product, baseline }) => [
+    discoveryListingKey(product),
+    classifyDiscoveryChange(product, seenBaseline(product, baseline))
+  ]));
+}
+
 function renderSheet(overrides: Partial<SearchCompareSheetProps> = {}) {
   const handlers = {
     onClose: jest.fn(),
@@ -101,6 +129,11 @@ function renderSheet(overrides: Partial<SearchCompareSheetProps> = {}) {
   });
   return { tree: tree!, handlers };
 }
+
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-14T10:00:00.000Z'));
+});
+afterEach(() => jest.restoreAllMocks());
 
 function sheetText(tree: renderer.ReactTestRenderer): string {
   return tree.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
@@ -162,15 +195,22 @@ describe('SearchCompareSheet', () => {
     expect(text).toContain('AED 50 cheaper at Noon than your watched price');
   });
 
-  it('summarizes the previous cross-store best price', () => {
-    const { tree } = renderSheet({ group: makeGroup({ previousBestPriceMinor: 21900 }) });
+  it('summarizes the lowest price since the user last saw it without a previous-check claim', () => {
+    const changes = changesFor([{
+      product: noonProduct,
+      baseline: { priceMinor: 21900, observedAt: '2026-11-13T08:00:00.000Z' }
+    }]);
+    const { tree } = renderSheet({ group: makeGroup({ previousBestPriceMinor: 21900 }), changes });
     const text = sheetText(tree);
 
-    expect(text).toContain('Lowest AED 20 lower than the last check (AED 219)');
+    expect(text).toContain('AED 20 lower since you last saw it');
+    expect(text).toContain('Last seen 3h ago at AED 219');
+    expect(text).not.toContain('than the last check');
+    expect(text).not.toContain('Lowest unchanged since the last check');
     act(() => tree.unmount());
   });
 
-  it('lists a row per store with availability, range, previous price and direction', () => {
+  it('lists a row per store with availability, since-last-seen context and no false direction', () => {
     const rangeProduct: DiscoveryProduct = {
       ...noonProduct,
       id: 'noon:range',
@@ -199,8 +239,15 @@ describe('SearchCompareSheet', () => {
       { product: outOfStockProduct, order: 2, comparable: false },
       { product: unknownAvailabilityProduct, order: 3, comparable: true, priceDeltaMinor: 1000 }
     ];
+    const changes = changesFor([
+      { product: inStockProduct, baseline: { priceMinor: 23900, observedAt: '2026-11-13T08:00:00.000Z' } },
+      { product: rangeProduct, baseline: { priceMinor: 29900, observedAt: '2026-11-13T08:00:00.000Z', hasPriceRange: false } },
+      { product: outOfStockProduct, baseline: { priceMinor: 29900, observedAt: '2026-11-13T08:00:00.000Z', availability: 'in_stock' } },
+      { product: unknownAvailabilityProduct, baseline: { priceMinor: 22900, observedAt: '2026-11-13T08:00:00.000Z' } }
+    ]);
     const { tree } = renderSheet({
-      group: makeGroup({ offers, bestOffer: offers[0], comparableOfferCount: 2, priceSpreadMinor: 1000 })
+      group: makeGroup({ offers, bestOffer: offers[0], comparableOfferCount: 2, priceSpreadMinor: 1000 }),
+      changes
     });
     const text = sheetText(tree);
 
@@ -210,13 +257,129 @@ describe('SearchCompareSheet', () => {
     expect(text).toContain('Amazon');
     expect(text).toContain('H&M');
     expect(text).toContain('From AED 249');
-    expect(text).toContain('was AED 299');
-    expect(text).toContain('AED 50 lower');
+    expect(text).toContain('AED 20 lower since you last saw it');
+    expect(text).toContain('Last seen 3h ago at AED 239');
     expect(text).toContain('Out of stock');
+    expect(text).toContain('Out of stock now · last seen 3h ago at AED 299');
     expect(text).toContain('Availability not confirmed');
-    expect(text).toContain('Checked ');
+    expect(text).toContain('Same price as when you last saw it (3h ago)');
+    expect(text).toContain('Not compared: price varies by variant · last seen 3h ago');
+    expect(text).toContain('Prices checked 2h ago');
+    expect(text).toContain('Checked 2h ago');
     expect(text).toContain('Not directly comparable · price varies by variant');
     expect(text).toContain('Not directly comparable · out of stock');
+    expect(text).not.toContain('was AED');
+    expect(text).not.toContain('AED 50 lower');
+    act(() => tree.unmount());
+  });
+
+  it('shows recent local observations with dates, prices, availability and local deltas', () => {
+    const history: DiscoveryObservation[] = [
+      { ...noonProduct, priceMinor: 24900, observedAt: '2026-11-10T08:00:00.000Z' },
+      { ...noonProduct, priceMinor: 23900, observedAt: '2026-11-11T08:00:00.000Z' },
+      { ...noonProduct, priceMinor: 23900, observedAt: '2026-11-12T08:00:00.000Z' },
+      { ...noonProduct, priceMinor: 21900, observedAt: '2026-11-13T08:00:00.000Z' },
+      { ...noonProduct, priceMinor: 19900, observedAt: '2026-11-14T08:00:00.000Z' }
+    ];
+    const { tree } = renderSheet({ histories: { [discoveryListingKey(noonProduct)]: history } });
+    const text = sheetText(tree);
+
+    expect(text).toContain('Recent local observations');
+    expect(text).toContain('Local checks only; deltas compare consecutive local checks, not full retailer history.');
+    expect(text).toContain(formatSnapshotTime('2026-11-14T08:00:00.000Z'));
+    expect(text).toContain('AED 20 lower');
+    expect(text).toContain('No price change');
+    expect(text).toContain('AED 10 lower');
+    expect(text).toContain('First observation');
+    expect(text).toContain('In stock');
+    expect(text).not.toContain('Showing latest');
+    act(() => tree.unmount());
+  });
+
+  it('limits recent observations and still compares the oldest shown row with its predecessor', () => {
+    const prices = [10000, 11000, 12000, 13000, 9000, 8000, 7000];
+    const history: DiscoveryObservation[] = prices.map((priceMinor, index) => ({
+      ...noonProduct,
+      priceMinor,
+      observedAt: `2026-11-0${index + 1}T08:00:00.000Z`
+    }));
+    const { tree } = renderSheet({ histories: { [discoveryListingKey(noonProduct)]: history } });
+    const text = sheetText(tree);
+
+    expect(text).toContain('Showing latest 5 of 7 local checks; deltas compare consecutive local checks, not full retailer history.');
+    expect(text).toContain(formatSnapshotTime('2026-11-03T08:00:00.000Z'));
+    expect(text).not.toContain(formatSnapshotTime('2026-11-02T08:00:00.000Z'));
+    expect(text).not.toContain('First observation');
+    // 3 Nov (AED 120) is compared with 2 Nov (AED 110), even though 2 Nov is not displayed.
+    expect(text).toContain('AED 10 higher');
+    act(() => tree.unmount());
+  });
+
+  it('never claims a direction from out-of-stock or range observations in local history', () => {
+    const history: DiscoveryObservation[] = [
+      { ...noonProduct, priceMinor: 24900, observedAt: '2026-11-10T08:00:00.000Z' },
+      { ...noonProduct, priceMinor: 19900, observedAt: '2026-11-11T08:00:00.000Z', availability: 'out_of_stock' },
+      { ...noonProduct, priceMinor: 17900, observedAt: '2026-11-12T08:00:00.000Z' },
+      { ...noonProduct, priceMinor: 14900, observedAt: '2026-11-13T08:00:00.000Z', hasPriceRange: true },
+      { ...noonProduct, priceMinor: 13900, observedAt: '2026-11-14T08:00:00.000Z' }
+    ];
+    const { tree } = renderSheet({ histories: { [discoveryListingKey(noonProduct)]: history } });
+    const text = sheetText(tree);
+
+    expect(text).toContain('Recent local observations');
+    expect(text).toContain('Out of stock');
+    expect(text).toContain('Not compared');
+    expect(text).not.toContain('lower');
+    expect(text).not.toContain('higher');
+    act(() => tree.unmount());
+  });
+
+  it('says first time rather than inventing a direction when no baseline exists', () => {
+    const changes = { [discoveryListingKey(noonProduct)]: classifyDiscoveryChange(noonProduct) };
+    const { tree } = renderSheet({ changes });
+    const text = sheetText(tree);
+
+    expect(text).toContain('First time seeing this price');
+    expect(text).not.toContain('lower');
+    expect(text).not.toContain('higher');
+    act(() => tree.unmount());
+  });
+
+  it('does not call an out-of-stock first sighting a price', () => {
+    const outOfStock: DiscoveryProduct = { ...noonProduct, priceMinor: undefined, availability: 'out_of_stock' };
+    const offers = offersFor([outOfStock], false);
+    const changes = { [discoveryListingKey(outOfStock)]: classifyDiscoveryChange(outOfStock) };
+    const { tree } = renderSheet({
+      group: makeGroup({ offers, bestOffer: undefined, comparableOfferCount: 0, priceSpreadMinor: undefined }),
+      changes
+    });
+    const text = sheetText(tree);
+    expect(text).toContain('First time seeing this listing · out of stock');
+    expect(text).not.toContain('First time seeing this price');
+    act(() => tree.unmount());
+  });
+
+  it('labels range observations in local history with From', () => {
+    const history: DiscoveryObservation[] = [
+      { ...noonProduct, priceMinor: 24900, hasPriceRange: true, observedAt: '2026-11-13T08:00:00.000Z' }
+    ];
+    const { tree } = renderSheet({ histories: { [discoveryListingKey(noonProduct)]: history } });
+    const text = sheetText(tree);
+    expect(text).toContain('From AED 249');
+    expect(text).not.toContain('From AED 199');
+    act(() => tree.unmount());
+  });
+
+  it('names both ends of the check window when offers were observed at different times', () => {
+    const newest: DiscoveryProduct = { ...noonProduct, observedAt: '2026-11-14T08:00:00.000Z' };
+    const middle: DiscoveryProduct = { ...amazonProduct, observedAt: '2026-11-14T07:00:00.000Z' };
+    const oldest: DiscoveryProduct = { ...namshiProduct, observedAt: '2026-11-13T08:00:00.000Z' };
+    const offers = offersFor([newest, middle, oldest]);
+    const { tree } = renderSheet({ group: makeGroup({ offers, bestOffer: offers[0] }) });
+    const text = sheetText(tree);
+
+    expect(text).toContain('Prices checked yesterday to 2h ago');
+    expect(text).not.toContain('Prices checked 2h ago');
     act(() => tree.unmount());
   });
 

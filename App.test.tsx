@@ -1,6 +1,7 @@
 import React from 'react';
-import { Alert, Image, Linking, Share, ScrollView, TextInput } from 'react-native';
+import { Alert, AppState, Image, Linking, Share, ScrollView, TextInput } from 'react-native';
 import renderer, { act } from 'react-test-renderer';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 jest.mock('@react-native-clipboard/clipboard', () => ({
   setString: jest.fn()
@@ -38,17 +39,25 @@ jest.mock('./src/data/trackedAlternativesCache', () => ({
 }));
 jest.mock('./src/domain/trackedAlternativesSearch', () => ({ loadTrackedAlternativesSearch: jest.fn() }));
 
-import { AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, TabsScreen } from './App';
+import { AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen } from './App';
 import { AppText } from './src/components/AppText';
 import { DiscoveryFilterChip } from './src/components/Discovery';
 import { SearchCompareSheet } from './src/components/SearchCompareSheet';
 import { SearchProductRow } from './src/components/SearchProductRow';
+import { SearchProgress } from './src/components/SearchProgress';
 import { DiscoveryBrowseSheet } from './src/components/DiscoveryBrowseSheet';
 import { groupDiscoveryProducts } from './src/domain/discoveryGroups';
+import { classifyDiscoveryChange, discoveryListingKey } from './src/domain/discoveryChanges';
+import { recordDiscoveryObservations } from './src/data/discoveryHistory';
+import { getDiscoverySeenBaseline, getDiscoverySeenBaselines, recordDiscoverySeen } from './src/data/discoverySeen';
 import { DISCOVERY_SOURCE_MAPS } from './src/domain/discoverySources';
 import { ProductCard } from './src/components/ProductCard';
 import { ProductCategoryPicker } from './src/components/ProductCategoryPicker';
 import { VariantSelector } from './src/components/VariantSelector';
+import { clearDiscoveryData, DISCOVERY_PARSER_VERSION } from './src/data/discovery';
+import { saveDiscoveryFeedSnapshot } from './src/data/discoveryFeedSnapshot';
+import { getDiscoveryWatch } from './src/data/discoveryWatch';
+import { isDiscoveryForegroundActive } from './src/domain/discoveryForeground';
 import { CheckStatus, TrackedProduct } from './src/domain/types';
 
 const mockFetchAndParseProduct = jest.requireMock('./src/domain/parser').fetchAndParseProduct as jest.Mock;
@@ -971,6 +980,14 @@ describe('OpportunityScreen', () => {
     return tree.root.findAllByType(SearchProductRow).map((row) => row.props.group as DiscoveryGroup);
   }
 
+  function screenText(tree: renderer.ReactTestRenderer): string {
+    return tree.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+  }
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -999,22 +1016,39 @@ describe('OpportunityScreen', () => {
     expect(rotateDiscoveryProducts(products, 5)).toEqual(rotated);
   });
 
-  it('shows the price change for a previously observed listing', () => {
-    const group = makeGroup([makeProduct({ id: 'shoe', title: 'Shoe', url: 'https://www.noon.com/shoe', priceMinor: 8000, previousPriceMinor: 10000 })]);
+  it('shows the price change since the user last saw a listing', () => {
+    const product = makeProduct({ id: 'shoe', title: 'Shoe', url: 'https://www.noon.com/shoe', priceMinor: 8000, previousPriceMinor: 10000 });
+    const group = makeGroup([product]);
+    const change = classifyDiscoveryChange(product, {
+      priceMinor: 10000,
+      currency: 'AED',
+      availability: 'in_stock',
+      observedAt: '2026-11-06T00:00:00Z',
+      seenAt: '2026-11-06T01:00:00Z'
+    });
     let tree: renderer.ReactTestRenderer;
-    act(() => { tree = renderer.create(<SearchProductRow group={group} onPress={jest.fn()} onTrack={jest.fn()} />); });
+    act(() => { tree = renderer.create(<SearchProductRow group={group} change={change} onPress={jest.fn()} onTrack={jest.fn()} />); });
     const text = tree!.root.findAllByType(AppText).map(node => [node.props.children].flat().join('')).join(' ');
-    expect(text).toContain('AED 20 lower');
+    expect(text).toContain('AED 20 lower since you last saw it');
     expect(text).not.toContain('was AED 100');
   });
 
   it('does not display a price change when the price is unchanged', () => {
-    const group = makeGroup([makeProduct({ id: 'shoe', title: 'Shoe', url: 'https://www.noon.com/shoe', priceMinor: 8000, previousPriceMinor: 8000 })]);
+    const product = makeProduct({ id: 'shoe', title: 'Shoe', url: 'https://www.noon.com/shoe', priceMinor: 8000, previousPriceMinor: 8000 });
+    const group = makeGroup([product]);
+    const change = classifyDiscoveryChange(product, {
+      priceMinor: 8000,
+      currency: 'AED',
+      availability: 'in_stock',
+      observedAt: '2026-11-06T00:00:00Z',
+      seenAt: '2026-11-06T01:00:00Z'
+    });
     let tree: renderer.ReactTestRenderer;
-    act(() => { tree = renderer.create(<SearchProductRow group={group} onPress={jest.fn()} onTrack={jest.fn()} />); });
+    act(() => { tree = renderer.create(<SearchProductRow group={group} change={change} onPress={jest.fn()} onTrack={jest.fn()} />); });
     const text = tree!.root.findAllByType(AppText).map(node => [node.props.children].flat().join('')).join(' ');
     expect(text).not.toContain('lower');
     expect(text).not.toContain('higher');
+    expect(text).toContain('Same price as when you last saw it');
   });
 
   it('shows a known brand without an unknown-brand placeholder', () => {
@@ -1456,6 +1490,401 @@ describe('OpportunityScreen', () => {
     await act(async () => tree!.unmount());
   });
 
+  it('reveals already-fetched feed rows while the catalogue request is still running', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let publish: ((catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void) | undefined;
+    let finish: ((catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void) | undefined;
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockImplementation((_fetcher: unknown, options: { onUpdate?: (catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void }) => new Promise<import('./src/domain/discoveryCatalog').DiscoveryCatalogResult>((resolve) => {
+      publish = options.onUpdate;
+      finish = resolve;
+    }));
+    const products = Array.from({ length: 30 }, (_, index) => makeProduct({
+      id: `pending-${index}`, title: `Running shoe ${index}`, url: `https://www.noon.com/pending-${index}`
+    }));
+    const catalog = { products, stale: false, failedCollectionIds: [] };
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(publish).toBeDefined();
+      await act(async () => { publish!(catalog); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!)).toHaveLength(12);
+
+      await act(async () => {
+        tree!.root.findAllByType(ScrollView)[0].props.onScroll({
+          nativeEvent: { contentOffset: { y: 900 }, contentSize: { height: 1800 }, layoutMeasurement: { height: 800 } }
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(rows(tree!)).toHaveLength(24);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { finish?.(catalog); await new Promise<void>((resolve) => setImmediate(resolve)); tree?.unmount(); });
+      listTracked.mockRestore();
+    }
+  });
+
+  it('reveals already-fetched search groups while the search request is still running', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let publish: ((result: import('./src/domain/discoverySearchCatalog').ProductSearchResult) => void) | undefined;
+    let finish: ((result: import('./src/domain/discoverySearchCatalog').ProductSearchResult) => void) | undefined;
+    mockLoadProductSearch.mockReset();
+    mockLoadProductSearch.mockImplementation((_query: string, options: { onUpdate?: (result: import('./src/domain/discoverySearchCatalog').ProductSearchResult) => void }) => new Promise<import('./src/domain/discoverySearchCatalog').ProductSearchResult>((resolve) => {
+      publish = options.onUpdate;
+      finish = resolve;
+    }));
+    const products = Array.from({ length: 30 }, (_, index) => makeProduct({
+      id: `search-pending-${index}`, title: `Running shoe ${index}`, url: `https://www.noon.com/search-pending-${index}`
+    }));
+    const result: import('./src/domain/discoverySearchCatalog').ProductSearchResult = { query: 'running shoes', products, sources: [] };
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+      act(() => input.props.onChangeText('running shoes'));
+      await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(publish).toBeDefined();
+      await act(async () => { publish!(result); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!)).toHaveLength(12);
+
+      await act(async () => {
+        tree!.root.findAllByType(ScrollView)[0].props.onScroll({
+          nativeEvent: { contentOffset: { y: 900 }, contentSize: { height: 1800 }, layoutMeasurement: { height: 800 } }
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(rows(tree!)).toHaveLength(24);
+      expect(mockLoadProductSearch).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { finish?.(result); await new Promise<void>((resolve) => setImmediate(resolve)); tree?.unmount(); });
+      listTracked.mockRestore();
+    }
+  });
+
+  it('stops automatic continuation after a no-progress batch while keeping explicit scroll continuation', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+      const scroll = () => tree!.root.findAllByType(ScrollView)[0];
+      act(() => { scroll().props.onLayout({ nativeEvent: { layout: { height: 800 } } }); });
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 200);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(2);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ scope: expect.objectContaining({ limit: 48 }) }));
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 220);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(2);
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onScroll({
+          nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 220 }, layoutMeasurement: { height: 800 } }
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(3);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ scope: expect.objectContaining({ limit: 72 }) }));
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 240);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('caps automatic short-list batches even while each batch makes progress', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const product = (index: number) => makeProduct({
+      id: `short-${index}`, title: `Running shoe ${index}`, url: `https://www.noon.com/short-${index}`
+    });
+    const catalog = (...products: DiscoveryItem[]) => ({ products, stale: false, failedCollectionIds: [] });
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog
+      .mockResolvedValueOnce(catalog(product(0)))
+      .mockResolvedValueOnce(catalog(product(0), product(1)))
+      .mockResolvedValueOnce(catalog(product(0), product(1), product(2)))
+      .mockResolvedValue(catalog(product(0), product(1), product(2), product(3)));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+      const scroll = () => tree!.root.findAllByType(ScrollView)[0];
+      act(() => { scroll().props.onLayout({ nativeEvent: { layout: { height: 800 } } }); });
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 200);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(2);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ scope: expect.objectContaining({ limit: 48 }) }));
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 220);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(3);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ scope: expect.objectContaining({ limit: 72 }) }));
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 240);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(3);
+      const loadMore = tree!.root.findByProps({ label: 'Load more products' });
+      now += 1000;
+      await act(async () => {
+        loadMore.props.onPress();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(4);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ scope: expect.objectContaining({ limit: 96 }) }));
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('caps automatic search pagination for a short result list', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const product = (index: number) => makeProduct({
+      id: `search-short-${index}`, title: `Running shoe ${index}`, url: `https://www.noon.com/search-short-${index}`
+    });
+    const response = (products: DiscoveryItem[]) => ({
+      query: 'running shoes',
+      products,
+      sources: [{
+        request: {
+          id: 'search-noon', siteKey: 'noon' as const, label: 'Product search', category: 'general' as const,
+          provider: 'html' as const, url: 'https://www.noon.com/uae-en/search/?q=running%20shoes'
+        },
+        status: 'ready' as const,
+        products,
+        observedAt: '2026-12-14T08:00:00Z',
+        nextUrl: 'https://www.noon.com/uae-en/search/?q=running%20shoes&page=2'
+      }]
+    });
+    mockLoadProductSearch.mockReset();
+    mockLoadProductSearch
+      .mockResolvedValueOnce(response([product(0)]))
+      .mockResolvedValueOnce(response([product(0), product(1)]))
+      .mockResolvedValueOnce(response([product(0), product(1), product(2)]))
+      .mockResolvedValue(response([product(0), product(1), product(2), product(3)]));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+      act(() => input.props.onChangeText('running shoes'));
+      await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadProductSearch).toHaveBeenCalledTimes(1);
+      const scroll = () => tree!.root.findAllByType(ScrollView)[0];
+      act(() => { scroll().props.onLayout({ nativeEvent: { layout: { height: 800 } } }); });
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 200);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadProductSearch).toHaveBeenCalledTimes(2);
+      expect(mockLoadProductSearch.mock.calls[1][1]).toEqual(expect.objectContaining({ loadMore: true }));
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 220);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadProductSearch).toHaveBeenCalledTimes(3);
+
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 240);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadProductSearch).toHaveBeenCalledTimes(3);
+      const loadMore = tree!.root.findByProps({ label: 'Load more results' });
+      now += 1000;
+      await act(async () => {
+        loadMore.props.onPress();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadProductSearch).toHaveBeenCalledTimes(4);
+      expect(mockLoadProductSearch.mock.calls[3][1]).toEqual(expect.objectContaining({ loadMore: true }));
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('keeps the first cached snapshot immediate and coalesces later source updates', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let publish: ((catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void) | undefined;
+    let finish: ((catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void) | undefined;
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockImplementation((_fetcher: unknown, options: { onUpdate?: (catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void }) => new Promise<import('./src/domain/discoveryCatalog').DiscoveryCatalogResult>((resolve) => {
+      publish = options.onUpdate;
+      finish = resolve;
+    }));
+    const product = (index: number) => makeProduct({
+      id: `coalesce-${index}`, title: `Running shoe ${index}`, url: `https://www.noon.com/coalesce-${index}`
+    });
+    const catalog = (...products: DiscoveryItem[]) => ({ products, stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(publish).toBeDefined();
+      await act(async () => { publish!(catalog(product(0))); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Running shoe 0']);
+
+      act(() => {
+        publish!(catalog(product(0), product(1)));
+        publish!(catalog(product(0), product(1), product(2)));
+        publish!(catalog(product(0), product(1), product(2), product(3)));
+      });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Running shoe 0']);
+
+      const final = catalog(product(0), product(1), product(2), product(3));
+      await act(async () => { finish!(final); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Running shoe 0', 'Running shoe 1', 'Running shoe 2', 'Running shoe 3']);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { finish?.(catalog()); await new Promise<void>((resolve) => setImmediate(resolve)); tree?.unmount(); });
+      listTracked.mockRestore();
+    }
+  });
+
+  it('waits for trackers and preferences before starting one catalogue load', async () => {
+    let resolveTracked!: (tracked: TrackedProduct[]) => void;
+    const pendingTracked = new Promise<TrackedProduct[]>((resolve) => { resolveTracked = resolve; });
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockReturnValue(pendingTracked);
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadDiscoveryCatalog).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveTracked([makeTrackedProduct({ id: 1, title: 'Nike Running Shoes', brand: 'Nike', category: 'footwear' })]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+        scope: expect.objectContaining({ categories: ['footwear'] })
+      }));
+      expect(listTracked).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('revalidates once on return without reloading catalogue because trackers are identical', async () => {
+    const tracked = [makeTrackedProduct({ id: 1, title: 'Nike Running Shoes', brand: 'Nike', category: 'footwear' })];
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts')
+      .mockImplementation(() => Promise.resolve(tracked.map((product) => ({ ...product }))));
+    const groupsModule = require('./src/domain/discoveryGroups');
+    const groupSpy = jest.spyOn(groupsModule, 'groupDiscoveryProducts');
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} active />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(groupSpy).toHaveBeenCalled();
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+      const groupsBeforeReturn = groupSpy.mock.calls.length;
+
+      await act(async () => { tree!.update(<OpportunityScreen navigate={jest.fn()} active={false} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await act(async () => { tree!.update(<OpportunityScreen navigate={jest.fn()} active />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+
+      expect(listTracked).toHaveBeenCalledTimes(2);
+      expect(groupSpy.mock.calls.length).toBe(groupsBeforeReturn);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => tree?.unmount());
+      groupSpy.mockRestore();
+      listTracked.mockRestore();
+    }
+  });
+
+  it('treats a structurally identical tracker reload as unchanged', () => {
+    const tracked = [makeTrackedProduct({ id: 1, title: 'Nike Running Shoes', brand: 'Nike', category: 'footwear' })];
+    expect(sameTrackedProducts(tracked, tracked.map((product) => ({ ...product })))).toBe(true);
+    expect(sameTrackedProducts(tracked, [{ ...tracked[0], currentPriceMinor: 12345 }])).toBe(false);
+  });
+
+  it('does not start automatic continuation while Explore is hidden', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} active />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+      await act(async () => { tree!.update(<OpportunityScreen navigate={jest.fn()} active={false} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const scroll = () => tree!.root.findAllByType(ScrollView)[0];
+      act(() => { scroll().props.onLayout({ nativeEvent: { layout: { height: 800 } } }); });
+      now += 1000;
+      await act(async () => {
+        scroll().props.onContentSizeChange(0, 200);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('hides the animated search progress while Explore is hidden', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    mockLoadProductSearch.mockReset();
+    mockLoadProductSearch.mockImplementation(() => new Promise<import('./src/domain/discoverySearchCatalog').ProductSearchResult>(() => undefined));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} active />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+      act(() => input.props.onChangeText('running shoes'));
+      await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(tree!.root.findAllByType(SearchProgress)).toHaveLength(1);
+
+      await act(async () => { tree!.update(<OpportunityScreen navigate={jest.fn()} active={false} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(tree!.root.findAllByType(SearchProgress)).toHaveLength(0);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
   it('does not render tracked price opportunities in the discovery feed', async () => {
     mockListProductsWithSnapshots.mockResolvedValueOnce([{
       product: {
@@ -1681,7 +2110,596 @@ describe('OpportunityScreen', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  beforeEach(() => {
+  it('shows the change since the user last saw a listing after a background refresh', async () => {
+    const listing = makeProduct({ id: 'shoe', title: 'Shoe', url: 'https://www.noon.com/shoe', priceMinor: 10000, observedAt: '2026-11-01T00:00:00Z' });
+    await recordDiscoverySeen([listing], { seenAt: '2026-11-01T01:00:00Z' });
+    // A background run observed 100 -> 90 and another observed 90 -> 90, so the
+    // previous-observation helper alone would show no change.
+    const backgroundUpdated = {
+      ...listing,
+      priceMinor: 9000,
+      previousPriceMinor: 9000,
+      previousObservedAt: '2026-11-02T00:00:00Z',
+      observedAt: '2026-11-02T00:00:00Z'
+    };
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [backgroundUpdated], stale: false });
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await settle();
+
+    expect(rows(tree!).map((group) => group.title)).toEqual(['Shoe']);
+    expect(tree!.root.findByType(SearchProductRow).props.change).toMatchObject({ status: 'down', deltaMinor: -1000 });
+    expect(screenText(tree!)).toContain('AED 10 lower since you last saw it');
+    expect(screenText(tree!)).toContain('AED 100');
+    expect(tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.includes('AED 10 lower since you last saw it')
+    ).length).toBeGreaterThan(0);
+    await expect(getDiscoverySeenBaseline(backgroundUpdated)).resolves.toMatchObject({ priceMinor: 9000, observedAt: '2026-11-02T00:00:00Z' });
+    await act(async () => tree!.unmount());
+
+    // Reopening with the same background-updated cache compares with what the user saw.
+    await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await settle();
+    expect(screenText(tree!)).toContain('Same price as when you last saw it');
+    expect(screenText(tree!)).not.toContain('lower since you last saw it');
+    await act(async () => tree!.unmount());
+
+    // A later background change compares with the last-seen AED 90, not the background-only previous value.
+    const secondUpdate = { ...backgroundUpdated, priceMinor: 8000, previousPriceMinor: 8000, observedAt: '2026-11-03T00:00:00Z' };
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [secondUpdate], stale: false });
+    await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await settle();
+    expect(screenText(tree!)).toContain('AED 10 lower since you last saw it');
+    expect(screenText(tree!)).toContain('AED 90');
+    await act(async () => tree!.unmount());
+  });
+
+  it('does not record a seen baseline from a superseded search response', async () => {
+    const oldProduct = makeProduct({ id: 'old-phone', title: 'Old phone', url: 'https://www.noon.com/old-phone', priceMinor: 50000 });
+    const newProduct = makeProduct({ id: 'new-phone', title: 'New phone', url: 'https://www.noon.com/new-phone', priceMinor: 60000 });
+    let finishOld!: (value: unknown) => void;
+    mockLoadProductSearch
+      .mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
+      .mockResolvedValueOnce({ query: 'new phone', products: [newProduct], sources: [] });
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+    act(() => input.props.onChangeText('old phone'));
+    await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    act(() => input.props.onChangeText('new phone'));
+    await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await act(async () => { finishOld({ query: 'old phone', products: [oldProduct], sources: [] }); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await settle();
+
+    expect(rows(tree!).map((group) => group.title)).toEqual(['New phone']);
+    await expect(getDiscoverySeenBaseline(oldProduct)).resolves.toBeUndefined();
+    await expect(getDiscoverySeenBaseline(newProduct)).resolves.toMatchObject({ priceMinor: 60000 });
+    await act(async () => tree!.unmount());
+  });
+
+  it('shows recent local observations in the compare sheet from stored history', async () => {
+    const first = makeProduct({ id: 'history-shoe', title: 'History shoe', url: 'https://www.noon.com/history-shoe', priceMinor: 12000, observedAt: '2026-11-01T00:00:00Z' });
+    const current = { ...first, priceMinor: 10000, observedAt: '2026-11-02T00:00:00Z' };
+    await recordDiscoveryObservations([first]);
+    await recordDiscoveryObservations([current]);
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [current], stale: false });
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await settle();
+    await act(async () => { tree!.root.findAllByProps({ accessibilityLabel: 'Compare prices for History shoe' })[0].props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+    await settle();
+
+    expect(tree!.root.findByType(SearchCompareSheet).props.visible).toBe(true);
+    expect(tree!.root.findByType(SearchCompareSheet).props.histories).toEqual(expect.objectContaining({
+      [discoveryListingKey(current)]: expect.any(Array)
+    }));
+    expect(screenText(tree!)).toContain('Recent local observations');
+    expect(screenText(tree!)).toContain('AED 20 lower');
+    expect(screenText(tree!)).toContain('First observation');
+    await act(async () => tree!.unmount());
+  });
+
+  it('renders a saved default Explore feed immediately, then replaces it with fresh rows', async () => {
+    const preferences = { completed: true, categories: [], favoriteBrands: [], budgetsByCategory: {}, dismissedProductIds: [], seenProductIds: [] };
+    mockGetDiscoveryPreferences.mockResolvedValue(preferences);
+    const saved = makeProduct({ id: 'saved-shoe', title: 'Saved shoe', url: 'https://www.noon.com/saved-shoe' });
+    const refreshed = makeProduct({ id: 'fresh-shoe', title: 'Fresh shoe', url: 'https://www.noon.com/fresh-shoe' });
+    const staleDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    await saveDiscoveryFeedSnapshot({ products: [saved], parserVersion: DISCOVERY_PARSER_VERSION, refreshedAt: staleDate, stale: false });
+    let finish!: (value: unknown) => void;
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Saved shoe']);
+      const savedText = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(savedText).toContain('Showing saved prices');
+      expect(savedText).toContain('3d ago');
+      expect(savedText).toContain('Checking saved prices for updates');
+      expect(savedText).not.toContain('Loading matching listings');
+
+      await act(async () => {
+        finish({ products: [refreshed], refreshedAt: new Date().toISOString(), stale: false, failedCollectionIds: [] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Fresh shoe']);
+      expect(tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ')).toContain('Prices last checked');
+    } finally {
+      finish?.({ products: [], stale: false, failedCollectionIds: [] });
+      await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('keeps the saved feed after seen/dismissed preferences change and filters dismissed rows', async () => {
+    const savedPreferences = { completed: true, categories: [], favoriteBrands: [], budgetsByCategory: {}, dismissedProductIds: [], seenProductIds: [] };
+    const changedPreferences = { ...savedPreferences, dismissedProductIds: ['other'], seenProductIds: ['saved-shoe'] };
+    mockGetDiscoveryPreferences.mockResolvedValue(changedPreferences);
+    const staleDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    await saveDiscoveryFeedSnapshot({
+      products: [
+        makeProduct({ id: 'saved-shoe', title: 'Saved shoe', url: 'https://www.noon.com/saved-shoe' }),
+        makeProduct({ id: 'other', title: 'Dismissed shoe', url: 'https://www.noon.com/other' })
+      ],
+      parserVersion: DISCOVERY_PARSER_VERSION,
+      refreshedAt: staleDate,
+      stale: false
+    });
+    let finish!: (value: unknown) => void;
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Saved shoe']);
+      const savedText = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(savedText).toContain('Showing saved prices');
+      expect(savedText).toContain('Checking saved prices for updates');
+      await act(async () => {
+        finish({ products: [makeProduct({ id: 'fresh-shoe', title: 'Fresh shoe', url: 'https://www.noon.com/fresh-shoe' })], stale: false, failedCollectionIds: [] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Fresh shoe']);
+    } finally {
+      finish?.({ products: [], stale: false, failedCollectionIds: [] });
+      await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('keeps the saved feed through an empty coalesced catalogue snapshot and reads the snapshot once', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const snapshotModule = require('./src/data/discoveryFeedSnapshot');
+    const getSnapshot = jest.spyOn(snapshotModule, 'getDiscoveryFeedSnapshot');
+    const preferences = { completed: true, categories: [], favoriteBrands: [], budgetsByCategory: {}, dismissedProductIds: [], seenProductIds: [] };
+    mockGetDiscoveryPreferences.mockResolvedValue(preferences);
+    const saved = makeProduct({ id: 'saved-through-empty', title: 'Saved through empty', url: 'https://www.noon.com/saved-through-empty' });
+    const fresh = makeProduct({ id: 'fresh-after-empty', title: 'Fresh after empty', url: 'https://www.noon.com/fresh-after-empty' });
+    const staleDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    await saveDiscoveryFeedSnapshot({ products: [saved], parserVersion: DISCOVERY_PARSER_VERSION, refreshedAt: staleDate, stale: false });
+    let onUpdate!: (catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void;
+    let finish!: (catalog: import('./src/domain/discoveryCatalog').DiscoveryCatalogResult) => void;
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockImplementation((_fetcher: unknown, options: { onUpdate?: typeof onUpdate }) => new Promise((resolve) => {
+      onUpdate = options.onUpdate!;
+      finish = resolve;
+    }));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Saved through empty']);
+      await act(async () => {
+        onUpdate({ products: [], stale: false, failedCollectionIds: [] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Saved through empty']);
+      expect(screenText(tree!)).toContain('Showing saved prices');
+      await act(async () => {
+        finish({ products: [fresh], stale: false, failedCollectionIds: [] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Fresh after empty']);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(1);
+    } finally {
+      finish?.({ products: [], stale: false, failedCollectionIds: [] });
+      await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); tree?.unmount(); });
+      getSnapshot.mockRestore();
+      listTracked.mockRestore();
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('re-reads catalogue data when returning to an already-mounted Explore tab', async () => {
+    const oldProduct = makeProduct({ id: 'return-shoe', title: 'Returning shoe', url: 'https://www.noon.com/return-shoe', priceMinor: 12000 });
+    const newProduct = { ...oldProduct, priceMinor: 9000, observedAt: '2026-12-02T10:00:00.000Z' };
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog
+      .mockResolvedValueOnce({ products: [oldProduct], stale: false, failedCollectionIds: [] })
+      .mockResolvedValueOnce({ products: [newProduct], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<TabsScreen tab="opportunities" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!).map((group) => group.offers[0].product.priceMinor)).toEqual([12000]);
+      await act(async () => { tree!.update(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await act(async () => { tree!.update(<TabsScreen tab="opportunities" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(2);
+      expect(rows(tree!).map((group) => group.offers[0].product.priceMinor)).toEqual([9000]);
+    } finally {
+      await act(async () => { tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('re-reads catalogue data when the app returns to the foreground on Explore', async () => {
+    const oldProduct = makeProduct({ id: 'foreground-shoe', title: 'Foreground shoe', url: 'https://www.noon.com/foreground-shoe', priceMinor: 12000 });
+    const newProduct = { ...oldProduct, priceMinor: 9500, observedAt: '2026-12-02T10:00:00.000Z' };
+    const handlers: ((state: string) => void)[] = [];
+    const addEventListenerMock = AppState.addEventListener as unknown as jest.Mock;
+    const originalAddEventListener = addEventListenerMock.getMockImplementation();
+    addEventListenerMock.mockImplementation((_type: string, handler: (state: string) => void) => {
+      handlers.push(handler);
+      return { remove: jest.fn() };
+    });
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog
+      .mockResolvedValueOnce({ products: [oldProduct], stale: false, failedCollectionIds: [] })
+      .mockResolvedValueOnce({ products: [newProduct], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(rows(tree!).map((group) => group.offers[0].product.priceMinor)).toEqual([12000]);
+      await act(async () => {
+        handlers.forEach((handler) => handler('background'));
+        handlers.forEach((handler) => handler('active'));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(2);
+      expect(rows(tree!).map((group) => group.offers[0].product.priceMinor)).toEqual([9500]);
+    } finally {
+      if (originalAddEventListener) {
+        addEventListenerMock.mockImplementation(originalAddEventListener);
+      }
+      await act(async () => { tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('shows cached Explore prices with stale age and failed-refresh context', async () => {
+    const staleDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({
+      products: [makeProduct({ id: 'saved', title: 'Saved shoe', url: 'https://www.noon.com/saved' })],
+      refreshedAt: staleDate,
+      stale: true,
+      failedCollectionIds: ['collection-a']
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const text = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(text).toContain('Showing saved prices');
+      expect(text).toContain('2d ago');
+      expect(text).toContain('collections could not refresh');
+      expect(text).toContain('Showing saved prices where available');
+    } finally {
+      await act(async () => { tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('shows an explicit offline/retry state when Explore has no cached feed', async () => {
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog
+      .mockResolvedValueOnce({
+        products: [],
+        stale: false,
+        failedCollectionIds: ['collection-a', 'collection-b'],
+        sources: [{ id: 'collection-a', count: 0, failed: true }, { id: 'collection-b', count: 0, failed: true }]
+      })
+      .mockResolvedValueOnce({ products: [makeProduct({ id: 'recovered', title: 'Recovered shoe', url: 'https://www.noon.com/recovered' })], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const text = () => tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(text()).toContain('Could not reach the stores');
+      expect(text()).toContain('No saved prices are available yet');
+      expect(text()).not.toContain('Find a better price');
+      await act(async () => { await tree!.root.findByProps({ label: 'Try again' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadDiscoveryCatalog).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ force: true }));
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Recovered shoe']);
+    } finally {
+      await act(async () => { tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('records default and seen Explore sources for background refresh priority', async () => {
+    const listing = makeProduct({
+      id: 'decathlon_uae:mat',
+      siteKey: 'decathlon_uae',
+      title: 'Training mat',
+      url: 'https://decathlon.ae/products/training-mat',
+      collectionIds: ['decathlon-fitness']
+    });
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({
+      products: [listing],
+      stale: false,
+      failedCollectionIds: [],
+      sources: [{ id: 'decathlon-fitness', count: 1, fetchedAt: '2026-12-01T10:00:00.000Z', failed: false }]
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      const watch = await getDiscoveryWatch();
+      expect(watch.defaultCollectionIds).toEqual(['decathlon-fitness']);
+      expect(watch.seenCollectionSources.map((source) => source.id)).toContain('decathlon-fitness');
+    } finally {
+      await act(async () => { tree?.unmount(); });
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('shows an explicit offline/retry state for a search with no cached matches', async () => {
+    const request = { id: 'search-noon', siteKey: 'noon' as const, label: 'Product search', category: 'general' as const, provider: 'html' as const, url: 'https://www.noon.com/uae-en/search/?q=shoes' };
+    mockLoadProductSearch.mockReset();
+    mockLoadProductSearch
+      .mockResolvedValueOnce({ query: 'shoes', products: [], sources: [{ request, status: 'unavailable', products: [] }] })
+      .mockResolvedValueOnce({ query: 'shoes', products: [makeProduct({ id: 'search-shoe', title: 'Search shoe', url: 'https://www.noon.com/search-shoe' })], sources: [{ request, status: 'ready', products: [] }] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+      act(() => input.props.onChangeText('shoes'));
+      await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const text = () => tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+      expect(text()).toContain('Could not reach the stores');
+      expect(text()).toContain('No saved matches for this search');
+      await act(async () => { await tree!.root.findByProps({ label: 'Try again' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(mockLoadProductSearch).toHaveBeenLastCalledWith('shoes', expect.objectContaining({ force: true }));
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Search shoe']);
+    } finally {
+      await act(async () => { tree?.unmount(); });
+      mockLoadProductSearch.mockReset();
+    }
+  });
+
+  it('records search sources whose results were shown', async () => {
+    const request = { id: 'search-noon', siteKey: 'noon' as const, label: 'Product search', category: 'general' as const, provider: 'html' as const, url: 'https://www.noon.com/uae-en/search/?q=shoes' };
+    const listing = makeProduct({ id: 'search-shoe', title: 'Search shoe', url: 'https://www.noon.com/search-shoe' });
+    mockLoadProductSearch.mockReset();
+    mockLoadProductSearch.mockResolvedValue({ query: 'shoes', products: [listing], sources: [{ request, status: 'ready', products: [listing], observedAt: '2026-12-01T10:00:00.000Z' }] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+      act(() => input.props.onChangeText('shoes'));
+      await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      const watch = await getDiscoveryWatch();
+      expect(watch.seenSearchSources).toContainEqual(expect.objectContaining({ query: 'shoes', sourceId: 'search-noon' }));
+    } finally {
+      await act(async () => { tree?.unmount(); });
+      mockLoadProductSearch.mockReset();
+    }
+  });
+
+  it('revalidates an active search on return while keeping loaded rows', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const products = Array.from({ length: 30 }, (_, index) => makeProduct({
+      id: `search-return-${index}`,
+      brand: `Brand ${index}`,
+      title: `Running shoe ${index}`,
+      url: `https://www.noon.com/search-return-${index}`
+    }));
+    const result = { query: 'running shoes', products, sources: [] };
+    mockLoadProductSearch.mockReset();
+    mockLoadProductSearch.mockResolvedValue(result);
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<TabsScreen tab="opportunities" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const input = tree!.root.findByProps({ accessibilityLabel: 'Search products across stores' });
+      act(() => input.props.onChangeText('running shoes'));
+      await act(async () => { input.props.onSubmitEditing(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const scroll = () => tree!.root.findAllByType(ScrollView)[0];
+      act(() => { scroll().props.onLayout({ nativeEvent: { layout: { height: 800 } } }); });
+      await act(async () => {
+        scroll().props.onScroll({ nativeEvent: { contentOffset: { y: 900 }, contentSize: { height: 1800 }, layoutMeasurement: { height: 800 } } });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      expect(rows(tree!)).toHaveLength(24);
+      const callsBeforeReturn = mockLoadProductSearch.mock.calls.length;
+
+      await act(async () => { tree!.update(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await act(async () => { tree!.update(<TabsScreen tab="opportunities" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+
+      expect(mockLoadProductSearch.mock.calls.length).toBe(callsBeforeReturn + 1);
+      expect(mockLoadProductSearch.mock.calls[callsBeforeReturn][1]).toEqual(expect.objectContaining({
+        revalidate: true,
+        loadMore: false,
+        previous: expect.objectContaining({ query: 'running shoes' })
+      }));
+      expect(rows(tree!)).toHaveLength(24);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('does not start two loads when the scope changes after the batch limit was expanded', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const product = (index: number) => makeProduct({
+      id: `scope-${index}`,
+      title: `Running shoe ${index}`,
+      url: `https://www.noon.com/scope-${index}`
+    });
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog
+      .mockResolvedValueOnce({ products: [], stale: false, failedCollectionIds: [] })
+      .mockResolvedValueOnce({ products: [product(0)], stale: false, failedCollectionIds: [] })
+      .mockResolvedValueOnce({ products: [product(0), product(1)], stale: false, failedCollectionIds: [] })
+      .mockResolvedValue({ products: [product(0), product(1), product(2)], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      const scroll = () => tree!.root.findAllByType(ScrollView)[0];
+      act(() => { scroll().props.onLayout({ nativeEvent: { layout: { height: 800 } } }); });
+      for (const height of [200, 220]) {
+        now += 1000;
+        await act(async () => {
+          scroll().props.onContentSizeChange(0, height);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        });
+      }
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(3);
+      expect(mockLoadDiscoveryCatalog.mock.calls.map(([, options]) => options.scope.limit)).toEqual([24, 48, 72]);
+
+      await act(async () => {
+        tree!.root.findByType(DiscoveryBrowseSheet).props.onCategory('footwear');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await settle();
+      const footwearCalls = mockLoadDiscoveryCatalog.mock.calls.filter(([, options]) => options.scope.categories?.join(',') === 'footwear');
+      expect(footwearCalls).toHaveLength(1);
+      expect(footwearCalls[0][1].scope.limit).toBe(24);
+      expect(mockLoadDiscoveryCatalog).toHaveBeenCalledTimes(4);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('records background source priority only for sources behind displayed rows', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const products = Array.from({ length: 18 }, (_, index) => makeProduct({
+      id: `row-${index}`,
+      brand: `Brand ${index}`,
+      title: `Running shoe ${index}`,
+      url: `https://www.noon.com/row-${index}`,
+      collectionIds: [`collection-${index}`]
+    }));
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({
+      products,
+      stale: false,
+      failedCollectionIds: [],
+      sources: products.map((product, index) => ({ id: `collection-${index}`, count: 1, failed: false }))
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      await settle();
+      const watch = await getDiscoveryWatch();
+      expect(watch.defaultCollectionIds).toHaveLength(18);
+      const seen = watch.seenCollectionSources.map((source) => source.id).sort();
+      expect(seen).toEqual(Array.from({ length: 12 }, (_, index) => `collection-${index}`).sort());
+      expect(seen).not.toContain('collection-12');
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('does not infer collection priority for snapshot rows without collection ids', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const saved = makeProduct({ id: 'snapshot-source-shoe', title: 'Snapshot source shoe', url: 'https://www.noon.com/snapshot-source-shoe' });
+    await saveDiscoveryFeedSnapshot({ products: [saved], parserVersion: DISCOVERY_PARSER_VERSION, refreshedAt: new Date().toISOString(), stale: false });
+    let finish!: (value: unknown) => void;
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(rows(tree!).map((group) => group.title)).toEqual(['Snapshot source shoe']);
+      expect((await getDiscoveryWatch()).seenCollectionSources).toEqual([]);
+      const live = { ...saved, collectionIds: ['live-collection'] };
+      await act(async () => {
+        finish({ products: [live], stale: false, failedCollectionIds: [], sources: [{ id: 'live-collection', count: 1, failed: false }] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await settle();
+      await settle();
+      const watch = await getDiscoveryWatch();
+      expect(watch.seenCollectionSources.map((source) => source.id)).toContain('live-collection');
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+      mockLoadDiscoveryCatalog.mockReset();
+      mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    }
+  });
+
+  it('clears seen changes and re-records baselines after local discovery data is deleted', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    const initial = makeProduct({ id: 'cleared-shoe', title: 'Cleared shoe', url: 'https://www.noon.com/cleared-shoe', priceMinor: 10000, observedAt: '2026-11-01T00:00:00Z' });
+    const updated = { ...initial, priceMinor: 9000, observedAt: '2026-11-02T00:00:00Z' };
+    await recordDiscoverySeen([initial], { seenAt: '2026-11-01T01:00:00Z' });
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [updated], stale: false, failedCollectionIds: [] });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(screenText(tree!)).toContain('AED 10 lower since you last saw it');
+      await expect(getDiscoverySeenBaseline(updated)).resolves.toMatchObject({ priceMinor: 9000, observedAt: '2026-11-02T00:00:00Z' });
+
+      await act(async () => { tree!.update(<OpportunityScreen navigate={jest.fn()} active={false} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await act(async () => { await clearDiscoveryData(); });
+      await expect(getDiscoverySeenBaseline(updated)).resolves.toBeUndefined();
+
+      await act(async () => { tree!.update(<OpportunityScreen navigate={jest.fn()} active />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      await settle();
+      expect(screenText(tree!)).not.toContain('lower since you last saw it');
+      await expect(getDiscoverySeenBaseline(updated)).resolves.toMatchObject({ priceMinor: 9000, observedAt: '2026-11-02T00:00:00Z' });
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('passes focused visibility to Explore and marks it foreground for background yielding', async () => {
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    mockLoadDiscoveryCatalog.mockReset();
+    mockLoadDiscoveryCatalog.mockResolvedValue({ products: [], stale: false });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<TabsScreen tab="opportunities" focused={false} navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(tree!.root.findByType(OpportunityScreen).props.active).toBe(false);
+      expect(isDiscoveryForegroundActive()).toBe(false);
+
+      await act(async () => { tree!.update(<TabsScreen tab="opportunities" focused navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(tree!.root.findByType(OpportunityScreen).props.active).toBe(true);
+      expect(isDiscoveryForegroundActive()).toBe(true);
+
+      await act(async () => { tree?.unmount(); tree = undefined; });
+      expect(isDiscoveryForegroundActive()).toBe(false);
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  beforeEach(async () => {
+    await getDiscoverySeenBaselines([]);
+    await AsyncStorage.clear();
     mockGetDiscoveryPreferences.mockResolvedValue({
       completed: true,
       categories: [],
