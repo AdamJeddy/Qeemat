@@ -19,6 +19,7 @@ import { nowIso } from '../domain/dates';
 import { normalizeCheckPreference } from '../domain/dates';
 import { normalizeFolderName, uniqueOrganizationNames } from '../domain/organization';
 import { activityForCheck } from '../domain/checkActivity';
+import { clearTrackedAlternativesCache, deleteTrackedAlternativesSnapshots } from './trackedAlternativesCache';
 
 const STORE_KEY = 'qeemat.local-store.v1';
 
@@ -258,6 +259,7 @@ export async function deleteTrackedProducts(ids: number[]): Promise<void> {
       products: store.products.filter((product) => !idsToDelete.has(product.id)),
       snapshots: store.snapshots.filter((snapshot) => !idsToDelete.has(snapshot.trackedProductId))
     });
+    await deleteTrackedAlternativesSnapshots(ids).catch(() => undefined);
   });
 }
 
@@ -301,6 +303,7 @@ export async function updateTrackedProducts(ids: number[], update: BulkTrackingU
 export async function deleteAllLocalData(): Promise<void> {
   return serializeMutation(async () => {
     await writeStore(EMPTY_STORE);
+    await clearTrackedAlternativesCache().catch(() => undefined);
   });
 }
 

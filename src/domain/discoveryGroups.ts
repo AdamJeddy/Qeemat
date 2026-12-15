@@ -16,12 +16,16 @@
 
 import type { PriceBasis } from './priceBasis';
 import {
+  accessoryKinds,
+  isAccessoryListingTitle,
+  isModelQualifierToken,
   normalizeBrandKey,
   normalizeProductTokens,
   productHardTokens,
   productSignatureTokens,
   productTypeKey,
-  productVariantHardTokens
+  productVariantHardTokens,
+  variantTokensMatch
 } from './productTokens';
 import { cleanUrl } from './sites';
 import type {
@@ -36,12 +40,16 @@ type GroupingOptions = {
   trackedProducts?: TrackedProduct[];
 };
 
-type ListingIdentity = {
+export type ListingIdentity = {
   brandKey?: string;
   /** Distinctive tokens, de-duplicated and sorted. */
   signature: string[];
   signatureSet: Set<string>;
   typeKey: string;
+  /** Standalone accessory or related item rather than the main product. */
+  accessory: boolean;
+  /** Accessory categories (case, band, mount, ...) when `accessory` is true. */
+  accessoryKinds: string[];
   /** Numeric model/pack tokens, sorted. */
   hard: string[];
   /** Capacity/pack tokens such as 128gb or 3x500ml, which must match exactly. */
@@ -63,6 +71,14 @@ type Listing = {
   identity: ListingIdentity;
 };
 
+/** Tracker identity and URL keys built once per grouping pass, not once per group. */
+type TrackedCandidate = {
+  product: TrackedProduct;
+  brandKey?: string;
+  identity?: ListingIdentity;
+  urlKey: string;
+};
+
 type GroupState = {
   listings: Listing[];
 };
@@ -78,17 +94,13 @@ const UNKNOWN_BUCKET = '\u0000unknown';
 const UNKNOWN_GROUP_BRAND = 'unknown';
 const CANONICAL_TYPE_TOKEN = 'other';
 /**
- * These words distinguish products that otherwise share a model number
- * ("iPhone 16 Pro" vs "iPhone 16 Pro Max"). Both sides must agree.
+ * Marketing words that describe a product category without identifying a
+ * different model line. Extra suffix tokens outside this list, the shared
+ * product type or a shared accessory kind make a compact subset match unsafe.
  */
-const MODEL_QUALIFIER_TOKENS = new Set(['max', 'plus', 'ultra', 'mini', 'lite', 'pro', 'air', 'fe', 'se', 'fold', 'flip']);
-/** An accessory title mentioning a brand is not that brand's product. */
-const ACCESSORY_TOKENS = new Set([
-  'case', 'cases', 'cover', 'covers', 'protector', 'protectors', 'charger', 'chargers', 'cable', 'cables',
-  'strap', 'straps', 'band', 'bands', 'lens', 'lenses', 'sleeve', 'sleeves', 'skin', 'skins', 'tip', 'tips',
-  'replacement', 'insoles', 'insole', 'laces', 'lace', 'charms', 'charm', 'cleaner', 'cleaners', 'adapters',
-  'adapter', 'stand', 'stands', 'holder', 'holders', 'mount', 'mounts', 'clip', 'clips', 'spare', 'parts',
-  'accessory', 'accessories', 'compatible', 'compatibility'
+const COMPACT_SUFFIX_DESCRIPTOR_TOKENS = new Set([
+  'hair', 'running', 'gaming', 'wireless', 'bluetooth', 'noise', 'canceling', 'cancelling',
+  'electric', 'smart', 'portable', 'cordless', 'foldable', 'waterproof', 'rechargeable', 'digital'
 ]);
 
 export function groupDiscoveryProducts(
@@ -102,7 +114,8 @@ export function groupDiscoveryProducts(
   if (listings.length === 0) {
     return [];
   }
-  const groups = bucketListings(listings).map((group) => buildGroup(group, options?.trackedProducts));
+  const tracked = prepareTrackedCandidates(options?.trackedProducts);
+  const groups = bucketListings(listings).map((group) => buildGroup(group, tracked));
   // Deliberately separate groups can share a short signature (for example
   // "Nike Running Shoes" vs "Nike Running Shoes for Men"). Give every member of
   // such a collision a stable listing discriminator so the compare sheet can
@@ -271,16 +284,18 @@ function buildIdentity(title: string, brand?: string): ListingIdentity {
     signature,
     signatureSet: new Set(signature),
     typeKey: productTypeKey(signature),
+    accessory: isAccessoryListingTitle(title),
+    accessoryKinds: accessoryKinds(title),
     hard,
     variant,
     numericModel: hard.filter((token) => /^\d+$/.test(token) && !variantSet.has(token)),
     codeModel: hard.filter((token) => /[a-z]/.test(token) && !variantSet.has(token)),
-    qualifiers: signature.filter((token) => MODEL_QUALIFIER_TOKENS.has(token)),
+    qualifiers: signature.filter(isModelQualifierToken),
     leading: ordered.slice(0, 3)
   };
 }
 
-function buildListingIdentity(product: DiscoveryProduct): ListingIdentity {
+export function buildListingIdentity(product: { title: string; brand?: string }): ListingIdentity {
   const brand = typeof product.brand === 'string' ? product.brand : undefined;
   const title = typeof product.title === 'string' ? product.title : '';
   return buildIdentity(title, brand);
@@ -347,7 +362,15 @@ function candidateBucketKeys(identity: ListingIdentity): string[] {
  * agree. A retailer-appended model code ("WH1000XM5B165935990") still matches
  * the shorter model token when one contains the other.
  */
-function identitiesMatch(left: ListingIdentity, right: ListingIdentity): boolean {
+export function identitiesMatch(left: ListingIdentity, right: ListingIdentity): boolean {
+  // A standalone accessory/related item is never the main product, even when
+  // it mentions the same brand/model ("Apple Watch Sport Band" vs "Apple Watch").
+  if (left.accessory !== right.accessory) {
+    return false;
+  }
+  if (left.accessory && !sameTokens(left.accessoryKinds, right.accessoryKinds)) {
+    return false;
+  }
   if (!brandKeysCompatible(left.brandKey, right.brandKey) && !inferredBrandCompatible(left, right)) {
     return false;
   }
@@ -361,8 +384,36 @@ function identitiesMatch(left: ListingIdentity, right: ListingIdentity): boolean
     return false;
   }
   const bothUntyped = left.typeKey === CANONICAL_TYPE_TOKEN && right.typeKey === CANONICAL_TYPE_TOKEN;
+  // Ignore a brand word that only appears in a brandless title ("Apple Pencil
+  // Pro" card with no brand field) when comparing compact titles.
+  const leftCore = coreIdentity(left, right.brandKey);
+  const rightCore = coreIdentity(right, left.brandKey);
+  if (left.brandKey !== undefined || right.brandKey !== undefined) {
+    // Exact compact official titles ("Sony WH-1000XM5", "Apple Pencil Pro",
+    // "New Balance 550", "Dyson Supersonic") have fewer than three distinctive
+    // tokens; identical untyped signatures with matching brand/qualifiers/
+    // variant/model identify the same product.
+    if (
+      bothUntyped &&
+      leftCore.signature.length > 0 &&
+      sameTokens(leftCore.signature, rightCore.signature) &&
+      variantTokensMatch(leftCore.variant, rightCore.variant) &&
+      sameTokens(leftCore.qualifiers, rightCore.qualifiers) &&
+      coreModelCompatible(leftCore, rightCore)
+    ) {
+      return true;
+    }
+    // A concise untyped title can match a longer retailer title when every
+    // concise token is present and model/qualifier/variant agree.
+    if (oneSideUntyped && compactUntypedMatch(leftCore, rightCore, left, right)) {
+      return true;
+    }
+    if (packEquivalentMatch(leftCore, rightCore)) {
+      return true;
+    }
+  }
   // Different capacities or pack sizes are different products.
-  if (!sameTokens(left.variant, right.variant)) {
+  if (!variantTokensMatch(left.variant, right.variant)) {
     return false;
   }
   // "Pro" and "Pro Max" (or base vs "Ultra") are different products.
@@ -454,6 +505,147 @@ function strongestModelMatch(left: ListingIdentity, right: ListingIdentity): { m
   return { matched: exactCode || strong, strong };
 }
 
+type CoreIdentity = {
+  signature: string[];
+  variant: string[];
+  qualifiers: string[];
+  numericModel: string[];
+  codeModel: string[];
+};
+
+/**
+ * Remove brand words that only appear on a side without a brand field, so
+ * "Sony WH-1000XM5" (brand Sony) and an unbranded "Sony WH-1000XM5" card can
+ * still compare their compact signatures.
+ */
+function coreIdentity(identity: ListingIdentity, otherBrandKey?: string): CoreIdentity {
+  const brandTokens = new Set((otherBrandKey ?? '').split(' ').filter(Boolean));
+  const withoutBrand = (tokens: readonly string[]) => brandTokens.size
+    ? tokens.filter((token) => !brandTokens.has(token))
+    : [...tokens];
+  return {
+    signature: withoutBrand(identity.signature),
+    variant: withoutBrand(identity.variant),
+    qualifiers: withoutBrand(identity.qualifiers),
+    numericModel: withoutBrand(identity.numericModel),
+    codeModel: withoutBrand(identity.codeModel)
+  };
+}
+
+function codeTokensMatch(left: string, right: string): { exact: boolean; strong: boolean } {
+  if (left === right) {
+    return { exact: true, strong: false };
+  }
+  const longer = left.length >= right.length ? left : right;
+  const shorter = left.length >= right.length ? right : left;
+  return { exact: false, strong: shorter.length >= 5 && /\d/.test(shorter) && longer.includes(shorter) };
+}
+
+function coreModelCompatible(left: CoreIdentity, right: CoreIdentity): boolean {
+  if (left.numericModel.length || right.numericModel.length) {
+    return sameTokens(left.numericModel, right.numericModel);
+  }
+  if (!left.codeModel.length || !right.codeModel.length) {
+    return left.codeModel.length === 0 && right.codeModel.length === 0;
+  }
+  return left.codeModel.some((leftToken) =>
+    right.codeModel.some((rightToken) => {
+      const match = codeTokensMatch(leftToken, rightToken);
+      return match.exact || match.strong;
+    })
+  );
+}
+
+function compactUntypedMatch(
+  leftCore: CoreIdentity,
+  rightCore: CoreIdentity,
+  left: ListingIdentity,
+  right: ListingIdentity
+): boolean {
+  const candidates: { concise: CoreIdentity; other: CoreIdentity }[] = [];
+  if (left.typeKey === CANONICAL_TYPE_TOKEN) {
+    candidates.push({ concise: leftCore, other: rightCore });
+  }
+  if (right.typeKey === CANONICAL_TYPE_TOKEN) {
+    candidates.push({ concise: rightCore, other: leftCore });
+  }
+  return candidates.some(({ concise, other }) => {
+    if (concise.signature.length === 0) {
+      return false;
+    }
+    if (!concise.signature.every((token) => other.signature.includes(token))) {
+      return false;
+    }
+    if (!hasDistinctiveConciseToken(concise)) {
+      return false;
+    }
+    if (!variantTokensMatch(concise.variant, other.variant)) {
+      return false;
+    }
+    if (!sameTokens(concise.qualifiers, other.qualifiers)) {
+      return false;
+    }
+    if (!coreModelCompatible(concise, other)) {
+      return false;
+    }
+    return canIgnoreCompactSuffixes(
+      other.signature.filter((token) => !concise.signature.includes(token)),
+      left,
+      right
+    );
+  });
+}
+
+function canIgnoreCompactSuffixes(
+  extraTokens: string[],
+  left: ListingIdentity,
+  right: ListingIdentity
+): boolean {
+  if (extraTokens.length === 0) {
+    return true;
+  }
+  const sharedAccessoryKinds = new Set(left.accessoryKinds.filter((kind) => right.accessoryKinds.includes(kind)));
+  return extraTokens.every((token) =>
+    productTypeKey([token]) !== 'other' ||
+    sharedAccessoryKinds.has(token) ||
+    COMPACT_SUFFIX_DESCRIPTOR_TOKENS.has(token)
+  );
+}
+
+/** A compact untyped title needs a model token or a distinctive non-qualifier word. */
+function hasDistinctiveConciseToken(core: CoreIdentity): boolean {
+  if (core.numericModel.length || core.codeModel.length) {
+    return true;
+  }
+  return core.signature.some((token) =>
+    token.length >= 4 && !isModelQualifierToken(token) && !isCanonicalTypeToken(token)
+  );
+}
+
+/**
+ * "1 L" and "1000 ml" describe the same pack size. This path only applies when
+ * the raw capacity tokens differ but normalise to the same quantity; the rest
+ * of the signature must still agree.
+ */
+function packEquivalentMatch(leftCore: CoreIdentity, rightCore: CoreIdentity): boolean {
+  if (!leftCore.variant.length || !rightCore.variant.length) {
+    return false;
+  }
+  if (sameTokens(leftCore.variant, rightCore.variant)) {
+    return false;
+  }
+  if (!variantTokensMatch(leftCore.variant, rightCore.variant)) {
+    return false;
+  }
+  const variantTokens = new Set([...leftCore.variant, ...rightCore.variant]);
+  const leftRest = leftCore.signature.filter((token) => !variantTokens.has(token));
+  const rightRest = rightCore.signature.filter((token) => !variantTokens.has(token));
+  return leftRest.length > 0 &&
+    sameTokens(leftRest, rightRest) &&
+    sameTokens(leftCore.qualifiers, rightCore.qualifiers) &&
+    coreModelCompatible(leftCore, rightCore);
+}
+
 function brandKeysCompatible(left?: string, right?: string): boolean {
   if (left === undefined || right === undefined) {
     return left === undefined && right === undefined;
@@ -467,18 +659,11 @@ function brandKeysCompatible(left?: string, right?: string): boolean {
  * title; "Case for Apple AirPods" must not become an Apple product.
  */
 function inferredBrandCompatible(left: ListingIdentity, right: ListingIdentity): boolean {
-  if (left.brandKey && !right.brandKey && !hasAccessoryToken(right)) {
+  if (left.brandKey && !right.brandKey && !right.accessory) {
     return brandNameLeadsTitle(left.brandKey, right.leading);
   }
-  if (right.brandKey && !left.brandKey && !hasAccessoryToken(left)) {
+  if (right.brandKey && !left.brandKey && !left.accessory) {
     return brandNameLeadsTitle(right.brandKey, left.leading);
-  }
-  return false;
-}
-
-function hasAccessoryToken(identity: ListingIdentity): boolean {
-  for (const token of identity.signatureSet) {
-    if (ACCESSORY_TOKENS.has(token)) { return true; }
   }
   return false;
 }
@@ -514,7 +699,7 @@ function isCanonicalTypeToken(token: string): boolean {
 /* Group construction                                                         */
 /* -------------------------------------------------------------------------- */
 
-function buildGroup(state: GroupState, trackedProducts?: TrackedProduct[]): DiscoveryProductGroup {
+function buildGroup(state: GroupState, tracked: TrackedCandidate[]): DiscoveryProductGroup {
   const listings = [...state.listings].sort((left, right) => left.order - right.order);
   const representative = representativeListing(listings);
   const basis = comparableBasis(listings);
@@ -556,7 +741,7 @@ function buildGroup(state: GroupState, trackedProducts?: TrackedProduct[]): Disc
 
   const offersInInputOrder = [...offers].sort((left, right) => left.order - right.order);
   const titleSource = bestOffer ?? firstOffer;
-  const trackedProduct = trackedProducts ? matchTrackedProduct(offers, trackedProducts) : undefined;
+  const trackedProduct = matchTrackedProduct(offers, tracked);
   return {
     id: buildGroupId(representative),
     title: titleSource.product.title,
@@ -754,12 +939,32 @@ function latestObservedAt(offers: DiscoveryOffer[]): string {
 /* Watchlist matching                                                         */
 /* -------------------------------------------------------------------------- */
 
+function prepareTrackedCandidates(trackedProducts?: TrackedProduct[]): TrackedCandidate[] {
+  if (!trackedProducts) {
+    return [];
+  }
+  const candidates: TrackedCandidate[] = [];
+  for (const product of trackedProducts) {
+    if (!product || product.isActive === false || product.isArchived === true) {
+      continue;
+    }
+    const brand = typeof product.brand === 'string' ? product.brand : undefined;
+    const brandKey = normalizeBrandKey(brand);
+    const title = typeof product.title === 'string' ? product.title : '';
+    candidates.push({
+      product,
+      ...(brandKey ? { brandKey, identity: buildIdentity(title, brand) } : {}),
+      urlKey: trackedUrlKey(product.canonicalUrl || product.url)
+    });
+  }
+  return candidates;
+}
+
 function matchTrackedProduct(
   offers: DiscoveryOffer[],
-  trackedProducts: TrackedProduct[]
+  tracked: TrackedCandidate[]
 ): TrackedProduct | undefined {
-  const active = trackedProducts.filter((product) => product && product.isActive !== false && product.isArchived !== true);
-  if (active.length === 0) {
+  if (tracked.length === 0) {
     return undefined;
   }
 
@@ -771,35 +976,27 @@ function matchTrackedProduct(
     }
   }
   if (offerUrlKeys.size > 0) {
-    const urlMatch = active.find((tracked) => {
-      const key = trackedUrlKey(tracked.canonicalUrl || tracked.url);
-      return Boolean(key) && offerUrlKeys.has(key);
-    });
-    if (urlMatch) {
-      return urlMatch;
-    }
+    const urlMatch = tracked.find((entry) => Boolean(entry.urlKey) && offerUrlKeys.has(entry.urlKey));
+    if (urlMatch) { return urlMatch.product; }
   }
 
   const offerIdentities = offers
     .map((offer) => ({ order: offer.order, identity: buildListingIdentity(offer.product) }))
     .sort((left, right) => left.order - right.order);
-  for (const tracked of active) {
-    const brand = typeof tracked.brand === 'string' ? tracked.brand : undefined;
-    const brandKey = normalizeBrandKey(brand);
+  for (const entry of tracked) {
     // "Other brands" carries no brand identity, so it can never be a proof of
     // a match on its own.
-    if (!brandKey) {
+    if (!entry.brandKey || !entry.identity) {
       continue;
     }
-    const title = typeof tracked.title === 'string' ? tracked.title : '';
-    const identity = buildIdentity(title, brand);
+    const identity = entry.identity;
     const match = offerIdentities.find((offer) =>
-      offer.identity.brandKey === brandKey &&
+      offer.identity.brandKey === entry.brandKey &&
       offer.identity.typeKey === identity.typeKey &&
       identitiesMatch(identity, offer.identity)
     );
     if (match) {
-      return tracked;
+      return entry.product;
     }
   }
   return undefined;
