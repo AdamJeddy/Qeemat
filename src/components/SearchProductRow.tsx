@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ImageOff, Plus } from 'lucide-react-native';
 
@@ -6,7 +6,8 @@ import { AppText } from './AppText';
 import { PriceDirectionBadge } from './PriceDirectionBadge';
 import { SiteIcon } from './SiteIcon';
 import { DISCOVERY_CATEGORY_LABELS } from '../domain/discovery';
-import { trackedFeedSaving } from '../domain/discoveryFeed';
+import { discoveryChangePresentation, DiscoveryChange } from '../domain/discoveryChanges';
+import { discoveryGroupDisplayOffer, trackedFeedSaving } from '../domain/discoveryFeed';
 import { formatPrice } from '../domain/price';
 import { getSiteByKey } from '../domain/sites';
 import { DiscoveryOffer, DiscoveryProductGroup } from '../domain/types';
@@ -15,6 +16,8 @@ import { colors, layoutMetrics, radius } from '../theme/theme';
 
 export type SearchProductRowProps = {
   group: DiscoveryProductGroup;
+  /** Since-last-seen change for the displayed offer. Omit until the baseline has loaded. */
+  change?: DiscoveryChange;
   onPress: () => void;
   onTrack?: () => void;
   onOpenTracker?: () => void;
@@ -43,7 +46,7 @@ function offerPriceDisplay(offer: DiscoveryOffer | undefined, fallbackCurrency: 
   return product.hasPriceRange && product.priceMinor !== undefined ? `From ${price}` : price;
 }
 
-export function SearchProductRow({ group, onPress, onTrack, onOpenTracker, tracking, compact: compactProp }: SearchProductRowProps) {
+export function SearchProductRow({ group, change, onPress, onTrack, onOpenTracker, tracking, compact: compactProp }: SearchProductRowProps) {
   const { width, fontScale } = useWindowDimensions();
   const compact = compactProp ?? isCompactLayout(width, fontScale);
   const [imageFailed, setImageFailed] = useState(false);
@@ -55,14 +58,20 @@ export function SearchProductRow({ group, onPress, onTrack, onOpenTracker, track
   // bestOffer is only present for genuinely comparable prices, so it is safe to
   // call it the lowest. Otherwise fall back to the first observed offer without
   // making a lowest-price claim.
-  const displayOffer = group.bestOffer ?? group.offers[0];
+  const displayOffer = discoveryGroupDisplayOffer(group);
   const product = displayOffer?.product;
-  const currency = product?.currency ?? group.currency;
   const priceDisplay = offerPriceDisplay(displayOffer, group.currency);
-  const previousPriceMinor = product?.previousPriceMinor;
-  const currentPriceMinor = product?.priceMinor;
-  const priceDifference = previousPriceMinor !== undefined && currentPriceMinor !== undefined ? currentPriceMinor - previousPriceMinor : 0;
-  const directionText = priceDifference === 0 ? undefined : `${formatPrice(Math.abs(priceDifference), currency, product?.priceBasis)} ${priceDifference < 0 ? 'lower' : 'higher'}`;
+  const presentation = product ? discoveryChangePresentation(product, change) : undefined;
+  // Defensive guard: a range or out-of-stock offer must never show a direction
+  // badge even if a caller supplies a stale/mismatched change object.
+  const showDirection = Boolean(
+    presentation?.direction &&
+    product &&
+    !product.hasPriceRange &&
+    product.availability !== 'out_of_stock' &&
+    product.priceMinor !== undefined
+  );
+  const safePresentation = presentation && (presentation.direction === undefined || showDirection) ? presentation : undefined;
 
   const storeLabel = group.bestOffer
     ? `Lowest at ${shortStoreName(group.bestOffer)}`
@@ -79,7 +88,7 @@ export function SearchProductRow({ group, onPress, onTrack, onOpenTracker, track
   const brandLabel = group.brand && group.brand !== 'Other brands' ? displayTitle(group.brand) : undefined;
   const categoryLabel = group.category === 'general' ? undefined : DISCOVERY_CATEGORY_LABELS[group.category];
   const categoryLine = [brandLabel, categoryLabel].filter(Boolean).join(' · ');
-  const trackedSaving = trackedFeedSaving(group);
+  const trackedSaving = useMemo(() => trackedFeedSaving(group), [group]);
   const trackedSavingLabel = trackedSaving
     ? `${formatPrice(trackedSaving.savingMinor, group.currency)} cheaper at ${getSiteByKey(trackedSaving.siteKey).shortName} than your watched price`
     : undefined;
@@ -88,6 +97,7 @@ export function SearchProductRow({ group, onPress, onTrack, onOpenTracker, track
     titleLabel,
     brandLabel,
     priceDisplay,
+    safePresentation?.accessibilityText,
     storeLabel,
     trackedLabel,
     reason
@@ -129,8 +139,8 @@ export function SearchProductRow({ group, onPress, onTrack, onOpenTracker, track
               <AppText weight="bold" style={styles.price}>
                 {priceDisplay}
               </AppText>
-              {directionText ? (
-                <PriceDirectionBadge direction={priceDifference < 0 ? 'down' : 'up'} text={directionText} />
+              {showDirection && safePresentation?.direction ? (
+                <PriceDirectionBadge direction={safePresentation.direction} text={safePresentation.badgeText ?? ''} />
               ) : null}
               {product?.availability === 'out_of_stock' ? (
                 <View style={styles.oosTag}>
@@ -140,6 +150,11 @@ export function SearchProductRow({ group, onPress, onTrack, onOpenTracker, track
                 </View>
               ) : null}
             </View>
+            {safePresentation?.rowText ? (
+              <AppText muted style={styles.changeContext}>
+                {safePresentation.rowText}
+              </AppText>
+            ) : null}
             {trackedLabel ? (
               <AppText muted style={styles.tracked}>
                 {trackedLabel}
@@ -303,6 +318,10 @@ const styles = StyleSheet.create({
   oosText: {
     color: colors.amber,
     fontSize: 11
+  },
+  changeContext: {
+    fontSize: 12,
+    lineHeight: 17
   },
   tracked: {
     fontSize: 12,

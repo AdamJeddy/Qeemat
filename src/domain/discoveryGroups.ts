@@ -63,6 +63,14 @@ type Listing = {
   identity: ListingIdentity;
 };
 
+/** Tracker identity and URL keys built once per grouping pass, not once per group. */
+type TrackedCandidate = {
+  product: TrackedProduct;
+  brandKey?: string;
+  identity?: ListingIdentity;
+  urlKey: string;
+};
+
 type GroupState = {
   listings: Listing[];
 };
@@ -102,7 +110,8 @@ export function groupDiscoveryProducts(
   if (listings.length === 0) {
     return [];
   }
-  const groups = bucketListings(listings).map((group) => buildGroup(group, options?.trackedProducts));
+  const tracked = prepareTrackedCandidates(options?.trackedProducts);
+  const groups = bucketListings(listings).map((group) => buildGroup(group, tracked));
   // Deliberately separate groups can share a short signature (for example
   // "Nike Running Shoes" vs "Nike Running Shoes for Men"). Give every member of
   // such a collision a stable listing discriminator so the compare sheet can
@@ -514,7 +523,7 @@ function isCanonicalTypeToken(token: string): boolean {
 /* Group construction                                                         */
 /* -------------------------------------------------------------------------- */
 
-function buildGroup(state: GroupState, trackedProducts?: TrackedProduct[]): DiscoveryProductGroup {
+function buildGroup(state: GroupState, tracked: TrackedCandidate[]): DiscoveryProductGroup {
   const listings = [...state.listings].sort((left, right) => left.order - right.order);
   const representative = representativeListing(listings);
   const basis = comparableBasis(listings);
@@ -556,7 +565,7 @@ function buildGroup(state: GroupState, trackedProducts?: TrackedProduct[]): Disc
 
   const offersInInputOrder = [...offers].sort((left, right) => left.order - right.order);
   const titleSource = bestOffer ?? firstOffer;
-  const trackedProduct = trackedProducts ? matchTrackedProduct(offers, trackedProducts) : undefined;
+  const trackedProduct = matchTrackedProduct(offers, tracked);
   return {
     id: buildGroupId(representative),
     title: titleSource.product.title,
@@ -754,12 +763,32 @@ function latestObservedAt(offers: DiscoveryOffer[]): string {
 /* Watchlist matching                                                         */
 /* -------------------------------------------------------------------------- */
 
+function prepareTrackedCandidates(trackedProducts?: TrackedProduct[]): TrackedCandidate[] {
+  if (!trackedProducts) {
+    return [];
+  }
+  const candidates: TrackedCandidate[] = [];
+  for (const product of trackedProducts) {
+    if (!product || product.isActive === false || product.isArchived === true) {
+      continue;
+    }
+    const brand = typeof product.brand === 'string' ? product.brand : undefined;
+    const brandKey = normalizeBrandKey(brand);
+    const title = typeof product.title === 'string' ? product.title : '';
+    candidates.push({
+      product,
+      ...(brandKey ? { brandKey, identity: buildIdentity(title, brand) } : {}),
+      urlKey: trackedUrlKey(product.canonicalUrl || product.url)
+    });
+  }
+  return candidates;
+}
+
 function matchTrackedProduct(
   offers: DiscoveryOffer[],
-  trackedProducts: TrackedProduct[]
+  tracked: TrackedCandidate[]
 ): TrackedProduct | undefined {
-  const active = trackedProducts.filter((product) => product && product.isActive !== false && product.isArchived !== true);
-  if (active.length === 0) {
+  if (tracked.length === 0) {
     return undefined;
   }
 
@@ -771,35 +800,27 @@ function matchTrackedProduct(
     }
   }
   if (offerUrlKeys.size > 0) {
-    const urlMatch = active.find((tracked) => {
-      const key = trackedUrlKey(tracked.canonicalUrl || tracked.url);
-      return Boolean(key) && offerUrlKeys.has(key);
-    });
-    if (urlMatch) {
-      return urlMatch;
-    }
+    const urlMatch = tracked.find((entry) => Boolean(entry.urlKey) && offerUrlKeys.has(entry.urlKey));
+    if (urlMatch) { return urlMatch.product; }
   }
 
   const offerIdentities = offers
     .map((offer) => ({ order: offer.order, identity: buildListingIdentity(offer.product) }))
     .sort((left, right) => left.order - right.order);
-  for (const tracked of active) {
-    const brand = typeof tracked.brand === 'string' ? tracked.brand : undefined;
-    const brandKey = normalizeBrandKey(brand);
+  for (const entry of tracked) {
     // "Other brands" carries no brand identity, so it can never be a proof of
     // a match on its own.
-    if (!brandKey) {
+    if (!entry.brandKey || !entry.identity) {
       continue;
     }
-    const title = typeof tracked.title === 'string' ? tracked.title : '';
-    const identity = buildIdentity(title, brand);
+    const identity = entry.identity;
     const match = offerIdentities.find((offer) =>
-      offer.identity.brandKey === brandKey &&
+      offer.identity.brandKey === entry.brandKey &&
       offer.identity.typeKey === identity.typeKey &&
       identitiesMatch(identity, offer.identity)
     );
     if (match) {
-      return tracked;
+      return entry.product;
     }
   }
   return undefined;

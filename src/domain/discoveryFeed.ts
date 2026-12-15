@@ -16,7 +16,16 @@
 
 import type { PriceBasis } from './priceBasis';
 import { pricesShareBasis } from './priceBasis';
-import type { DiscoveryProductGroup, SiteKey } from './types';
+import type { DiscoveryOffer, DiscoveryProduct, DiscoveryProductGroup, SiteKey } from './types';
+
+/** The offer whose price an Explore row presents (the lowest only when genuinely comparable). */
+export function discoveryGroupDisplayOffer(group: DiscoveryProductGroup): DiscoveryOffer | undefined {
+  return group.bestOffer ?? group.offers[0];
+}
+
+export function discoveryGroupDisplayProduct(group: DiscoveryProductGroup): DiscoveryProduct | undefined {
+  return discoveryGroupDisplayOffer(group)?.product;
+}
 
 export type TrackedFeedSaving = {
   savingMinor: number;

@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   BackHandler,
   Easing,
   Image,
@@ -70,6 +71,7 @@ import { SearchFilterSheet, SearchFilters } from './src/components/SearchFilterS
 import { SearchProductRow } from './src/components/SearchProductRow';
 import { SearchProgress } from './src/components/SearchProgress';
 import { ExploreRequestLease, useExploreRequests } from './src/components/useExploreRequests';
+import { useDiscoverySeen } from './src/components/useDiscoverySeen';
 import { SourceLabel } from './src/components/SourceLabel';
 import { DISCOVERY_CATEGORY_LABELS as SHOPPING_CATEGORY_LABELS, ShoppingCategory } from './src/domain/discoveryCategories';
 import { inferWatchlistCategory, watchlistCategories } from './src/domain/watchlistDiscovery';
@@ -102,10 +104,18 @@ import {
 import {
   advanceDiscoveryOffset,
   clearDiscoveryData,
+  DISCOVERY_PARSER_VERSION,
   dismissDiscoveryProduct,
   getDiscoveryPreferences,
   markDiscoveryProductsSeen
 } from './src/data/discovery';
+import {
+  getDiscoveryFeedSnapshot,
+  isDiscoveryFeedSnapshotStale,
+  isDiscoveryFeedSnapshotUsable,
+  saveDiscoveryFeedSnapshot
+} from './src/data/discoveryFeedSnapshot';
+import { recordDefaultExploreSources, recordSeenExploreSources } from './src/data/discoveryWatch';
 import { runBackgroundCheckOnce, scheduleBackgroundChecks, scheduleUpdateChecks, scheduleDiscoveryChecks, checkBatteryOptimizationExempt, requestBatteryOptimizationExemption, openAppSystemSettings } from './src/domain/backgroundScheduler';
 import { checkAllActiveProducts, checkProductById } from './src/domain/checker';
 import { availableCheckPreferences, formatRelativeTime, formatSnapshotTime } from './src/domain/dates';
@@ -138,7 +148,10 @@ import {
   isDiscoveryProductDismissed
 } from './src/domain/discovery';
 import { groupDiscoveryProducts } from './src/domain/discoveryGroups';
-import { filterTrackedFeedGroups } from './src/domain/discoveryFeed';
+import { discoveryListingKey } from './src/domain/discoveryChanges';
+import { discoveryGroupDisplayProduct, filterTrackedFeedGroups } from './src/domain/discoveryFeed';
+import { setDiscoveryForegroundActive } from './src/domain/discoveryForeground';
+import { subscribeDiscoveryDataCleared } from './src/data/discoveryDataEvents';
 import { rankSearchGroups } from './src/domain/discoverySearchRanking';
 import {
   buildDiscoveryTasteProfile,
@@ -192,6 +205,10 @@ const SEARCH_DEPARTMENTS: DiscoveryCategory[] = ['footwear', 'phones', 'skincare
 const SEARCH_STORE_COUNT = new Set(buildSearchRequests('products').map((request) => request.siteKey)).size;
 /** In-memory discovery scope cache; mirrors the 24-hour retailer cache. */
 const DISCOVERY_SCOPE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Automatic short-list continuation is capped; explicit scroll/refresh can continue. */
+const DISCOVERY_AUTO_MORE_BATCHES = 2;
+/** Coalesce per-source catalogue snapshots into a bounded number of feed commits. */
+const DISCOVERY_PUBLISH_INTERVAL_MS = 300;
 
 export default function App() {
   const { fontScale } = useWindowDimensions();
@@ -335,6 +352,7 @@ export default function App() {
 
   const blueStatusBar = ((route.name === 'tabs' && (route.tab === 'watchlist' || route.tab === 'opportunities')) || route.name === 'detail') && !showOnboarding;
   const activeTab: TabKey = route.name === 'tabs' ? route.tab : lastTab;
+  const tabsFocused = route.name === 'tabs' && !showOnboarding;
 
   return (
     <FontScaleContext.Provider value={fontScale}>
@@ -346,6 +364,7 @@ export default function App() {
         <View style={route.name === 'tabs' ? styles.flex : styles.hiddenTab}>
           <TabsScreen
             tab={activeTab}
+            focused={tabsFocused}
             navigate={setRoute}
             discoveryOffset={discoveryOffset}
             refreshKey={tabsRefreshKey}
@@ -463,6 +482,7 @@ function getBackRoute(route: Route): Route | undefined {
 
 export function TabsScreen({
   tab,
+  focused = true,
   navigate,
   discoveryOffset,
   refreshKey = 0,
@@ -471,6 +491,7 @@ export function TabsScreen({
   onOpenUpdate
 }: {
   tab: TabKey;
+  focused?: boolean;
   navigate: (route: Route) => void;
   discoveryOffset?: number;
   refreshKey?: number;
@@ -483,7 +504,7 @@ export function TabsScreen({
   return (
     <View style={styles.app}>
       {tab === 'watchlist' ? <WatchlistScreen navigate={navigate} refreshKey={refreshKey} showUpdateDot={showUpdateDot} /> : null}
-      {searchOpened || tab === 'opportunities' ? <View style={tab === 'opportunities' ? styles.flex : styles.hiddenTab}><OpportunityScreen navigate={navigate} active={tab === 'opportunities'} sessionOffset={discoveryOffset} /></View> : null}
+      {searchOpened || tab === 'opportunities' ? <View style={tab === 'opportunities' ? styles.flex : styles.hiddenTab}><OpportunityScreen navigate={navigate} active={focused && tab === 'opportunities'} sessionOffset={discoveryOffset} /></View> : null}
       {tab === 'activity' ? <ActivityScreen navigate={navigate} refreshKey={refreshKey} availableUpdate={availableUpdate} onOpenUpdate={onOpenUpdate} /> : null}
       {tab === 'settings' ? <SettingsScreen refreshKey={refreshKey} /> : null}
       <View style={styles.tabBar}>
@@ -2220,6 +2241,11 @@ export function rotateDiscoveryProducts<T>(products: T[], offset: number): T[] {
   return [...first.slice(shift), ...first.slice(0, shift), ...products.slice(24)];
 }
 
+/** Avoid replacing tracker state (and regrouping Explore) when a reload returns the same data. */
+export function sameTrackedProducts(current: TrackedProduct[], next: TrackedProduct[]): boolean {
+  return current === next || (current.length === next.length && JSON.stringify(current) === JSON.stringify(next));
+}
+
 type CachedDiscoveryScope = {
   products: DiscoveryProduct[];
   refreshedAt?: string;
@@ -2235,6 +2261,8 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const [searchError, setSearchError] = useState<string>();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResult, setSearchResult] = useState<ProductSearchResult>();
+  const [appActive, setAppActive] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
+  const visible = active && appActive;
   const { feed: feedRequest, search: searchRequest, begin, queue, cancel, isBusy, pendingIntent } = useExploreRequests();
   const searchBusy = searchRequest.phase === 'running';
   const catalogBusy = feedRequest.phase === 'queued' || feedRequest.phase === 'running';
@@ -2245,13 +2273,42 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const savedDiscoveryScroll = useRef(0);
   const restoreScroll = useRef(false);
   const scopeCache = useRef(new Map<string, CachedDiscoveryScope>());
+  const hasPublishedCatalog = useRef(false);
+  const wasActive = useRef(active);
+  const activeRef = useRef(active);
+  const appStateRef = useRef(AppState.currentState);
   const lastAutoLoadAt = useRef(0);
   const atBottom = useRef(false);
   const viewportHeight = useRef(0);
-  const maybeLoadMoreRef = useRef<() => void>(() => {});
+  const lastContentHeight = useRef(0);
+  const shortContent = useRef(false);
+  const autoRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const maybeLoadMoreRef = useRef<(automatic?: boolean, force?: boolean) => void>(() => {});
+  const recordedSeenSourceKey = useRef('');
+  const displayGroupsLength = useRef(0);
+  const feedAutoMoreCount = useRef(0);
+  const feedAutoMoreStopped = useRef(false);
+  const pendingFeedMore = useRef<{ baselineGroups: number } | null>(null);
+  const searchAutoMoreCount = useRef(0);
+  const searchAutoMoreStopped = useRef(false);
+  const pendingSearchMore = useRef<{ baselineGroups: number } | null>(null);
+  const wasCatalogBusy = useRef(false);
+  const wasSearchBusy = useRef(false);
   const [discoveryProducts, setDiscoveryProducts] = useState<DiscoveryProduct[]>([]);
   const [preferences, setPreferences] = useState<DiscoveryPreferences>();
   const [trackedProducts, setTrackedProducts] = useState<TrackedProduct[]>([]);
+  const [trackersReady, setTrackersReady] = useState(false);
+  const applyTrackedProducts = useCallback((tracked: TrackedProduct[]) => {
+    setTrackedProducts((current) => sameTrackedProducts(current, tracked) ? current : tracked);
+  }, []);
+  const [savedSnapshotShown, setSavedSnapshotShown] = useState(false);
+  const [feedAutoMoreBlocked, setFeedAutoMoreBlocked] = useState(false);
+  const [searchAutoMoreBlocked, setSearchAutoMoreBlocked] = useState(false);
+  const [revisitToken, setRevisitToken] = useState(0);
+  const revisitState = useRef({ active: visible, searchQuery, preferences, searchResult });
+  const runProductSearchRef = useRef<(query: string, force?: boolean, previous?: ProductSearchResult, options?: { revalidate?: boolean }) => Promise<void>>(async () => undefined);
+  revisitState.current = { active: visible, searchQuery, preferences, searchResult };
+  activeRef.current = active;
   const watchedCategories = useMemo(() => watchlistCategories(trackedProducts), [trackedProducts]);
   const watchedCategoryKey = watchedCategories.join(',');
   const tasteProfile = useMemo(() => buildDiscoveryTasteProfile(trackedProducts), [trackedProducts]);
@@ -2266,7 +2323,20 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const [showSources, setShowSources] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [collectionId, setCollectionId] = useState<string>();
-  const [batchLimit, setBatchLimit] = useState(24);
+  const scopePrefix = [category ?? 'watch', retailer ?? '', collectionId ?? '', browseAll ? 'all' : ''].join('|');
+  const scopeBase = `${scopePrefix}|${watchedCategoryKey}`;
+  const [batchState, setBatchState] = useState<{ scope: string; limit: number }>({ scope: scopeBase, limit: 24 });
+  // A scope change always starts at the normal 24-listing batch, even before
+  // the reset effect below runs. That keeps the initial load for the new scope
+  // from firing with the previous scope's expanded limit and starting twice.
+  const batchLimit = batchState.scope === scopeBase ? batchState.limit : 24;
+  const setBatchLimit = useCallback((updater: number | ((current: number) => number)) => {
+    setBatchState((current) => {
+      const currentLimit = current.scope === scopeBase ? current.limit : 24;
+      const next = typeof updater === 'function' ? updater(currentLimit) : updater;
+      return { scope: scopeBase, limit: next };
+    });
+  }, [scopeBase]);
   const [catalog, setCatalog] = useState<DiscoveryCatalogResult>();
   const [discoveryVisibleCount, setDiscoveryVisibleCount] = useState(12);
   const [searchVisibleCount, setSearchVisibleCount] = useState(12);
@@ -2281,37 +2351,165 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const [maximumPrice, setMaximumPrice] = useState('');
   const scrollRef = useRef<ScrollView>(null);
   const [catalogState, setCatalogState] = useState<{ refreshedAt?: string; stale: boolean }>({ stale: false });
+  const invalidateExploreCache = useCallback(() => {
+    scopeCache.current.clear();
+    setRevisitToken((token) => token + 1);
+  }, []);
+  function clearAutoRetry() {
+    if (autoRetryTimer.current !== undefined) {
+      clearTimeout(autoRetryTimer.current);
+      autoRetryTimer.current = undefined;
+    }
+  }
   useEffect(() => {
-    if (active) { listTrackedProducts().then(setTrackedProducts).catch(() => {}); }
-  }, [active]);
+    if (!visible) { return undefined; }
+    let cancelled = false;
+    listTrackedProducts().then((tracked) => {
+      if (cancelled) { return; }
+      applyTrackedProducts(tracked);
+      setTrackersReady(true);
+    }).catch(() => {
+      if (!cancelled) { setTrackersReady(true); }
+    });
+    return () => { cancelled = true; };
+  }, [visible, applyTrackedProducts]);
+  useEffect(() => {
+    // Explore being focused and foregrounded makes background discovery yield.
+    setDiscoveryForegroundActive(visible);
+    return () => { setDiscoveryForegroundActive(false); };
+  }, [visible]);
+  useEffect(() => subscribeDiscoveryDataCleared(() => {
+    recordedSeenSourceKey.current = '';
+  }), []);
+  useEffect(() => {
+    const becameActive = active && !wasActive.current;
+    wasActive.current = active;
+    if (becameActive) { invalidateExploreCache(); }
+  }, [active, invalidateExploreCache]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const returningToForeground = appStateRef.current !== 'active' && nextState === 'active';
+      appStateRef.current = nextState;
+      setAppActive(nextState === 'active');
+      if (returningToForeground && activeRef.current) { invalidateExploreCache(); }
+    });
+    return () => subscription.remove();
+  }, [invalidateExploreCache]);
 
   const load = useCallback(async (force = false, request: ExploreRequestLease = begin('feed', force ? 'refresh' : pendingIntent('feed'))) => {
     if (!preferences || searchQuery) { request.cancel(); return; }
+    const defaultScope = !category && !retailer && !collectionId && !browseAll;
     const scopeKey = [category ?? 'watch', retailer ?? '', collectionId ?? '', browseAll ? 'all' : '', batchLimit, watchedCategoryKey].join('|');
-    const update = (next: DiscoveryCatalogResult) => request.publish(() => {
-      setCatalog(next);
-      setDiscoveryProducts(next.products);
-      setCatalogState({ refreshedAt: next.refreshedAt, stale: next.stale });
-    });
+    let firstPublish = true;
+    let pendingSnapshot: DiscoveryCatalogResult | undefined;
+    let pendingFromSnapshot = false;
+    let lastPublished: DiscoveryCatalogResult | undefined;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let snapshotFallback: DiscoveryCatalogResult | undefined;
+    const commit = (next: DiscoveryCatalogResult, fromSnapshot: boolean) => {
+      lastPublished = next;
+      request.publish(() => {
+        setCatalog(next);
+        setDiscoveryProducts(next.products);
+        setCatalogState({ refreshedAt: next.refreshedAt, stale: next.stale });
+        setSavedSnapshotShown(fromSnapshot);
+      });
+    };
+    const resolveDisplay = (next: DiscoveryCatalogResult): { display: DiscoveryCatalogResult; fromSnapshot: boolean } => {
+      if (snapshotFallback && !next.products.length) {
+        return {
+          display: {
+            ...next,
+            products: snapshotFallback.products,
+            refreshedAt: next.refreshedAt ?? snapshotFallback.refreshedAt,
+            stale: true,
+            sources: next.sources ?? snapshotFallback.sources,
+            ...(next.historyUnavailable || snapshotFallback.historyUnavailable ? { historyUnavailable: true } : {})
+          },
+          fromSnapshot: true
+        };
+      }
+      if (next.products.length) {
+        snapshotFallback = undefined;
+        hasPublishedCatalog.current = true;
+      }
+      return { display: next, fromSnapshot: false };
+    };
+    const update = (next: DiscoveryCatalogResult) => {
+      if (!request.isCurrent()) { return; }
+      const { display, fromSnapshot } = resolveDisplay(next);
+      if (firstPublish) {
+        firstPublish = false;
+        commit(display, fromSnapshot);
+        return;
+      }
+      pendingSnapshot = display;
+      pendingFromSnapshot = fromSnapshot;
+      if (flushTimer === undefined) {
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined;
+          if (!request.isCurrent() || !pendingSnapshot) { return; }
+          const latest = pendingSnapshot;
+          const latestFromSnapshot = pendingFromSnapshot;
+          pendingSnapshot = undefined;
+          commit(latest, latestFromSnapshot);
+        }, DISCOVERY_PUBLISH_INTERVAL_MS);
+      }
+    };
     try {
       const cached = force ? undefined : scopeCache.current.get(scopeKey);
       if (cached && Date.now() - cached.cachedAt < DISCOVERY_SCOPE_TTL_MS) {
         update({ products: cached.products, refreshedAt: cached.refreshedAt, stale: cached.stale, failedCollectionIds: cached.failedCollectionIds, sources: cached.sources, ...(cached.historyUnavailable ? { historyUnavailable: true } : {}) });
         return;
       }
-      const tracked = await listTrackedProducts();
-      if (!request.isCurrent()) { return; }
-      setTrackedProducts(tracked);
+      if (!force && defaultScope && !hasPublishedCatalog.current) {
+        const snapshot = await getDiscoveryFeedSnapshot();
+        if (!request.isCurrent()) { return; }
+        if (snapshot && isDiscoveryFeedSnapshotUsable(snapshot, { parserVersion: DISCOVERY_PARSER_VERSION })) {
+          snapshotFallback = {
+            products: snapshot.products,
+            refreshedAt: snapshot.refreshedAt ?? snapshot.savedAt,
+            stale: isDiscoveryFeedSnapshotStale(snapshot),
+            failedCollectionIds: snapshot.failedCollectionIds,
+            sources: snapshot.sources,
+            ...(snapshot.historyUnavailable ? { historyUnavailable: true } : {})
+          };
+          firstPublish = false;
+          commit(snapshotFallback, true);
+        }
+      }
       const result = await loadDiscoveryCatalog(undefined, { force, onUpdate: update, isCancelled: () => !request.isCurrent(), scope: {
-        categories: category ? [category] : browseAll || retailer || collectionId ? [] : watchedCategoryKey ? watchedCategoryKey.split(',') as ShoppingCategory[] : watchlistCategories(tracked),
+        categories: category ? [category] : browseAll || retailer || collectionId ? [] : watchedCategoryKey ? watchedCategoryKey.split(',') as ShoppingCategory[] : [],
         siteKey: retailer, collectionId, limit: batchLimit
       } });
       if (request.isCurrent()) {
-        update(result);
-        scopeCache.current.set(scopeKey, {
-          products: result.products, refreshedAt: result.refreshedAt, stale: result.stale, sources: result.sources,
-          failedCollectionIds: result.failedCollectionIds, historyUnavailable: result.historyUnavailable, cachedAt: Date.now()
-        });
+        const fallbackForEmpty = Boolean(snapshotFallback) && !result.products.length;
+        const { display, fromSnapshot } = resolveDisplay(result);
+        if (flushTimer !== undefined) { clearTimeout(flushTimer); flushTimer = undefined; }
+        pendingSnapshot = undefined;
+        if (display !== lastPublished) { commit(display, fromSnapshot); }
+        if (result.products.length || !fallbackForEmpty) {
+          scopeCache.current.set(scopeKey, {
+            products: result.products, refreshedAt: result.refreshedAt, stale: result.stale, sources: result.sources,
+            failedCollectionIds: result.failedCollectionIds, historyUnavailable: result.historyUnavailable, cachedAt: Date.now()
+          });
+        }
+        const sourceIds = result.sources?.map((source) => source.id) ?? [];
+        if (defaultScope && sourceIds.length) {
+          await recordDefaultExploreSources(sourceIds).catch(() => undefined);
+          if (!request.isCurrent()) { return; }
+        }
+        if (defaultScope && result.products.length > 0) {
+          await saveDiscoveryFeedSnapshot({
+            products: result.products,
+            parserVersion: DISCOVERY_PARSER_VERSION,
+            refreshedAt: result.refreshedAt,
+            stale: result.stale,
+            failedCollectionIds: result.failedCollectionIds,
+            sources: result.sources,
+            historyUnavailable: result.historyUnavailable
+          }).catch(() => undefined);
+        }
       }
     } catch {
       if (request.isCurrent()) {
@@ -2319,25 +2517,47 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
         setNotice({ message });
         request.fail(message);
       }
-    } finally { request.finish(); }
+    } finally {
+      if (flushTimer !== undefined) { clearTimeout(flushTimer); flushTimer = undefined; }
+      pendingSnapshot = undefined;
+      request.finish();
+    }
   }, [preferences, category, retailer, collectionId, browseAll, batchLimit, searchQuery, watchedCategoryKey, begin, pendingIntent]);
 
   useEffect(() => { getDiscoveryPreferences().then(setPreferences).catch(() => cancel('feed')); }, [cancel]);
 
-  async function runProductSearch(query: string, force = false, previous?: ProductSearchResult) {
-    const request = begin('search', previous ? 'more' : force ? 'refresh' : 'initial');
+  async function runProductSearch(query: string, force = false, previous?: ProductSearchResult, options: { revalidate?: boolean } = {}) {
+    const revalidate = options.revalidate === true;
+    const request = begin('search', revalidate ? (force ? 'refresh' : 'initial') : previous ? 'more' : force ? 'refresh' : 'initial');
     cancel('feed');
     if (!searchQuery) { savedDiscoveryScroll.current = discoveryScroll.current; }
     if (query !== searchQuery) { setSearchResult(undefined); setSearchRetailer(undefined); setBrand(undefined); }
     setSearchInput(query);
     setSearchQuery(query); setNotice(undefined); setSearchError(undefined);
-    if (!previous) { setSearchVisibleCount(12); scrollRef.current?.scrollTo({ y: 0, animated: false }); atBottom.current = false; }
+    if (!previous && !revalidate) {
+      setSearchVisibleCount(12);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+      atBottom.current = false;
+      lastAutoLoadAt.current = 0;
+      lastContentHeight.current = 0;
+      searchAutoMoreCount.current = 0;
+      searchAutoMoreStopped.current = false;
+      pendingSearchMore.current = null;
+      shortContent.current = false;
+      setSearchAutoMoreBlocked(false);
+      clearAutoRetry();
+    }
     const update = (result: ProductSearchResult) => request.publish(() => setSearchResult(result));
     try {
-      const tracked = await listTrackedProducts();
-      if (!request.isCurrent()) { return; }
-      setTrackedProducts(tracked);
-      update(await loadProductSearch(query, { force, previous, loadMore: Boolean(previous), isCancelled: () => !request.isCurrent(), onUpdate: update }));
+      const result = await loadProductSearch(query, {
+        force,
+        previous,
+        loadMore: Boolean(previous) && !revalidate,
+        revalidate,
+        isCancelled: () => !request.isCurrent(),
+        onUpdate: update
+      });
+      update(result);
     } catch {
       if (request.isCurrent()) {
         const message = 'Search could not finish. Pull down to retry; saved matches remain available.';
@@ -2345,6 +2565,22 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
       }
     } finally { request.finish(); }
   }
+  runProductSearchRef.current = runProductSearch;
+
+  useEffect(() => {
+    if (!revisitToken) { return; }
+    const state = revisitState.current;
+    if (!state.active) { return; }
+    if (state.searchQuery) {
+      // Revalidate the first page while retaining the already-loaded pages,
+      // visible row count and scroll position.
+      runProductSearchRef.current(state.searchQuery, false, state.searchResult, { revalidate: true }).catch(() => undefined);
+    } else if (state.preferences) {
+      // The scope cache was cleared on tab/foreground return; re-read cached
+      // sources so background-refreshed values replace a mounted stale feed.
+      queue('feed', 'initial');
+    }
+  }, [revisitToken, queue]);
 
   function submitSearch(value = searchInput) {
     const normalized = normalizeSearchQuery(value);
@@ -2358,18 +2594,49 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
     setSearchQuery(''); setSearchInput(''); setSearchError(undefined); setSearchResult(undefined); setSearchRetailer(undefined);
     restoreScroll.current = true;
     atBottom.current = false;
+    lastAutoLoadAt.current = 0;
+    lastContentHeight.current = 0;
+    searchAutoMoreCount.current = 0;
+    searchAutoMoreStopped.current = false;
+    pendingSearchMore.current = null;
+    feedAutoMoreCount.current = 0;
+    feedAutoMoreStopped.current = false;
+    pendingFeedMore.current = null;
+    shortContent.current = false;
+    setSearchAutoMoreBlocked(false);
+    setFeedAutoMoreBlocked(false);
+    clearAutoRetry();
   }
 
   useEffect(() => {
-    if (!preferences || searchQuery) { return; }
+    if (!preferences || !trackersReady || searchQuery) { return; }
     const request = begin('feed', pendingIntent('feed'));
     load(false, request);
     return request.cancel;
-  }, [load, preferences, searchQuery, begin, pendingIntent, feedRequest.revision]);
+  }, [load, preferences, trackersReady, searchQuery, begin, pendingIntent, feedRequest.revision]);
 
   async function refresh() {
-    if (searchQuery) { await runProductSearch(searchQuery, true); }
-    else { await load(true); }
+    if (searchQuery) {
+      searchAutoMoreCount.current = 0;
+      searchAutoMoreStopped.current = false;
+      pendingSearchMore.current = null;
+      shortContent.current = false;
+      setSearchAutoMoreBlocked(false);
+      clearAutoRetry();
+      await runProductSearch(searchQuery, true, searchResult, { revalidate: true });
+    }
+    else {
+      atBottom.current = false;
+      lastAutoLoadAt.current = 0;
+      lastContentHeight.current = 0;
+      feedAutoMoreCount.current = 0;
+      feedAutoMoreStopped.current = false;
+      pendingFeedMore.current = null;
+      shortContent.current = false;
+      setFeedAutoMoreBlocked(false);
+      clearAutoRetry();
+      await load(true);
+    }
   }
 
   const dismissedIds = useMemo(() => {
@@ -2383,20 +2650,20 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 
   const feedProducts = useMemo(() => {
     const scopedToWatchlist = !category && !browseAll && !retailer && !collectionId && watchedCategories.length > 0;
-    const visible = discoveryProducts.filter((product) => {
+    const visibleProducts = discoveryProducts.filter((product) => {
       if (isDiscoveryProductDismissed(product, dismissedIds)) { return false; }
       if (!scopedToWatchlist) { return true; }
       return (product.categories ?? [product.category]).some((item) => watchedCategories.includes(item as ShoppingCategory));
     });
-    return filterDiscoveryProducts(visible, { category, brand, siteKey: retailer, collectionId, maximumPriceMinor });
+    return filterDiscoveryProducts(visibleProducts, { category, brand, siteKey: retailer, collectionId, maximumPriceMinor });
   }, [discoveryProducts, dismissedIds, category, brand, retailer, collectionId, maximumPriceMinor, browseAll, watchedCategories]);
 
   const feedGroups = useMemo(() => groupDiscoveryProducts(feedProducts, { trackedProducts }), [feedProducts, trackedProducts]);
   const discoveryGroups = useMemo(() => {
     // Explore should not be a copy of the watchlist: filter tracked-only
     // groups before ranking so they do not consume diversity slots.
-    const visible = filterTrackedFeedGroups(feedGroups);
-    const ranked = rankDiscoveryGroups(visible, tasteProfile);
+    const trackedFiltered = filterTrackedFeedGroups(feedGroups);
+    const ranked = rankDiscoveryGroups(trackedFiltered, tasteProfile);
     const unfiltered = !category && !brand && !retailer && !collectionId && !maximumPrice;
     return unfiltered && !personalized ? rotateDiscoveryProducts(ranked, sessionOffset ?? 0) : ranked;
   }, [feedGroups, tasteProfile, category, brand, retailer, collectionId, maximumPrice, personalized, sessionOffset]);
@@ -2418,9 +2685,46 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 
   const displayGroups = searchQuery ? searchGroups : discoveryGroups;
   const visibleCount = searchQuery ? searchVisibleCount : discoveryVisibleCount;
-  const visibleGroups = displayGroups.slice(0, visibleCount);
+  const visibleGroups = useMemo(() => displayGroups.slice(0, visibleCount), [displayGroups, visibleCount]);
   const resultStoreCount = useMemo(() => new Set(displayGroups.flatMap((group) => group.offers.map((offer) => offer.product.siteKey))).size, [displayGroups]);
   const compareGroup = useMemo(() => displayGroups.find((group) => group.id === compareGroupId), [displayGroups, compareGroupId]);
+  const compareOffers = useMemo(() => compareGroup?.offers.map((offer) => offer.product) ?? [], [compareGroup]);
+  const { changes: seenChanges, histories: seenHistories } = useDiscoverySeen({ active: visible, groups: visibleGroups, compareOffers });
+  const seenSourceSnapshot = useMemo(() => {
+    const displayed = new Map<string, DiscoveryProduct>();
+    for (const group of visibleGroups) {
+      for (const offer of group.offers) { displayed.set(discoveryListingKey(offer.product), offer.product); }
+    }
+    for (const product of compareOffers) { displayed.set(discoveryListingKey(product), product); }
+    const products = [...displayed.values()];
+    const collectionIds = [...new Set(products.flatMap((product) => product.collectionIds ?? []))].sort();
+    const searchSources: { query: string; sourceId: string }[] = [];
+    if (searchQuery && searchResult) {
+      const displayedKeys = new Set(displayed.keys());
+      for (const source of searchResult.sources) {
+        if (source.request?.id && source.products.some((product) => displayedKeys.has(discoveryListingKey(product)))) {
+          searchSources.push({ query: searchQuery, sourceId: source.request.id });
+        }
+      }
+      searchSources.sort((left, right) => `${left.query.toLowerCase()}\0${left.sourceId}`.localeCompare(`${right.query.toLowerCase()}\0${right.sourceId}`));
+    }
+    return { collectionIds, searchSources };
+  }, [visibleGroups, compareOffers, searchQuery, searchResult]);
+  const seenSourceKey = `${seenSourceSnapshot.collectionIds.join(',')}|${seenSourceSnapshot.searchSources.map((source) => `${source.query.toLowerCase()}:${source.sourceId}`).join(',')}`;
+  useEffect(() => {
+    if (!visible || (!seenSourceSnapshot.collectionIds.length && !seenSourceSnapshot.searchSources.length)) { return; }
+    // Only sources that contributed offers to actually displayed rows or the
+    // open compare sheet are recorded. Snapshot rows have their collectionIds
+    // stripped, so they contribute no collection priority until live data
+    // replaces them; we do not guess a source for them.
+    if (recordedSeenSourceKey.current === seenSourceKey) { return; }
+    recordedSeenSourceKey.current = seenSourceKey;
+    recordSeenExploreSources(seenSourceSnapshot).catch(() => undefined);
+  }, [visible, seenSourceSnapshot, seenSourceKey]);
+  const changeForGroup = (group: DiscoveryProductGroup) => {
+    const product = discoveryGroupDisplayProduct(group);
+    return product ? seenChanges[discoveryListingKey(product)] : undefined;
+  };
   const activeFilterCount = [category, brand, searchQuery ? searchRetailer : retailer, maximumPrice.trim()].filter(Boolean).length;
   const activeFilterSummary = searchQuery
     ? [searchRetailer && getSiteByKey(searchRetailer).shortName, brand, maximumPrice && `Under AED ${maximumPrice}`].filter(Boolean).join(' · ')
@@ -2438,7 +2742,12 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   const filterDepartments = useMemo(() => [...new Set([...(category ? [category] : []), ...watchedCategories, ...SEARCH_DEPARTMENTS])], [category, watchedCategories]);
   const filterSelection: SearchFilters = { category, siteKey: searchQuery ? searchRetailer : retailer, brand, maximumPrice };
   const selectedCollection = DISCOVERY_SOURCE_MAPS.find((source) => source.id === collectionId);
-  const hasMoreListings = !searchQuery && !collectionId && selectDiscoveryCollections({ categories: category ? [category] : browseAll || retailer ? [] : watchedCategories, siteKey: retailer, offset: batchLimit, limit: 1 }).length > 0;
+  const hasMoreListings = useMemo(() => !searchQuery && !collectionId && selectDiscoveryCollections({
+    categories: category ? [category] : browseAll || retailer ? [] : watchedCategories,
+    siteKey: retailer,
+    offset: batchLimit,
+    limit: 1
+  }).length > 0, [searchQuery, collectionId, category, browseAll, retailer, watchedCategories, batchLimit]);
   const variantChoices = discoveryVariantChoices(pendingProduct?.parsed.variants ?? []);
   const allowOutOfStock = canTrackOutOfStockVariants(pendingProduct?.parsed.siteKey);
   const selectedChoice = resolveSelectedVariant(variantChoices, variantAttributes, allowOutOfStock);
@@ -2453,56 +2762,141 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
       : personalized
         ? `Based on your watchlist${profileSummary.length ? ` · ${profileSummary.join(', ')}` : ''}`
         : hasTrackers ? 'Based on your watchlist' : 'Track a product to personalise this feed';
+  const feedOfflineWithoutCache = !searchQuery && !loading && !catalogBusy && !displayGroups.length && !activeFilterSummary &&
+    !catalogState.refreshedAt && Boolean(catalog?.failedCollectionIds?.length);
+  const searchOfflineWithoutCache = Boolean(searchQuery) && !searchBusy && Boolean(searchResult?.sources?.length) &&
+    searchResult!.products.length === 0 && searchResult!.sources.every((source) => source.status === 'unavailable');
+  const showFeedLoadMore = feedAutoMoreBlocked && !searchQuery && !catalogBusy && !feedOfflineWithoutCache &&
+    hasMoreListings && !brand && !maximumPrice.trim();
+  const showSearchLoadMore = Boolean(searchQuery) && !searchBusy && searchAutoMoreBlocked &&
+    (searchVisibleCount < displayGroups.length || Boolean(searchResult?.sources.some((source) => source.nextUrl)));
+
+  displayGroupsLength.current = displayGroups.length;
 
   /**
-   * The Explore feed and search results both continue automatically near the
-   * bottom. There is no Show more / Load more button: already-fetched groups
-   * reveal another batch first, then the next retailer page/collection batch
-   * is requested. A short cooldown prevents repeated scroll events from
-   * firing several requests.
+   * The Explore feed and search results continue near the bottom. Already-fetched
+   * groups are revealed first, even while a request is still running. Short
+   * lists may request a bounded number of automatic batches; explicit bottom
+   * reaches, the Load more control and pull-to-refresh remain user-driven
+   * continuation.
    */
-  function maybeLoadMore() {
+  function maybeLoadMore(automatic = false, force = false) {
+    if (!visible) { return; }
     const now = Date.now();
-    if (now - lastAutoLoadAt.current < 700) { return; }
-    lastAutoLoadAt.current = now;
+    if (!force && now - lastAutoLoadAt.current < 700) {
+      // A fast (for example fully cached) short-list batch can finish before
+      // the scroll cooldown. Schedule one retry so the bounded automatic chain
+      // does not stall merely because the content-size event arrived early.
+      if (automatic && shortContent.current && autoRetryTimer.current === undefined) {
+        autoRetryTimer.current = setTimeout(() => {
+          autoRetryTimer.current = undefined;
+          if (shortContent.current) { maybeLoadMoreRef.current(true); }
+        }, Math.max(50, 710 - (now - lastAutoLoadAt.current)));
+      }
+      return;
+    }
+    if (force) { clearAutoRetry(); }
     if (searchQuery) {
-      if (isBusy('search')) { return; }
       if (searchVisibleCount < displayGroups.length) {
+        lastAutoLoadAt.current = now;
+        atBottom.current = false;
         setSearchVisibleCount((count) => count + 12);
         return;
       }
-      if (searchResult?.sources.some((source) => source.nextUrl)) {
-        runProductSearch(searchQuery, false, searchResult).catch(() => undefined);
+      if (isBusy('search')) { return; }
+      if (!searchResult?.sources.some((source) => source.nextUrl)) { return; }
+      if (automatic && (searchAutoMoreStopped.current || searchAutoMoreCount.current >= DISCOVERY_AUTO_MORE_BATCHES)) {
+        setSearchAutoMoreBlocked(true);
+        return;
       }
+      lastAutoLoadAt.current = now;
+      atBottom.current = false;
+      if (automatic) {
+        searchAutoMoreCount.current += 1;
+        if (searchAutoMoreCount.current >= DISCOVERY_AUTO_MORE_BATCHES) { setSearchAutoMoreBlocked(true); }
+      }
+      pendingSearchMore.current = { baselineGroups: displayGroups.length };
+      runProductSearch(searchQuery, false, searchResult).catch(() => undefined);
       return;
     }
-    if (isBusy('feed')) { return; }
     if (discoveryVisibleCount < displayGroups.length) {
+      lastAutoLoadAt.current = now;
+      atBottom.current = false;
       setDiscoveryVisibleCount((count) => count + 12);
       return;
     }
+    if (isBusy('feed')) { return; }
     // Brand and maximum-price filters are applied locally after fetching, so
     // fetching more retailer batches would not necessarily add matches. The
     // other filters (department, store, collection) are part of the fetch scope
     // itself, so continuing to fetch more of that scope is correct.
     if (brand || maximumPrice.trim()) { return; }
-    if (hasMoreListings) {
-      queue('feed', 'more');
-      setBatchLimit((current) => current + 24);
+    if (!hasMoreListings) { return; }
+    if (automatic && (feedAutoMoreStopped.current || feedAutoMoreCount.current >= DISCOVERY_AUTO_MORE_BATCHES)) {
+      setFeedAutoMoreBlocked(true);
+      return;
     }
+    lastAutoLoadAt.current = now;
+    atBottom.current = false;
+    if (automatic) {
+      feedAutoMoreCount.current += 1;
+      if (feedAutoMoreCount.current >= DISCOVERY_AUTO_MORE_BATCHES) { setFeedAutoMoreBlocked(true); }
+    }
+    pendingFeedMore.current = { baselineGroups: displayGroups.length };
+    queue('feed', 'more');
+    setBatchLimit((current) => current + 24);
   }
   maybeLoadMoreRef.current = maybeLoadMore;
 
+  // Stop automatic continuation once a requested batch adds no new visible
+  // groups; the explicit Load more control can still ask for another batch.
   useEffect(() => {
-    if (!searchBusy && searchQuery && atBottom.current) { maybeLoadMoreRef.current(); }
-  }, [searchBusy, searchQuery]);
+    if (wasCatalogBusy.current && !catalogBusy) {
+      const pending = pendingFeedMore.current;
+      pendingFeedMore.current = null;
+      if (pending && displayGroupsLength.current <= pending.baselineGroups) {
+        feedAutoMoreStopped.current = true;
+        setFeedAutoMoreBlocked(true);
+      }
+    }
+    wasCatalogBusy.current = catalogBusy;
+  }, [catalogBusy]);
   useEffect(() => {
-    if (!catalogBusy && !searchQuery && atBottom.current) { maybeLoadMoreRef.current(); }
-  }, [catalogBusy, searchQuery]);
+    if (wasSearchBusy.current && !searchBusy) {
+      const pending = pendingSearchMore.current;
+      pendingSearchMore.current = null;
+      if (pending && displayGroupsLength.current <= pending.baselineGroups) {
+        searchAutoMoreStopped.current = true;
+        setSearchAutoMoreBlocked(true);
+      }
+    }
+    wasSearchBusy.current = searchBusy;
+  }, [searchBusy]);
+
+  useEffect(() => {
+    if (!searchBusy && searchQuery && atBottom.current) { maybeLoadMoreRef.current(true); }
+  }, [searchBusy, searchQuery, visible]);
+  useEffect(() => {
+    if (!catalogBusy && !searchQuery && atBottom.current) { maybeLoadMoreRef.current(true); }
+  }, [catalogBusy, searchQuery, visible]);
+  useEffect(() => () => {
+    if (autoRetryTimer.current !== undefined) { clearTimeout(autoRetryTimer.current); }
+  }, []);
 
   useEffect(() => { setDiscoveryVisibleCount(12); }, [category, brand, retailer, maximumPrice, browseAll, watchedCategoryKey]);
   useEffect(() => { setSearchVisibleCount(12); }, [searchRetailer, brand, maximumPrice]);
-  useEffect(() => { setBatchLimit(24); }, [category, retailer, collectionId, browseAll, watchedCategoryKey]);
+  useEffect(() => {
+    setBatchState((current) => current.scope === scopeBase && current.limit === 24 ? current : { scope: scopeBase, limit: 24 });
+    atBottom.current = false;
+    lastAutoLoadAt.current = 0;
+    lastContentHeight.current = 0;
+    shortContent.current = false;
+    feedAutoMoreCount.current = 0;
+    feedAutoMoreStopped.current = false;
+    pendingFeedMore.current = null;
+    setFeedAutoMoreBlocked(false);
+    clearAutoRetry();
+  }, [scopeBase]);
 
   function resetBrowse() { setCategory(undefined); setBrand(undefined); setRetailer(undefined); setCollectionId(undefined); setMaximumPrice(''); }
 
@@ -2588,7 +2982,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
       if (outcome.kind === 'error') { setNotice({ message: outcome.message }); return; }
       if (outcome.kind === 'existing') { navigate({ name: 'detail', id: outcome.product.id }); return; }
       setNotice({ message: `Tracking ${result.product.title}`, trackedId: outcome.id });
-      listTrackedProducts().then(setTrackedProducts).catch(() => undefined);
+      listTrackedProducts().then(applyTrackedProducts).catch(() => undefined);
       markDiscoveryProductsSeen([product.id]).catch(() => undefined);
     } catch { setNotice({ message: 'Could not save this product. Please try again.' }); }
     finally { trackingBusy.current = false; setTrackingProductId(undefined); }
@@ -2633,7 +3027,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
     setPendingProduct(undefined);
     setNotice({ message: outcome.kind === 'existing' ? 'You are already tracking this option.' : 'Tracking ' + (selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ') ?? selectedVariant.label), trackedId: id });
     // Saving has succeeded; a feedback/read failure must not invite another save.
-    listTrackedProducts().then(setTrackedProducts).catch(() => undefined);
+    listTrackedProducts().then(applyTrackedProducts).catch(() => undefined);
     markDiscoveryProductsSeen([pendingProduct.listing.id]).catch(() => undefined);
   }
 
@@ -2657,8 +3051,13 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
             restoreScroll.current = false;
             scrollRef.current?.scrollTo({ y: savedDiscoveryScroll.current, animated: false });
           }
-          // Short result lists must also continue loading without a scroll.
-          if (height < viewportHeight.current + 360) { maybeLoadMoreRef.current(); }
+          if (height > lastContentHeight.current) { atBottom.current = false; }
+          lastContentHeight.current = height;
+          shortContent.current = height < viewportHeight.current + 360;
+          // Short result lists may reveal fetched rows or request a bounded
+          // automatic batch; content size alone never chains endless loads, and
+          // a bounded explicit Load more control is shown once auto is blocked.
+          if (shortContent.current) { maybeLoadMoreRef.current(true); }
         }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
       >
@@ -2730,7 +3129,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
             />
           ) : (
             <>
-              {searchBusy ? <SearchProgress result={searchResult} storeCount={SEARCH_STORE_COUNT} busy={searchBusy} /> : null}
+              {searchBusy && visible ? <SearchProgress result={searchResult} storeCount={SEARCH_STORE_COUNT} busy={searchBusy} /> : null}
               <DiscoverySearch query={searchQuery} result={searchResult} groups={rankedSearchGroups} busy={searchBusy} retailer={searchRetailer} onRetailer={setSearchRetailer} />
             </>
           )}
@@ -2757,16 +3156,30 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
                   {searchBusy ? ' · still searching…' : ''}
                 </AppText>
               )}
-              {!visibleGroups.length && !searchBusy ? <AppText muted>No matching product names in the returned results. Try a brand, model, or fewer words; check Coverage for unavailable stores.</AppText> : null}
+              {!visibleGroups.length && !searchBusy ? (
+                searchOfflineWithoutCache ? (
+                  <Surface padding="lg" style={styles.emptyCard}>
+                    <View style={styles.emptyIcon}><CircleAlert size={24} color={colors.primary} /></View>
+                    <AppText weight="bold" style={styles.emptyTitle}>Could not reach the stores</AppText>
+                    <AppText muted style={styles.emptyCopy}>No saved matches for this search. Check your internet connection and try again.</AppText>
+                    <PrimaryButton label="Try again" onPress={() => { runProductSearch(searchQuery, true).catch(() => undefined); }} style={styles.emptyButton} />
+                  </Surface>
+                ) : (
+                  <AppText muted>No matching product names in the returned results. Try a brand, model, or fewer words; check Coverage for unavailable stores.</AppText>
+                )
+              ) : null}
               {!visibleGroups.length && searchBusy ? (
                 <View style={styles.searchLoading}><ActivityIndicator color={colors.primary} /><AppText muted>Looking for matching products…</AppText></View>
               ) : null}
               {visibleGroups.length ? (
                 <View style={styles.searchRowList}>
-                  {visibleGroups.map((group) => <SearchProductRow key={`${group.id}:${group.offers[0]?.product.id ?? ''}`} group={group} onPress={() => setCompareGroupId(group.id)} onTrack={() => handleTrackOffer(group)} onOpenTracker={group.trackedProduct ? () => navigate({ name: 'detail', id: group.trackedProduct!.id }) : undefined} tracking={Boolean(trackingProductId && group.offers.some((offer) => offer.product.id === trackingProductId))} />)}
+                  {visibleGroups.map((group) => <SearchProductRow key={`${group.id}:${group.offers[0]?.product.id ?? ''}`} group={group} change={changeForGroup(group)} onPress={() => setCompareGroupId(group.id)} onTrack={() => handleTrackOffer(group)} onOpenTracker={group.trackedProduct ? () => navigate({ name: 'detail', id: group.trackedProduct!.id }) : undefined} tracking={Boolean(trackingProductId && group.offers.some((offer) => offer.product.id === trackingProductId))} />)}
                 </View>
               ) : null}
-              {searchResult?.sources.some((source) => source.status === 'unavailable') ? <AppText muted>Some stores could not be searched. Saved matches may be older; see Coverage for details. Pull down to retry.</AppText> : null}
+              {showSearchLoadMore ? (
+                <PrimaryButton label="Load more results" variant="outline" onPress={() => { maybeLoadMore(false, true); }} style={styles.emptyButton} />
+              ) : null}
+              {searchResult?.sources.some((source) => source.status === 'unavailable') && !searchOfflineWithoutCache ? <AppText muted>Some stores could not be searched. Saved matches may be older; see Coverage for details. Pull down to retry.</AppText> : null}
             </View>
           ) : (
             <>
@@ -2796,25 +3209,37 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
                 ) : null}
 
                 {!loading && !catalogBusy && !displayGroups.length ? (
-                  <Surface padding="lg" style={styles.emptyCard}>
-                    <View style={styles.emptyIcon}><Compass size={24} color={colors.primary} /></View>
-                    <AppText weight="bold" style={styles.emptyTitle}>{activeFilterSummary ? 'No products match these filters' : hasTrackers ? 'Nothing new to compare yet' : 'Find a better price'}</AppText>
-                    <AppText muted style={styles.emptyCopy}>
-                      {activeFilterSummary
-                        ? 'Clear the department, store, brand or price filters to see more products.'
-                        : hasTrackers
-                          ? 'Items already on your watchlist stay hidden here unless another store is cheaper. Pull to refresh to look again.'
-                          : 'Track a product to personalise this feed, or explore all departments to compare prices.'}
-                    </AppText>
-                    {activeFilterSummary ? <PrimaryButton label="Clear filters" variant="outline" onPress={clearFilters} style={styles.emptyButton} /> : null}
-                    {!activeFilterSummary ? <PrimaryButton label="Browse departments" variant="outline" onPress={() => setShowSources(true)} style={styles.emptyButton} /> : null}
-                  </Surface>
+                  feedOfflineWithoutCache ? (
+                    <Surface padding="lg" style={styles.emptyCard}>
+                      <View style={styles.emptyIcon}><CircleAlert size={24} color={colors.primary} /></View>
+                      <AppText weight="bold" style={styles.emptyTitle}>Could not reach the stores</AppText>
+                      <AppText muted style={styles.emptyCopy}>No saved prices are available yet. Check your internet connection and try again.</AppText>
+                      <PrimaryButton label="Try again" onPress={() => { refresh().catch(() => undefined); }} style={styles.emptyButton} />
+                    </Surface>
+                  ) : (
+                    <Surface padding="lg" style={styles.emptyCard}>
+                      <View style={styles.emptyIcon}><Compass size={24} color={colors.primary} /></View>
+                      <AppText weight="bold" style={styles.emptyTitle}>{activeFilterSummary ? 'No products match these filters' : hasTrackers ? 'Nothing new to compare yet' : 'Find a better price'}</AppText>
+                      <AppText muted style={styles.emptyCopy}>
+                        {activeFilterSummary
+                          ? 'Clear the department, store, brand or price filters to see more products.'
+                          : hasTrackers
+                            ? 'Items already on your watchlist stay hidden here unless another store is cheaper. Pull to refresh to look again.'
+                            : 'Track a product to personalise this feed, or explore all departments to compare prices.'}
+                      </AppText>
+                      {activeFilterSummary ? <PrimaryButton label="Clear filters" variant="outline" onPress={clearFilters} style={styles.emptyButton} /> : null}
+                      {!activeFilterSummary ? <PrimaryButton label="Browse departments" variant="outline" onPress={() => setShowSources(true)} style={styles.emptyButton} /> : null}
+                    </Surface>
+                  )
                 ) : null}
 
                 {visibleGroups.length ? (
                   <View style={styles.searchRowList}>
-                    {visibleGroups.map((group) => <SearchProductRow key={`${group.id}:${group.offers[0]?.product.id ?? ''}`} group={group} onPress={() => setCompareGroupId(group.id)} onTrack={() => handleTrackOffer(group)} onOpenTracker={group.trackedProduct ? () => navigate({ name: 'detail', id: group.trackedProduct!.id }) : undefined} tracking={Boolean(trackingProductId && group.offers.some((offer) => offer.product.id === trackingProductId))} />)}
+                    {visibleGroups.map((group) => <SearchProductRow key={`${group.id}:${group.offers[0]?.product.id ?? ''}`} group={group} change={changeForGroup(group)} onPress={() => setCompareGroupId(group.id)} onTrack={() => handleTrackOffer(group)} onOpenTracker={group.trackedProduct ? () => navigate({ name: 'detail', id: group.trackedProduct!.id }) : undefined} tracking={Boolean(trackingProductId && group.offers.some((offer) => offer.product.id === trackingProductId))} />)}
                   </View>
+                ) : null}
+                {showFeedLoadMore ? (
+                  <PrimaryButton label="Load more products" variant="outline" onPress={() => { maybeLoadMore(false, true); }} style={styles.emptyButton} />
                 ) : null}
               </View>
             </>
@@ -2823,12 +3248,12 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
           {(searchBusy || (!searchQuery && catalogBusy && !loading)) && displayGroups.length ? (
             <View style={styles.searchLoading}>
               <ActivityIndicator size="small" color={colors.primary} />
-              <AppText muted>{searchQuery ? 'Checking more stores…' : 'Loading more products…'}</AppText>
+              <AppText muted>{searchQuery ? 'Checking more stores…' : savedSnapshotShown ? 'Checking saved prices for updates…' : 'Loading more products…'}</AppText>
             </View>
           ) : null}
 
-          {!searchQuery && catalogState.refreshedAt ? <AppText muted style={styles.discoveryFreshness}>{catalogState.stale ? 'Showing saved discovery products from ' : 'Product prices observed '}{formatRelativeTime(catalogState.refreshedAt)}.</AppText> : null}
-          {!searchQuery && catalog?.failedCollectionIds?.length ? <Pressable accessibilityRole="button" onPress={() => setShowSources(true)}><AppText muted style={styles.discoveryFreshness}>{catalog.failedCollectionIds.length} collections could not refresh. View source status.</AppText></Pressable> : null}
+          {!searchQuery && catalogState.refreshedAt ? <AppText muted style={styles.discoveryFreshness}>{catalogState.stale ? 'Showing saved prices · last checked ' : 'Prices last checked '}{formatRelativeTime(catalogState.refreshedAt)}.</AppText> : null}
+          {!searchQuery && catalog?.failedCollectionIds?.length ? <Pressable accessibilityRole="button" onPress={() => setShowSources(true)}><AppText muted style={styles.discoveryFreshness}>{catalog.failedCollectionIds.length} collections could not refresh.{displayGroups.length ? ' Showing saved prices where available.' : ''} View source status.</AppText></Pressable> : null}
           {(searchQuery ? searchResult?.historyUnavailable : catalog?.historyUnavailable) ? <AppText muted style={styles.discoveryFreshness}>Could not save listing price history. Refresh to retry.</AppText> : null}
         </View>
       </ScrollView>
@@ -2848,6 +3273,8 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
       <SearchCompareSheet
         visible={Boolean(compareGroup)}
         group={compareGroup}
+        changes={seenChanges}
+        histories={seenHistories}
         trackingOfferId={trackingProductId}
         onClose={() => setCompareGroupId(undefined)}
         onTrack={(offer) => { if (compareGroup) { handleTrackOffer(compareGroup, offer).catch(() => undefined); } }}

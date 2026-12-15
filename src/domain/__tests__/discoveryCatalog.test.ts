@@ -2,12 +2,18 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 );
 
-import { fetchDecathlonCollection, loadDiscoveryCatalog as loadScopedCatalog } from '../discoveryCatalog';
+import {
+  fetchDecathlonCollection,
+  isForegroundDiscoveryLoadActive,
+  loadDiscoveryCatalog as loadScopedCatalog,
+  type DiscoveryCatalogResult
+} from '../discoveryCatalog';
 import { DISCOVERY_COLLECTIONS } from '../discovery';
 import { getDiscoveryAttempt, getDiscoveryCache, saveDiscoveryCache } from '../../data/discovery';
 import { SUPPORTED_SITES } from '../sites';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DISCOVERY_SOURCE_MAPS } from '../discoverySources';
+import { setDiscoveryForegroundActive } from '../discoveryForeground';
 
 // Queue/cache regressions need several source memberships; production defaults
 // remain a bounded batch, verified independently below.
@@ -227,6 +233,41 @@ describe('multi-retailer discovery refresh', () => {
       .not.toContainEqual(expect.objectContaining({ load: 'older' }));
   });
 
+  it('runs a queued foreground load before another queued background load', async () => {
+    const source = DISCOVERY_SOURCE_MAPS.find((item) => item.id === 'decathlon-fitness')!;
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    let markFirstStarted!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+    const response = () => ({ ok: true, json: async () => ({ products: [{ id: 101, title: 'Training mat', handle: 'training-mat', vendor: 'Domyos', variants: [{ price: '50', available: true }] }] }) });
+    const firstFetcher = jest.fn(async () => {
+      order.push('background-1');
+      markFirstStarted();
+      await firstGate;
+      return response();
+    });
+    const secondFetcher = jest.fn(async () => {
+      order.push('background-2');
+      return response();
+    });
+    const foregroundFetcher = jest.fn(async () => {
+      order.push('foreground');
+      return response();
+    });
+
+    const first = loadScopedCatalog(firstFetcher, { force: true, priority: 'background', scope: { collectionId: source.id } });
+    await firstStarted;
+    const second = loadScopedCatalog(secondFetcher, { force: true, priority: 'background', scope: { collectionId: source.id } });
+    const foreground = loadScopedCatalog(foregroundFetcher, { force: true, scope: { collectionId: source.id } });
+    expect(isForegroundDiscoveryLoadActive()).toBe(true);
+    releaseFirst();
+    await Promise.all([first, second, foreground]);
+
+    expect(order).toEqual(['background-1', 'foreground', 'background-2']);
+    expect(isForegroundDiscoveryLoadActive()).toBe(false);
+  });
+
   it('allows a queued load to proceed after the previous load rejects', async () => {
     const fetcher = jest.fn().mockResolvedValue({ ok: false, json: async () => ({}) });
     const failed = loadDiscoveryCatalog(fetcher, { onUpdate: () => { throw new Error('Subscriber failed'); } });
@@ -234,6 +275,16 @@ describe('multi-retailer discovery refresh', () => {
 
     await expect(failed).rejects.toThrow('Subscriber failed');
     await expect(next).resolves.toEqual(expect.objectContaining({ products: [] }));
+  });
+
+  it('treats a focused Explore screen as foreground activity for background yielding', () => {
+    setDiscoveryForegroundActive(true);
+    try {
+      expect(isForegroundDiscoveryLoadActive()).toBe(true);
+    } finally {
+      setDiscoveryForegroundActive(false);
+    }
+    expect(isForegroundDiscoveryLoadActive()).toBe(false);
   });
 
   it.each([
@@ -288,5 +339,22 @@ describe('multi-retailer discovery refresh', () => {
     expect(result.stale).toBe(true);
     expect(result.failedCollectionIds).toContain('salomon-salomon-accessories');
     expect((await getDiscoveryCache('decathlon-fitness'))?.products[0].id).toBe(product.id);
+  });
+
+  it('returns the last snapshot it published so callers do not publish twice', async () => {
+    const updates: DiscoveryCatalogResult[] = [];
+    const fetcher = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ products: [{ id: 101, title: 'Training mat', handle: 'training-mat', variants: [{ price: '10' }] }] })
+    });
+
+    const result = await loadScopedCatalog(fetcher, {
+      scope: { collectionId: 'decathlon-fitness' },
+      force: true,
+      onUpdate: (catalog) => updates.push(catalog)
+    });
+
+    expect(updates.length).toBeGreaterThanOrEqual(2);
+    expect(updates[updates.length - 1]).toBe(result);
   });
 });
