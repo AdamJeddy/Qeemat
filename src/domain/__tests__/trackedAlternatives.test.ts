@@ -84,6 +84,7 @@ describe('tracked-product search query', () => {
   it('converts internal decimal quantity tokens into retailer-facing query text', () => {
     expect(buildTrackedSearchQuery({ title: 'Al Ain Water 1.5 L', brand: 'Al Ain' })).toBe('Al Ain 1.5l');
     expect(buildTrackedSearchQuery({ title: 'Acme Serum 2.5 ml', brand: 'Acme' })).toBe('Acme 2.5ml');
+    expect(buildTrackedSearchQuery({ title: 'AOC 24P2Q Monitor', brand: 'AOC' })).toBe('AOC 24p2q monitor');
   });
 
   it('produces queries that the existing search tokenizer accepts for the same product', () => {

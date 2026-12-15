@@ -315,8 +315,7 @@ export function buildTrackedSearchQuery(product: TrackedSearchQueryInput): strin
       tokens.push(token);
     }
   }
-  let query = tokens.join(' ');
-  query = query.replace(/(\d)p(\d)/g, '$1.$2');
+  let query = tokens.map(retailerFacingQuantityToken).join(' ');
   if (query.length > MAX_QUERY_LENGTH) {
     query = query.slice(0, MAX_QUERY_LENGTH);
     const lastSpace = query.lastIndexOf(' ');
@@ -325,6 +324,12 @@ export function buildTrackedSearchQuery(product: TrackedSearchQueryInput): strin
     }
   }
   return query.length >= 2 ? query : undefined;
+}
+
+/** Decode only the tokenizer's internal decimal-quantity tokens (`1p5l` -> `1.5l`). */
+function retailerFacingQuantityToken(token: string): string {
+  const match = token.match(/^((?:\d+x)?)(\d+)p(\d+)(ml|cl|l|kg|g|mg|oz|gb|tb|mb)$/);
+  return match ? `${match[1]}${match[2]}.${match[3]}${match[4]}` : token;
 }
 
 /**
