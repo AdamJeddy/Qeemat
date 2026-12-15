@@ -1,0 +1,105 @@
+# Web preview for UI testing
+
+The app is Android-first, but the same React Native component tree can be run
+in a desktop browser with Vite and `react-native-web`. This is a local
+development harness only; it is not a shipped target and does not add a
+backend, analytics or a production web build.
+
+## Quick start
+
+```bash
+npm install
+npm run web
+```
+
+Open <http://127.0.0.1:5173/>. The dev server binds only to `127.0.0.1`.
+`npm run web` is a long-running process; keep it open while testing.
+
+Optional checks:
+
+```bash
+npm run web:smoke    # headless Edge/Chrome smoke check; needs `npm run web` running
+npm run web:build    # production-like bundle in web-build/ (gitignored)
+npm run web:preview  # serve web-build/ on http://127.0.0.1:4173/
+```
+
+The smoke script uses `playwright-core` and looks for Chrome or Edge in the
+common install paths. Override the browser with `QEEMAT_BROWSER_PATH` or the
+preview URL with `QEEMAT_WEB_URL`.
+
+## What the harness changes
+
+- `web/main.tsx` mounts the existing `App` root with `react-dom`.
+- `react-native` resolves to `web/shims/react-native.ts`, which re-exports
+  `react-native-web` and adds browser-safe `PermissionsAndroid` and
+  `BackHandler` shims plus a small DOM-backed `Alert.alert` so confirmation
+  buttons (remove product, delete local data, post-save choices) actually run
+  their callbacks instead of hitting React Native Web's no-op implementation.
+- `react-native-svg` uses a small DOM SVG shim, and `lucide-react-native` is
+  aliased to `lucide-react` for the web preview.
+- `react-native-safe-area-context` and the clipboard package use small web
+  shims.
+- AsyncStorage uses its built-in web implementation, backed by the browser's
+  `localStorage`. Data therefore survives reloads for the same browser
+  profile/origin and is cleared with **Settings -> Delete all local data** or
+  browser storage tools.
+- `web/vite.config.mjs` transforms the app's `require('...png')` asset calls
+  and serves a local fetch proxy at `/__qeemat/proxy`.
+
+## Why the fetch proxy exists
+
+React Native's native networking client can request retailer pages directly;
+the browser blocks cross-origin `fetch` requests through CORS. The preview
+proxy fetches the requested page on the local machine (following up to eight
+redirects), returns the body with the upstream status, and reports the final
+URL so the existing parser and canonical-URL logic still work.
+
+The proxy is deliberately bound to the local dev server. It only accepts
+HTTP(S) URLs on default ports, refuses credentials and local/private hosts
+(including names whose DNS resolution points at a private or loopback
+address), follows redirects with the same checks, and returns responses as
+inert plain text so proxied HTML cannot execute on the preview origin. It is
+not intended for deployment. Retailers that block automated clients will
+still return 403/429/5xx responses; those are handled by the existing
+partial-failure UI. The Android WebView fallback is not available in the
+browser preview.
+
+## What can and cannot be tested
+
+Works well:
+
+- Onboarding, Watchlist, Explore, Search, product detail, Add/track flows,
+  folders, filters, archives, settings, snapshots and charts.
+- The real discovery/search parser against live retailer HTML through the
+  local proxy, including partial source failures and cached/saved Explore
+  results.
+- Variant selection, tracking verification, duplicate feedback and the
+  other-store comparison section on product detail.
+
+Not available on web (expected):
+
+- Android WorkManager background checks, notifications, battery-optimisation
+  guidance, share-sheet receiving, APK download/install, native WebView
+  fallback, and the Android URL resolver for `amzn.eu` links.
+- Native images/fonts that are Android-only, and any vendor-specific
+  behaviour. Settings screens still show their Android wording; the web
+  permission shim reports notifications as allowed so the flow can be
+  clicked through.
+- `useNativeDriver` animations fall back to JS in React Native Web and log a
+  warning; this is expected in the preview.
+
+Use the browser preview for fast visual/functional iteration, then run the
+real device gate (typecheck, lint, Jest and Android device checks) before
+releasing behaviour that depends on native code or performance.
+
+## Reset / troubleshooting
+
+- If port 5173 is busy, stop the other dev server or change the port in
+  `web/vite.config.mjs`.
+- If the page is blank, check the browser console and the `npm run web`
+  terminal; Vite reports import/resolve errors there.
+- To reset all local app data without the UI, clear `localStorage` for
+  `http://127.0.0.1:5173/` or use a fresh browser profile.
+- Saved discovery data and snapshots are intentionally stored under the same
+  `qeemat.*` AsyncStorage keys as the app; deleting browser storage resets
+  the preview state.
