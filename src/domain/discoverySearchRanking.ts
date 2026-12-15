@@ -14,7 +14,7 @@
  * its groups are never mutated.
  */
 
-import { normalizeProductTokens } from './productTokens';
+import { isAccessoryListingTitle, normalizeProductTokens, PRODUCT_ACCESSORY_PATTERN } from './productTokens';
 import type { DiscoveryOffer, DiscoveryProductGroup } from './types';
 
 /** Positions gained per extra retailer beyond the first. */
@@ -28,20 +28,6 @@ const MAX_BOOST = 24;
 const GRADE_PREFIX = 2;
 const GRADE_CONTAINS = 1;
 const GRADE_NONE = 0;
-
-/**
- * Compatible accessories (cases, tips, insoles) can match the same words as
- * the product itself. Their extra retailer availability must not push them
- * above the actual item, so the multi-store boost is skipped for them unless
- * the shopper explicitly searched for the accessory.
- */
-const ACCESSORY_TOKENS = new Set([
-  'case', 'cases', 'cover', 'covers', 'protector', 'protectors', 'charger', 'chargers', 'cable', 'cables',
-  'strap', 'straps', 'band', 'bands', 'lens', 'lenses', 'sleeve', 'sleeves', 'skin', 'skins', 'tip', 'tips',
-  'replacement', 'insoles', 'insole', 'laces', 'lace', 'charms', 'charm', 'cleaner', 'cleaners', 'adapter',
-  'adapters', 'stand', 'stands', 'holder', 'holders', 'mount', 'mounts', 'clip', 'clips', 'spare', 'parts',
-  'accessory', 'accessories', 'compatible', 'compatibility'
-]);
 
 type RankedGroup = {
   group: DiscoveryProductGroup;
@@ -66,12 +52,11 @@ export function rankSearchGroups(groups: DiscoveryProductGroup[], query: string)
     return input.slice();
   }
 
-  const queryTokens = phrase;
-  const queryMentionsAccessory = queryTokens.some((token) => ACCESSORY_TOKENS.has(token));
+  const queryMentionsAccessory = PRODUCT_ACCESSORY_PATTERN.test(query);
   const ranked: RankedGroup[] = input.map((group, index) => {
     const offers = Array.isArray(group.offers) ? group.offers : [];
     const titleTokens = normalizeProductTokens(group.title);
-    const titleIsAccessory = !queryMentionsAccessory && titleTokens.some((token) => ACCESSORY_TOKENS.has(token));
+    const titleIsAccessory = !queryMentionsAccessory && isAccessoryListingTitle(group.title);
     const retailerCount = distinctRetailerCount(offers);
     const comparableCount = countComparableOffers(offers);
     const boundedBoost = titleIsAccessory

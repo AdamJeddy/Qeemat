@@ -29,6 +29,15 @@ jest.mock('./src/domain/discoveryCatalog', () => ({
   loadDiscoveryCatalog: jest.fn()
 }));
 jest.mock('./src/domain/discoverySearchCatalog', () => ({ loadProductSearch: jest.fn() }));
+jest.mock('./src/data/trackedAlternativesCache', () => ({
+  ...jest.requireActual('./src/data/trackedAlternativesCache'),
+  getTrackedAlternativesSnapshot: jest.fn(),
+  saveTrackedAlternativesSnapshot: jest.fn(),
+  TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
+  TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS: 24 * 60 * 60 * 1000,
+  TRACKED_ALTERNATIVES_CACHE_KEY: 'qeemat.tracked.alternatives.v1'
+}));
+jest.mock('./src/domain/trackedAlternativesSearch', () => ({ loadTrackedAlternativesSearch: jest.fn() }));
 
 import { AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen } from './App';
 import { AppText } from './src/components/AppText';
@@ -59,6 +68,9 @@ const mockGetDiscoveryPreferences = jest.requireMock('./src/data/discovery').get
 const mockMarkDiscoveryProductsSeen = jest.requireMock('./src/data/discovery').markDiscoveryProductsSeen as jest.Mock;
 const mockLoadDiscoveryCatalog = jest.requireMock('./src/domain/discoveryCatalog').loadDiscoveryCatalog as jest.Mock;
 const mockLoadProductSearch = jest.requireMock('./src/domain/discoverySearchCatalog').loadProductSearch as jest.Mock;
+const mockGetTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').getTrackedAlternativesSnapshot as jest.Mock;
+const mockSaveTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').saveTrackedAlternativesSnapshot as jest.Mock;
+const mockLoadTrackedAlternativesSearch = jest.requireMock('./src/domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
 
 describe('AddScreen', () => {
   beforeEach(() => {
@@ -106,6 +118,20 @@ describe('AddScreen', () => {
     await act(async () => { await tree!.root.findByProps({ label: 'Confirm Tracking' }).props.onPress(); });
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ category: 'footwear' }));
     create.mockRestore();
+  });
+
+  it('auto-starts verification for a Track here offer without a share event', async () => {
+    mockFetchAndParseProduct.mockResolvedValueOnce({ ok: true, product: { siteKey: 'amazon_ae', title: 'Sony WH-1000XM5', canonicalUrl: 'https://www.amazon.ae/dp/B0SONY', priceMinor: 119900, currency: 'AED', availability: 'in_stock' } });
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(<AddScreen initialUrl="https://www.amazon.ae/dp/B0SONY" autoParse navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+    expect(mockFetchAndParseProduct).toHaveBeenCalledWith('https://www.amazon.ae/dp/B0SONY');
+    const text = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+    expect(text).toContain('Sony WH-1000XM5');
+    await act(async () => tree!.unmount());
   });
 
   it('blocks a duplicate page-level tracker and offers to open the existing one', async () => {
@@ -482,6 +508,12 @@ describe('AddScreen', () => {
 });
 
 describe('DetailScreen', () => {
+  beforeEach(() => {
+    mockGetTrackedAlternativesSnapshot.mockReset().mockResolvedValue(undefined);
+    mockSaveTrackedAlternativesSnapshot.mockReset().mockResolvedValue(undefined);
+    mockLoadTrackedAlternativesSearch.mockReset();
+  });
+
   it('collapses product fields behind About this item and expands them on demand', async () => {
     mockGetProductWithSnapshots.mockResolvedValueOnce({ product: { id: 80, url: 'https://www.nike.ae/en/example.html', canonicalUrl: 'https://www.nike.ae/en/example.html', siteKey: 'nike_uae', title: 'Example', currency: 'AED', currentPriceMinor: 10000, alertMode: 'price_drop', checkPreference: 'daily', isActive: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', sourceMetadata: { categoryPath: ['Women', 'Shoes'], productType: 'Running shoes', attributes: { material: 'Mesh' } } }, snapshots: [] });
     let tree: renderer.ReactTestRenderer;
@@ -665,6 +697,142 @@ describe('DetailScreen', () => {
     expect(mockClipboardSetString).toHaveBeenCalledWith(variantUrl);
     expect(openUrl).toHaveBeenCalledWith(variantUrl);
     openUrl.mockRestore();
+  });
+
+  it('shows other-store prices at the bottom of detail and opens or hands off an offer', async () => {
+    const product: TrackedProduct = {
+      id: 120,
+      url: 'https://www.noon.com/uae-en/pegasus-41/p/PEGASUS',
+      canonicalUrl: 'https://www.noon.com/uae-en/pegasus-41/p/PEGASUS',
+      siteKey: 'noon',
+      title: 'Nike Air Zoom Pegasus 41 Running Shoes',
+      brand: 'Nike',
+      currency: 'AED',
+      currentPriceMinor: 41900,
+      lastAvailability: 'in_stock',
+      lastErrorCode: 'ok',
+      lastCheckedAt: '2026-12-14T08:00:00.000Z',
+      alertMode: 'price_drop',
+      checkPreference: 'daily',
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-14T08:00:00.000Z'
+    };
+    const offer = {
+      id: 'amazon-pegasus',
+      siteKey: 'amazon_ae' as const,
+      category: 'footwear' as const,
+      brand: 'Nike',
+      title: "Nike Air Zoom Pegasus 41 Men's Running Shoes",
+      url: 'https://www.amazon.ae/dp/B0PEGASUS1',
+      priceMinor: 37900,
+      currency: 'AED',
+      availability: 'in_stock' as const,
+      observedAt: '2026-12-14T08:00:00.000Z'
+    };
+    mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
+    mockGetTrackedAlternativesSnapshot.mockResolvedValueOnce({
+      version: 2,
+      query: 'Nike air zoom pegasus 41',
+      title: product.title,
+      brand: 'Nike',
+      candidates: [offer],
+      coverage: { totalStores: 19, checkedStores: 1, unavailableStores: [] },
+      observedAt: '2026-12-14T08:00:00.000Z',
+      savedAt: new Date().toISOString()
+    });
+    const navigate = jest.fn();
+    const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(<DetailScreen productId={120} navigate={navigate} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+
+    const text = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+    expect(text).toContain('Also available at other places');
+    expect(text).toContain('AED 40 cheaper at Amazon');
+    expect(text.indexOf('Price Snapshots')).toBeGreaterThan(-1);
+    expect(text.indexOf('Price Snapshots')).toBeLessThan(text.indexOf('Also available at other places'));
+    expect(mockLoadTrackedAlternativesSearch).not.toHaveBeenCalled();
+
+    const openOffer = tree!.root.findAll((node) => node.props.accessibilityLabel === 'Open Amazon offer' && typeof node.props.onPress === 'function')[0];
+    act(() => openOffer.props.onPress());
+    expect(openUrl).toHaveBeenCalledWith('https://www.amazon.ae/dp/B0PEGASUS1');
+
+    const trackOffer = tree!.root.findAll((node) => node.props.accessibilityLabel === 'Track at Amazon' && typeof node.props.onPress === 'function')[0];
+    act(() => trackOffer.props.onPress());
+    expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: 'https://www.amazon.ae/dp/B0PEGASUS1', autoParse: true });
+    openUrl.mockRestore();
+    await act(async () => tree!.unmount());
+  });
+
+  it('searches other stores only from the detail button and shows the matched price', async () => {
+    const product: TrackedProduct = {
+      id: 121,
+      url: 'https://www.noon.com/uae-en/pegasus-41/p/PEGASUS',
+      canonicalUrl: 'https://www.noon.com/uae-en/pegasus-41/p/PEGASUS',
+      siteKey: 'noon',
+      title: 'Nike Air Zoom Pegasus 41 Running Shoes',
+      brand: 'Nike',
+      currency: 'AED',
+      currentPriceMinor: 41900,
+      lastAvailability: 'in_stock',
+      lastErrorCode: 'ok',
+      lastCheckedAt: '2026-12-14T08:00:00.000Z',
+      alertMode: 'price_drop',
+      checkPreference: 'daily',
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-14T08:00:00.000Z'
+    };
+    const offer = {
+      id: 'amazon-pegasus',
+      siteKey: 'amazon_ae' as const,
+      category: 'footwear' as const,
+      brand: 'Nike',
+      title: 'Nike Air Zoom Pegasus 41 Running Shoes',
+      url: 'https://www.amazon.ae/dp/B0PEGASUS1',
+      priceMinor: 37900,
+      currency: 'AED',
+      availability: 'in_stock' as const,
+      observedAt: '2026-12-14T08:00:00.000Z'
+    };
+    mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
+    mockLoadTrackedAlternativesSearch.mockResolvedValueOnce({
+      query: 'Nike air zoom pegasus 41',
+      observedAt: '2026-12-14T08:00:00.000Z',
+      sources: [{ request: { siteKey: 'amazon_ae' }, status: 'ready', products: [offer], observedAt: '2026-12-14T08:00:00.000Z' }]
+    });
+    let tree: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(<DetailScreen productId={121} navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+    expect(mockLoadTrackedAlternativesSearch).not.toHaveBeenCalled();
+
+    const check = tree!.root.findAll((node) => node.props.label === 'Check other stores' && typeof node.props.onPress === 'function')[0];
+    expect(check).toBeDefined();
+    await act(async () => {
+      check.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+
+    expect(mockLoadTrackedAlternativesSearch).toHaveBeenCalledTimes(1);
+    expect(mockLoadTrackedAlternativesSearch).toHaveBeenCalledWith('Nike air zoom pegasus 41', expect.objectContaining({
+      requests: expect.any(Array),
+      isCancelled: expect.any(Function),
+      onUpdate: expect.any(Function)
+    }));
+    expect(mockLoadTrackedAlternativesSearch.mock.calls[0][1].requests.every((request: { siteKey: string }) => request.siteKey !== 'noon')).toBe(true);
+    const text = tree!.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+    expect(text).toContain('AED 40 cheaper at Amazon');
+    expect(text).toContain('Checked 1 of 19 other stores.');
+    expect(tree!.root.findAll((node) => node.props.label === 'Refresh prices' && typeof node.props.onPress === 'function').length).toBeGreaterThan(0);
+    await act(async () => tree!.unmount());
   });
 });
 

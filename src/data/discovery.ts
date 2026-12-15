@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearTrackedAlternativesCache } from './trackedAlternativesCache';
 
 import {
   DiscoveryPreferences,
@@ -126,6 +127,8 @@ export async function listCachedDiscoveryCollectionIds(): Promise<string[]> {
 }
 
 export async function clearDiscoveryData(): Promise<void> {
+  // Serialized with the alternatives cache so pending saves cannot resurrect it.
+  await clearTrackedAlternativesCache();
   legacyFeedbackAliases = undefined;
   const keys = await AsyncStorage.getAllKeys();
     await AsyncStorage.multiRemove([PREFERENCES_KEY, CACHE_KEY, DISCOVERY_OFFSET_KEY, 'qeemat.discovery.search.v1', SEARCH_SOURCE_KEY, 'qeemat.discovery.background.cursor.v1', ...keys.filter((key) => key.startsWith(SOURCE_CACHE_PREFIX) || key.startsWith(SOURCE_ATTEMPT_PREFIX))]);
