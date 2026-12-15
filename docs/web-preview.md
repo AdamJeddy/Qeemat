@@ -44,10 +44,17 @@ preview URL with `QEEMAT_WEB_URL`.
   `localStorage`. Data therefore survives reloads for the same browser
   profile/origin and is cleared with **Settings -> Delete all local data** or
   browser storage tools.
-- On desktop-width windows the preview is presented in a centred 430px
-  handset frame; on narrow windows it fills the available width up to 430px.
-  The document never scrolls: screens scroll inside the frame, and overlays,
-  bottom sheets and the browser Alert are clipped to the same frame.
+- The layout is responsive across three bands:
+  - up to 479px: full-width phone layout;
+  - 480–699px: the preview is presented in a centred 430px handset frame;
+  - 700px and wider: a large-screen web layout filling up to 1440px, with a
+    left navigation rail, multi-column Watchlist/Explore/search grids
+    (two columns on tablets, up to three on desktop), a two-column product
+    detail at 1000px+ (price history beside other-store comparison), centred
+    900px form/record screens, 560px bottom sheets and 860px full-screen
+    sheets.
+  The document never scrolls: screens scroll inside the app, and overlays,
+  bottom sheets and the browser Alert stay inside the app frame.
 - `web/vite.config.mjs` transforms the app's `require('...png')` asset calls
   and serves a local fetch proxy at `/__qeemat/proxy`.
 

@@ -55,7 +55,7 @@ export function DiscoveryBrowseSheet({ visible, sources, onClose, onCategory, on
   }
 
   return <Modal visible={visible} animationType="slide" onRequestClose={back}>
-    <SafeAreaView style={styles.sheet}>
+    <SafeAreaView testID="browse-sheet" style={styles.sheet}>
       <View style={styles.header}>
         <Pressable accessibilityRole="button" accessibilityLabel={mode === 'listings' || group ? 'Go back' : 'Close browsing'} onPress={back} style={styles.iconButton}>
           {mode === 'listings' || group ? <ArrowLeft size={22} color={colors.text} /> : <X size={22} color={colors.text} />}

@@ -142,7 +142,7 @@ export function SearchCompareSheet({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={styles.sheet}>
+      <SafeAreaView testID="compare-sheet" style={styles.sheet}>
         <View style={styles.header}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close compare prices" onPress={onClose} style={styles.closeButton}>
             <X size={20} color={colors.text} />

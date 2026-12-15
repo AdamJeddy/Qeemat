@@ -428,7 +428,7 @@ function OnboardingOverlay({ onClose }: { onClose: () => void }) {
 
   return (
     <View style={onboardingStyles.overlay}>
-      <View style={onboardingStyles.card}>
+      <View testID="onboarding-card" style={onboardingStyles.card}>
         <View style={onboardingStyles.iconCircle}>
           {step === 0 ? <Bell size={28} color={colors.primary} /> : <SettingsIcon size={28} color={colors.primary} />}
         </View>
@@ -503,12 +503,12 @@ export function TabsScreen({
   const [searchOpened, setSearchOpened] = useState(tab === 'opportunities');
   useEffect(() => { if (tab === 'opportunities') { setSearchOpened(true); } }, [tab]);
   return (
-    <View style={styles.app}>
+    <View testID="tabs-screen" style={styles.app}>
       {tab === 'watchlist' ? <WatchlistScreen navigate={navigate} refreshKey={refreshKey} showUpdateDot={showUpdateDot} /> : null}
       {searchOpened || tab === 'opportunities' ? <View style={tab === 'opportunities' ? styles.flex : styles.hiddenTab}><OpportunityScreen navigate={navigate} active={focused && tab === 'opportunities'} sessionOffset={discoveryOffset} /></View> : null}
       {tab === 'activity' ? <ActivityScreen navigate={navigate} refreshKey={refreshKey} availableUpdate={availableUpdate} onOpenUpdate={onOpenUpdate} /> : null}
       {tab === 'settings' ? <SettingsScreen refreshKey={refreshKey} /> : null}
-      <View style={styles.tabBar}>
+      <View testID="tab-bar" style={styles.tabBar}>
         <TabButton active={tab === 'watchlist'} label="Watchlist" icon={<Bookmark fill={tab === 'watchlist' ? colors.primary : 'none'} />} onPress={() => navigate({ name: 'tabs', tab: 'watchlist' })} />
         <TabButton active={tab === 'opportunities'} label="Explore" icon={<Compass />} onPress={() => navigate({ name: 'tabs', tab: 'opportunities' })} />
         <TabButton active={tab === 'activity'} label="Activity" icon={<Clock />} onPress={() => navigate({ name: 'tabs', tab: 'activity' })} showDot={showUpdateDot} />
@@ -656,7 +656,7 @@ function WatchlistControlsSheet({
       <View style={styles.controlSheetOverlay}>
         <Animated.View pointerEvents="none" style={[styles.controlSheetScrim, { opacity: backdropOpacity }]} />
         <Pressable accessible={false} importantForAccessibility="no" style={styles.controlSheetBackdrop} onPress={onClose} />
-        <Animated.View style={[styles.controlSheet, { transform: [{ translateY: sheetTranslateY }] }]}>
+        <Animated.View testID="watchlist-controls-sheet" style={[styles.controlSheet, { transform: [{ translateY: sheetTranslateY }] }]}>
           <View style={styles.controlSheetHeader}>
             <View>
               <AppText weight="bold" accessibilityRole="header" style={styles.controlSheetTitle}>Filter & sort</AppText>
@@ -739,7 +739,7 @@ function BulkEditSheet({ visible, folders, selectedCount, onClose, onApply }: {
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.controlSheetOverlay}>
         <Pressable accessible={false} importantForAccessibility="no" style={styles.controlSheetBackdrop} onPress={onClose} />
-        <View style={styles.controlSheet}>
+        <View testID="bulk-sheet" style={styles.controlSheet}>
           <View style={styles.controlSheetHeader}>
             <View><AppText weight="bold" accessibilityRole="header" style={styles.controlSheetTitle}>Move products</AppText><AppText muted style={styles.fieldHint}>{selectedCount} selected</AppText></View>
             <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.controlSheetClose}><X size={20} color={colors.text} /></Pressable>
@@ -895,14 +895,15 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   return (
     <View style={styles.app}>
       <ScrollView
+        testID="watchlist-scroll"
         style={styles.flex}
         contentContainerStyle={[styles.screenContent, styles.watchlistContent]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.watchlistBanner}>
-          <View style={styles.watchlistBrandRow}>
-            <View style={styles.watchlistBrandLockup}>
+          <View testID="screen-brand-row" style={styles.watchlistBrandRow}>
+            <View testID="screen-brand-lockup" style={styles.watchlistBrandLockup}>
               <Image source={require('./assets/app-icon/qeemat-q-tag.png')} style={styles.watchlistBrandIcon} />
               <AppText weight="bold" style={styles.watchlistBrand}>Qeemat</AppText>
             </View>
@@ -1071,7 +1072,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
         ) : null}
 
         {oos.length > 0 && oosExpanded ? (
-          <View style={styles.watchlistCardList}>
+          <View testID="watchlist-list" style={styles.watchlistCardList}>
             {oos.map((product) => (
               <ProductCard
                 key={product.id}
@@ -1084,7 +1085,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           </View>
         ) : null}
 
-        <View style={styles.watchlistCardList}>
+        <View testID="watchlist-list" style={styles.watchlistCardList}>
           {inStock.map((product) => (
             <ProductCard key={product.id} product={product} onPress={() => selectedProductIds.size ? toggleSelection(product.id) : navigate({ name: 'detail', id: product.id })} onLongPress={() => startSelection(product.id)} selected={selectedProductIds.has(product.id)} />
           ))}
@@ -1114,7 +1115,7 @@ function BulkActionButton({ label, icon, destructive, onPress }: { label: string
 
 function EmptyWatchlist({ onAdd }: { onAdd: () => void }) {
   return (
-    <Surface padding="lg" style={styles.emptyCard}>
+    <Surface testID="empty-watchlist" padding="lg" style={styles.emptyCard}>
       <View style={styles.emptyIcon}>
         <Bell size={24} color={colors.primary} />
       </View>
@@ -1365,6 +1366,7 @@ export function AddScreen({ initialUrl, shareEventId, autoParse, returnTab, navi
     <View style={styles.app}>
       <Header title="Add Product" onBack={() => navigate({ name: 'tabs', tab: returnTab ?? 'watchlist' })} />
       <ScrollView
+        testID="add-scroll"
         ref={scrollRef}
         contentContainerStyle={[styles.screenContent, styles.addScreenContent]}
         keyboardShouldPersistTaps="handled"
@@ -1663,6 +1665,10 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
   const [data, setData] = useState<ProductWithSnapshots | undefined>();
   const [checking, setChecking] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
+  const { width: viewportWidth } = useWindowDimensions();
+  // Large web/tablet windows get a two-column detail layout: price history on
+  // the left, cross-store comparison on the right. Phones keep one column.
+  const wideLayout = Platform.OS === 'web' && viewportWidth >= 1000;
 
   const load = useCallback(async () => setData(await getProductWithSnapshots(productId)), [productId]);
   useEffect(() => {
@@ -1729,8 +1735,8 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
 
   return (
     <View style={styles.app}>
-      <ScrollView contentContainerStyle={[styles.screenContent, styles.detailContent]} showsVerticalScrollIndicator={false}>
-        <View style={styles.detailBanner}>
+      <ScrollView testID="detail-scroll" contentContainerStyle={[styles.screenContent, styles.detailContent, wideLayout && styles.detailContentWide]} showsVerticalScrollIndicator={false}>
+        <View style={[styles.detailBanner, wideLayout && styles.detailBannerWide]}>
           <View style={styles.detailBannerRow}>
             <Pressable
               accessibilityRole="button"
@@ -1821,31 +1827,37 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
           ) : null}
         </Surface>
 
-        <Surface padding="none" style={styles.detailCard}>
-          <View style={styles.detailCardHeader}>
-            <AppText weight="bold" style={styles.detailCardTitle}>Price insights</AppText>
-            <AppText muted style={styles.detailSummaryCaption}>{insights.observations} {insights.observations === 1 ? 'priced check' : 'priced checks'}</AppText>
-          </View>
-          <DetailInsightRow label="Lowest price" price={insights.lowestPriceMinor} currency={product.currency} priceBasis={product.priceBasis} tone="green" />
-          <View style={styles.detailDivider} />
-          <DetailInsightRow label="Highest price" price={insights.highestPriceMinor} currency={product.currency} priceBasis={product.priceBasis} tone="red" />
-          <View style={styles.detailDivider} />
-          <DetailInsightRow label="Average price" price={insights.averagePriceMinor} currency={product.currency} priceBasis={product.priceBasis} tone="neutral" />
-        </Surface>
+        <View style={[styles.flex, wideLayout ? styles.detailColumns : styles.detailStack]}>
+          <View style={[styles.flex, wideLayout && styles.detailPrimaryColumn]}>
+            <Surface padding="none" style={styles.detailCard}>
+              <View style={styles.detailCardHeader}>
+                <AppText weight="bold" style={styles.detailCardTitle}>Price insights</AppText>
+                <AppText muted style={styles.detailSummaryCaption}>{insights.observations} {insights.observations === 1 ? 'priced check' : 'priced checks'}</AppText>
+              </View>
+              <DetailInsightRow label="Lowest price" price={insights.lowestPriceMinor} currency={product.currency} priceBasis={product.priceBasis} tone="green" />
+              <View style={styles.detailDivider} />
+              <DetailInsightRow label="Highest price" price={insights.highestPriceMinor} currency={product.currency} priceBasis={product.priceBasis} tone="red" />
+              <View style={styles.detailDivider} />
+              <DetailInsightRow label="Average price" price={insights.averagePriceMinor} currency={product.currency} priceBasis={product.priceBasis} tone="neutral" />
+            </Surface>
 
-        <SectionTitle title="Price History" />
-        {product.priceBasis ? <AppText muted>Prices, chart and targets use{priceBasisSuffix(product.priceBasis)}. Weighted grocery totals depend on the final delivered weight.</AppText> : null}
-        <PriceChart snapshots={snapshots} currency={product.currency} />
-        <ProductInformation product={product} />
-        <SectionTitle title="Price Snapshots" />
-        <SnapshotList snapshots={snapshots} currency={product.currency} />
-        <OtherStoresSection
-          product={product}
-          onOpenOffer={openOtherStoreOffer}
-          onTrackOffer={trackOtherStoreOffer}
-        />
+            <SectionTitle title="Price History" />
+            {product.priceBasis ? <AppText muted>Prices, chart and targets use{priceBasisSuffix(product.priceBasis)}. Weighted grocery totals depend on the final delivered weight.</AppText> : null}
+            <PriceChart snapshots={snapshots} currency={product.currency} />
+            <ProductInformation product={product} />
+            <SectionTitle title="Price Snapshots" />
+            <SnapshotList snapshots={snapshots} currency={product.currency} />
+          </View>
+          <View style={[styles.flex, wideLayout && styles.detailSideColumn]}>
+            <OtherStoresSection
+              product={product}
+              onOpenOffer={openOtherStoreOffer}
+              onTrackOffer={trackOtherStoreOffer}
+            />
+          </View>
+        </View>
       </ScrollView>
-      <View style={styles.bottomActionRow}>
+      <View testID="detail-actions" style={styles.bottomActionRow}>
         <PrimaryButton label="Check now" variant="outline" onPress={checkNow} loading={checking} style={styles.bottomActionHalf}
           icon={!checking ? <RefreshCcw size={18} color={colors.primary} /> : undefined} />
         <PrimaryButton label="Open link" variant="outline" onPress={() => Linking.openURL(productLink)} style={styles.bottomActionHalf}
@@ -2104,7 +2116,7 @@ function TrackingSettingsScreen({ productId, navigate }: { productId: number; na
   return (
     <View style={styles.app}>
       <Header title="Tracking Settings" onBack={() => navigate({ name: 'detail', id: productId })} />
-      <ScrollView contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
+      <ScrollView testID="tracking-settings-scroll" contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
         <AppText weight="bold" accessibilityRole="header" style={styles.detailTitle} numberOfLines={2}>
           {product?.title ?? 'Product'}
         </AppText>
@@ -2203,7 +2215,7 @@ function ActivityScreen({
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
+    <ScrollView testID="activity-scroll" contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
       <AppText weight="bold" accessibilityRole="header" style={styles.heading}>
         Activity
       </AppText>
@@ -3052,6 +3064,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
   return (
     <View style={styles.flex}>
       <ScrollView
+        testID="explore-scroll"
         ref={scrollRef}
         contentContainerStyle={styles.searchScrollContent}
         showsVerticalScrollIndicator={false}
@@ -3080,8 +3093,8 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
       >
         <View style={styles.watchlistBanner}>
-          <View style={styles.watchlistBrandRow}>
-            <View style={styles.watchlistBrandLockup}>
+          <View testID="screen-brand-row" style={styles.watchlistBrandRow}>
+            <View testID="screen-brand-lockup" style={styles.watchlistBrandLockup}>
               <Image source={require('./assets/app-icon/qeemat-q-tag.png')} style={styles.watchlistBrandIcon} />
               <AppText weight="bold" style={styles.watchlistBrand}>Qeemat</AppText>
             </View>
@@ -3190,7 +3203,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
                 <View style={styles.searchLoading}><ActivityIndicator color={colors.primary} /><AppText muted>Looking for matching products…</AppText></View>
               ) : null}
               {visibleGroups.length ? (
-                <View style={styles.searchRowList}>
+                <View testID="explore-results" style={styles.searchRowList}>
                   {visibleGroups.map((group) => <SearchProductRow key={`${group.id}:${group.offers[0]?.product.id ?? ''}`} group={group} change={changeForGroup(group)} onPress={() => setCompareGroupId(group.id)} onTrack={() => handleTrackOffer(group)} onOpenTracker={group.trackedProduct ? () => navigate({ name: 'detail', id: group.trackedProduct!.id }) : undefined} tracking={Boolean(trackingProductId && group.offers.some((offer) => offer.product.id === trackingProductId))} />)}
                 </View>
               ) : null}
@@ -3252,7 +3265,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
                 ) : null}
 
                 {visibleGroups.length ? (
-                  <View style={styles.searchRowList}>
+                  <View testID="explore-results" style={styles.searchRowList}>
                     {visibleGroups.map((group) => <SearchProductRow key={`${group.id}:${group.offers[0]?.product.id ?? ''}`} group={group} change={changeForGroup(group)} onPress={() => setCompareGroupId(group.id)} onTrack={() => handleTrackOffer(group)} onOpenTracker={group.trackedProduct ? () => navigate({ name: 'detail', id: group.trackedProduct!.id }) : undefined} tracking={Boolean(trackingProductId && group.offers.some((offer) => offer.product.id === trackingProductId))} />)}
                   </View>
                 ) : null}
@@ -3302,7 +3315,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
         onOpenTracker={compareGroup?.trackedProduct ? () => { setCompareGroupId(undefined); navigate({ name: 'detail', id: compareGroup.trackedProduct!.id }); } : undefined}
       />
       <Modal visible={Boolean(pendingProduct)} transparent animationType="slide" onRequestClose={() => !savingVariant && setPendingProduct(undefined)}>
-        <View style={styles.discoveryModalBackdrop}><SafeAreaView edges={['bottom']} style={styles.discoveryOptionSheet}><Header title="Choose your option" onBack={() => !savingVariant && setPendingProduct(undefined)} /><ScrollView contentContainerStyle={styles.screenContent}>
+        <View style={styles.discoveryModalBackdrop}><SafeAreaView testID="option-sheet" edges={['bottom']} style={styles.discoveryOptionSheet}><Header title="Choose your option" onBack={() => !savingVariant && setPendingProduct(undefined)} /><ScrollView contentContainerStyle={styles.screenContent}>
           <AppText weight="bold" accessibilityRole="header" style={styles.discoverySectionTitle}>{pendingProduct?.parsed.title}</AppText>
           <VariantSelector variants={variantChoices} allowOutOfStock={allowOutOfStock} selectedAttributes={variantAttributes} onSelect={(name, value) => setVariantAttributes((current) => updateSelectedVariantAttributes(variantChoices, current, name, value, allowOutOfStock))} />
           <AppText muted>{selectedVariant ? `${selectedChoice?.attributes.map((attribute) => attribute.value).join(' · ')} · ${selectedVariant.availability === 'out_of_stock' ? 'Out of stock. We’ll notify you when it returns.' : formatPrice(selectedVariant.priceMinor, selectedVariant.currency ?? pendingProduct?.parsed.currency ?? 'AED', selectedVariant.priceBasis ?? pendingProduct?.parsed.priceBasis)}` : allowOutOfStock ? 'Choose an option to track its exact price and stock, including out-of-stock sizes.' : 'Choose an available option to track its exact price and stock.'}</AppText>
@@ -3441,7 +3454,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
+    <ScrollView testID="settings-scroll" contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
       <AppText weight="bold" accessibilityRole="header" style={styles.heading}>
         Settings
       </AppText>
@@ -4355,6 +4368,37 @@ const styles = StyleSheet.create({
   detailContent: {
     paddingTop: 0,
     gap: 12
+  },
+  detailContentWide: {
+    maxWidth: 1120,
+    width: '100%',
+    alignSelf: 'center',
+    paddingHorizontal: 28,
+    paddingTop: 0,
+    paddingBottom: 120,
+    gap: 16
+  },
+  detailBannerWide: {
+    marginHorizontal: -28,
+    paddingHorizontal: 28
+  },
+  detailStack: {
+    gap: 12
+  },
+  detailColumns: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 24
+  },
+  detailPrimaryColumn: {
+    flex: 1.12,
+    minWidth: 0,
+    gap: 16
+  },
+  detailSideColumn: {
+    flex: 0.88,
+    minWidth: 0,
+    gap: 16
   },
   detailBanner: {
     marginHorizontal: -layoutMetrics.screenGutter,

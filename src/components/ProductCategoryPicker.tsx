@@ -14,7 +14,7 @@ export function ProductCategoryPicker({ value, onChange }: { value?: ShoppingCat
       <AppText>{value ? DISCOVERY_CATEGORY_LABELS[value] : 'Choose a category (optional)'}</AppText>
     </Pressable>
     <Modal visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
-      <SafeAreaView style={styles.screen}>
+      <SafeAreaView testID="category-sheet" style={styles.screen}>
         <View style={styles.header}><AppText weight="bold" style={styles.title}>Product category</AppText><Pressable accessibilityRole="button" accessibilityLabel="Close category picker" onPress={() => setOpen(false)}><AppText>Close</AppText></Pressable></View>
         <ScrollView contentContainerStyle={styles.content}>
           <Pressable accessibilityRole="button" onPress={() => { onChange(undefined); setOpen(false); }} style={styles.row}><AppText>No category</AppText></Pressable>
