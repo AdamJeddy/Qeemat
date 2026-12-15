@@ -458,6 +458,32 @@ describe('useTrackedAlternatives', () => {
     await act(async () => tree.unmount());
   });
 
+  it('expires claims for a displayed cached snapshot when the claim window elapses without a remount', async () => {
+    const product = tracked();
+    const savedAt = new Date(Date.now() - CLAIM_MAX_AGE_MS + 1500).toISOString();
+    mockGetSnapshot.mockResolvedValueOnce({
+      ...snapshotFor(product, [listing('amazon_ae', { id: 'amazon', priceMinor: 37900 })], {
+        totalStores: 19,
+        checkedStores: 1,
+        unavailableStores: []
+      }),
+      observedAt: savedAt,
+      savedAt
+    });
+    const tree = await mount(product);
+    expect(latestState.fromCache).toBe(true);
+    expect(latestState.offers[0]).toMatchObject({ claimEligible: true });
+    expect(latestState.summary).toMatchObject({ kind: 'cheaper-elsewhere' });
+
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 1900));
+    });
+    expect(latestState.offers[0]).toMatchObject({ claimEligible: false, reason: 'prices_stale' });
+    expect(latestState.summary).toMatchObject({ kind: 'reference-unavailable' });
+    expect(latestState.summary?.savingMinor).toBeUndefined();
+    await act(async () => tree.unmount());
+  });
+
   it('does not offer or start a search when the product name is too ambiguous', async () => {
     const product = tracked({ title: 'Shoes', brand: 'Nike', currentPriceMinor: 20000 });
     const tree = await mount(product);

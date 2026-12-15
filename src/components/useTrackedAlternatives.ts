@@ -101,23 +101,6 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
   }, []);
 
   useEffect(() => {
-    if (!liveResult) {
-      return undefined;
-    }
-    const observedAt = liveResult.observedAt ? Date.parse(liveResult.observedAt) : NaN;
-    if (!Number.isFinite(observedAt)) {
-      return undefined;
-    }
-    const remaining = observedAt + TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS - Date.now();
-    if (remaining <= 0) {
-      setFreshnessTick((value) => value + 1);
-      return undefined;
-    }
-    const timer = setTimeout(() => setFreshnessTick((value) => value + 1), remaining + 1);
-    return () => clearTimeout(timer);
-  }, [liveResult]);
-
-  useEffect(() => {
     contextRef.current = contextKey;
     requestIdRef.current += 1;
     searchingRef.current = false;
@@ -238,9 +221,30 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
   );
   const livePricesStale = useLive && isObservationStale(liveResult?.observedAt);
   const cachedPricesStale = !useLive && currentCachedSnapshot !== undefined && isSavedSnapshotStale(currentCachedSnapshot);
+  const pricesStale = livePricesStale || cachedPricesStale;
+  useEffect(() => {
+    if (pricesStale) {
+      return undefined;
+    }
+    const expiresAt = useLive && liveResult
+      ? (liveResult.observedAt ? Date.parse(liveResult.observedAt) : NaN)
+      : currentCachedSnapshot
+        ? Date.parse(currentCachedSnapshot.savedAt)
+        : NaN;
+    if (!Number.isFinite(expiresAt)) {
+      return undefined;
+    }
+    const remaining = expiresAt + TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS - Date.now();
+    if (remaining <= 0) {
+      setFreshnessTick((value) => value + 1);
+      return undefined;
+    }
+    const timer = setTimeout(() => setFreshnessTick((value) => value + 1), remaining + 1);
+    return () => clearTimeout(timer);
+  }, [pricesStale, useLive, liveResult, currentCachedSnapshot]);
   const evaluation = useMemo(
-    () => evaluateMatchedAlternatives(product, candidates, { pricesStale: livePricesStale || cachedPricesStale }),
-    [product, candidates, livePricesStale, cachedPricesStale]
+    () => evaluateMatchedAlternatives(product, candidates, { pricesStale }),
+    [product, candidates, pricesStale]
   );
   const hasData = currentCachedSnapshot !== undefined || useLive;
   const fromCache = hasData && !useLive;
