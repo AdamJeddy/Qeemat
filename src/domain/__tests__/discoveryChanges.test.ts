@@ -172,6 +172,15 @@ describe('discoveryChangePresentation', () => {
     )).toEqual({ compareText: 'First time seeing this listing · price varies by variant' });
   });
 
+  it('does not announce a restock when current availability is still unknown', () => {
+    const observed = observation({ priceMinor: 8000, availability: 'unknown', observedAt: '2026-11-03T10:00:00.000Z' });
+    const lastSeen = seen({ priceMinor: 10000, availability: 'out_of_stock', observedAt: '2026-11-01T10:00:00.000Z', seenAt: '2026-11-02T10:00:00.000Z' });
+    const presentation = discoveryChangePresentation(observed, classifyDiscoveryChange(observed, lastSeen));
+    expect(presentation?.compareText).toBe('Out of stock when you last saw it (yesterday) · current availability not confirmed');
+    expect(presentation?.rowText).toBe('Out of stock when you last saw it (yesterday) · current availability not confirmed · checked 2h ago');
+    expect(presentation?.accessibilityText).not.toMatch(/Back in stock|lower|higher/i);
+  });
+
   it('handles out-of-stock, range, currency and basis states without any lower/higher wording', () => {
     const cases: [DiscoveryObservation, DiscoverySeenBaseline, string][] = [
       [observation({ priceMinor: 8000, availability: 'out_of_stock', observedAt: '2026-11-03T10:00:00.000Z' }), baseline, 'Out of stock now · last seen yesterday at AED 100'],

@@ -212,4 +212,31 @@ describe('progressive retailer search', () => {
     await expect(refreshSavedSearchSource('shoes', 'search-nike_uae', jest.fn().mockRejectedValue(new Error('offline')))).resolves.toBe('failed');
     await expect(refreshSavedSearchSource('shoes', 'search-nike_uae', jest.fn(), () => true)).resolves.toBe('cancelled');
   });
+
+  it('uses newer persisted search observations when a return revalidation fails', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-01T00:00:00Z'));
+    try {
+      const requests = buildSearchRequests('shoes').filter((request) => request.siteKey === 'nike_uae');
+      const mounted = await loadProductSearch('shoes', {
+        requests,
+        fetcher: jest.fn(async () => response('Running shoes', 100))
+      });
+      jest.setSystemTime(new Date('2026-11-01T01:00:00Z'));
+      await refreshSavedSearchSource('shoes', 'search-nike_uae', jest.fn(async () => response('Running shoes', 90)));
+
+      jest.setSystemTime(new Date('2026-11-01T02:00:00Z'));
+      const fetcher = jest.fn().mockRejectedValue(new Error('offline'));
+      const revalidated = await loadProductSearch('shoes', {
+        previous: mounted,
+        revalidate: true,
+        fetcher
+      });
+      expect(fetcher).toHaveBeenCalled();
+      expect(revalidated.products.find((item) => item.siteKey === 'nike_uae')?.priceMinor).toBe(9000);
+      const cached = await getProductSearchCache('shoes');
+      expect(cached?.sources.find((source) => source.request.siteKey === 'nike_uae')?.products[0]?.priceMinor).toBe(9000);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

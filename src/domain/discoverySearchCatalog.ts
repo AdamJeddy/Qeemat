@@ -27,13 +27,58 @@ type SearchOptions = {
   onUpdate?: (result: ProductSearchResult) => void;
 };
 
+function isNewerSearchSource(
+  candidate: SearchSourceResult | undefined,
+  current: SearchSourceResult | undefined
+): candidate is SearchSourceResult {
+  if (!candidate) { return false; }
+  if (!current) { return true; }
+  const candidateTime = candidate.observedAt ? Date.parse(candidate.observedAt) : 0;
+  const currentTime = current.observedAt ? Date.parse(current.observedAt) : 0;
+  return candidateTime > currentTime;
+}
+
+/**
+ * A background refresh can update the persisted query cache while Explore is
+ * hidden. Merge those newer page-one observations into the mounted result
+ * (preserving its loaded later pages and continuation cursor) before a return
+ * revalidation can overwrite them with the older mounted copy.
+ */
+function reconcileSearchRevalidation(
+  previous: ProductSearchResult,
+  stored: ProductSearchResult | undefined
+): ProductSearchResult {
+  if (!stored) { return previous; }
+  const sources = previous.sources.map((previousSource) => {
+    const storedSource = stored.sources.find((entry) => entry.request.id === previousSource.request.id);
+    if (!isNewerSearchSource(storedSource, previousSource)) { return previousSource; }
+    const pagesLoaded = Math.max(storedSource.pagesLoaded ?? 0, previousSource.pagesLoaded ?? 0);
+    const nextUrl = previousSource.nextUrl ?? storedSource.nextUrl;
+    return {
+      ...previousSource,
+      products: mergeDiscoveryProducts([...storedSource.products, ...previousSource.products]),
+      observedAt: storedSource.observedAt ?? previousSource.observedAt,
+      ...(nextUrl ? { nextUrl } : {}),
+      ...(pagesLoaded > 0 ? { pagesLoaded } : {}),
+      status: storedSource.status
+    };
+  });
+  return {
+    ...previous,
+    sources,
+    products: rankSearchMatches(mergeDiscoveryProducts(sources.flatMap((source) => source.products)), previous.query)
+  };
+}
+
 export async function loadProductSearch(input: string, options: SearchOptions = {}): Promise<ProductSearchResult> {
   const query = normalizeSearchQuery(input);
   const previous = options.previous?.query.toLowerCase() === query.toLowerCase() ? options.previous : undefined;
   // A revalidation must fetch the same source set that is already displayed,
   // not every search request in the registry.
   const requests = options.requests ?? (options.revalidate && previous ? previous.sources.map((source) => source.request) : buildSearchRequests(query));
-  const cache = previous ?? await getProductSearchCache(query);
+  const cache = options.revalidate && previous
+    ? reconcileSearchRevalidation(previous, await getProductSearchCache(query))
+    : previous ?? await getProductSearchCache(query);
   const entries: SearchSourceResult[] = requests.map((request) => {
     const saved = cache?.sources.find((entry) => entry.request.id === request.id);
     return { ...saved, request, products: saved?.products ?? [], status: 'loading' };

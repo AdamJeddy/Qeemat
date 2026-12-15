@@ -46,6 +46,37 @@ test('continues to other sources when a retailer fails', async () => {
   expect(await getDiscoveryBackgroundRun()).toEqual(expect.objectContaining({ failedCount: 1 }));
 });
 
+test('keeps rotating past fresh sources instead of restarting at the first eligible source', async () => {
+  const ids = Array.from({ length: 20 }, (_value, index) => `c${String(index + 1).padStart(2, '0')}`);
+  let clock = 0;
+  const refreshedAt = new Map<string, number>();
+  const refreshCollection = jest.fn(async (id: string) => {
+    refreshedAt.set(id, clock);
+  });
+  const dependencies = {
+    collections: async () => ids,
+    searches: async () => [],
+    watch: async () => ({ version: 1 as const, defaultCollectionIds: [], seenCollectionSources: [], seenSearchSources: [] }),
+    refreshCollection,
+    refreshSearch: jest.fn(),
+    isCollectionEligible: async (id: string) => {
+      const last = refreshedAt.get(id);
+      return last === undefined || clock - last >= 24 * 60 * 60 * 1000;
+    },
+    isSearchEligible: async () => false,
+    shouldYield: () => false,
+    now: () => clock,
+    budgetMs: 60_000
+  };
+
+  for (let run = 0; run < 8; run += 1) {
+    clock = run * 6 * 60 * 60 * 1000;
+    await runDiscoveryBackgroundRefresh(dependencies);
+  }
+
+  expect(new Set(refreshCollection.mock.calls.map(([id]) => id))).toEqual(new Set(ids));
+});
+
 test('prioritises default Explore feed and seen sources before cached fallback sources', async () => {
   const calls: string[] = [];
   const dependencies = {

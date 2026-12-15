@@ -290,7 +290,10 @@ function notComparableContext(
         }
         return `Out of stock now${seen ? ` · last seen out of stock ${seen}` : ''}`;
       }
-      return `Back in stock since you last saw it (out of stock ${seen})`;
+      if (current.availability === 'in_stock') {
+        return `Back in stock since you last saw it (out of stock ${seen})`;
+      }
+      return `Out of stock when you last saw it${seen ? ` (${seen})` : ''} · current availability not confirmed`;
     }
     case 'price-range':
       return `Not compared: price varies by variant${seen ? ` · last seen ${seen}` : ''}`;

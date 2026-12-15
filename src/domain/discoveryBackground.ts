@@ -133,8 +133,11 @@ export async function runDiscoveryBackgroundRefresh(overrides: Partial<Dependenc
   const skippedSourceCount = [...eligibility.values()].filter((eligible) => !eligible).length;
   // Apply the saved-search cap only to eligible jobs so uncached/cancelled
   // sources and seen entries that have fallen out of the cache cannot starve
-  // productive fallback searches.
-  const ordered: Job[] = [];
+  // productive fallback searches. Keep cursor lookup in the full candidate
+  // list, however: a source refreshed by the previous run becomes ineligible
+  // for the next 24 hours, and filtering it out before reading the cursor
+  // would restart the rotation from the first eligible source every time.
+  const eligibleKeys = new Set<string>();
   let searchJobCount = 0;
   for (const job of candidates) {
     if (!eligibility.get(job.key)) { continue; }
@@ -142,26 +145,28 @@ export async function runDiscoveryBackgroundRefresh(overrides: Partial<Dependenc
       if (searchJobCount >= MAX_SAVED_SEARCH_SOURCES) { continue; }
       searchJobCount++;
     }
-    ordered.push(job);
+    eligibleKeys.add(job.key);
   }
   const attemptedKeys: string[] = [];
   let failedCount = 0;
   let stopReason: DiscoveryBackgroundStopReason = 'no-work';
   if (candidates.length) {
     stopReason = 'batch-complete';
-    const cursorIndex = ordered.findIndex((job) => job.key === cursor);
-    const firstFallbackIndex = ordered.findIndex((job) => job.tier === 'fallback');
+    const cursorIndex = candidates.findIndex((job) => job.key === cursor);
+    const firstFallbackIndex = candidates.findIndex((job) => job.tier === 'fallback');
     const cursorInFallback = cursorIndex >= 0 && firstFallbackIndex >= 0 && cursorIndex >= firstFallbackIndex;
     // If the previous run ended in the fallback rotation, start with any
     // eligible default/seen sources instead of waiting for the whole fallback
     // list to wrap around.
-    const priorityPending = cursorInFallback && ordered.slice(0, firstFallbackIndex).some((job) => eligibility.get(job.key));
-    const start = priorityPending ? 0 : cursorIndex >= 0 ? (cursorIndex + 1) % ordered.length : 0;
+    const priorityPending = cursorInFallback &&
+      candidates.slice(0, firstFallbackIndex).some((job) => eligibleKeys.has(job.key));
+    const start = priorityPending ? 0 : cursorIndex >= 0 ? (cursorIndex + 1) % candidates.length : 0;
     let ran = 0;
-    for (let offset = 0; offset < ordered.length && ran < DISCOVERY_BACKGROUND_BATCH_SIZE; offset++) {
+    for (let offset = 0; offset < candidates.length && ran < DISCOVERY_BACKGROUND_BATCH_SIZE; offset++) {
       if (deps.shouldYield()) { stopReason = 'yield'; break; }
       if (deps.now() - startedAt >= deps.budgetMs) { stopReason = 'budget'; break; }
-      const job = ordered[(start + offset) % ordered.length];
+      const job = candidates[(start + offset) % candidates.length];
+      if (!eligibleKeys.has(job.key)) { continue; }
       console.info(`[Discovery refresh] Starting source ${ran + 1}`);
       attemptedKeys.push(job.key);
       let failed = false;
