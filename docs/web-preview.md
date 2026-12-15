@@ -32,7 +32,9 @@ preview URL with `QEEMAT_WEB_URL`.
 - `web/main.tsx` mounts the existing `App` root with `react-dom`.
 - `react-native` resolves to `web/shims/react-native.ts`, which re-exports
   `react-native-web` and adds browser-safe `PermissionsAndroid` and
-  `BackHandler` shims.
+  `BackHandler` shims plus a small DOM-backed `Alert.alert` so confirmation
+  buttons (remove product, delete local data, post-save choices) actually run
+  their callbacks instead of hitting React Native Web's no-op implementation.
 - `react-native-svg` uses a small DOM SVG shim, and `lucide-react-native` is
   aliased to `lucide-react` for the web preview.
 - `react-native-safe-area-context` and the clipboard package use small web

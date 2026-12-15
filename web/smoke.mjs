@@ -62,6 +62,12 @@ try {
   await page.getByText('Settings', { exact: true }).last().click();
   await page.getByText('Delete all local data', { exact: true }).waitFor({ timeout: 10000 });
   console.log('Settings: rendered');
+  await page.getByText('Delete all local data', { exact: true }).click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.waitFor({ timeout: 5000 });
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'detached', timeout: 5000 });
+  console.log('Alert dialog: rendered and dismissed');
 
   if (pageErrors.length) {
     throw new Error(`Page errors:\n${pageErrors.join('\n')}`);
