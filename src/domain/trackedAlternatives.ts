@@ -316,6 +316,7 @@ export function buildTrackedSearchQuery(product: TrackedSearchQueryInput): strin
     }
   }
   let query = tokens.join(' ');
+  query = query.replace(/(\d)p(\d)/g, '$1.$2');
   if (query.length > MAX_QUERY_LENGTH) {
     query = query.slice(0, MAX_QUERY_LENGTH);
     const lastSpace = query.lastIndexOf(' ');

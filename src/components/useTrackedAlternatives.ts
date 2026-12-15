@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 
 import {
   getTrackedAlternativesSnapshot,
@@ -71,6 +72,7 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
   const [liveResult, setLiveResult] = useState<TrackedAlternativesSearchResult>();
   const [searching, setSearching] = useState(false);
   const [searchIssue, setSearchIssue] = useState<TrackedAlternativesSearchIssue>();
+  const [, setFreshnessTick] = useState(0);
 
   const productRef = useRef(product);
   productRef.current = product;
@@ -88,6 +90,32 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
       searchingRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setFreshnessTick((value) => value + 1);
+      }
+    });
+    return () => subscription?.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!liveResult) {
+      return undefined;
+    }
+    const observedAt = liveResult.observedAt ? Date.parse(liveResult.observedAt) : NaN;
+    if (!Number.isFinite(observedAt)) {
+      return undefined;
+    }
+    const remaining = observedAt + TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS - Date.now();
+    if (remaining <= 0) {
+      setFreshnessTick((value) => value + 1);
+      return undefined;
+    }
+    const timer = setTimeout(() => setFreshnessTick((value) => value + 1), remaining + 1);
+    return () => clearTimeout(timer);
+  }, [liveResult]);
 
   useEffect(() => {
     contextRef.current = contextKey;
@@ -208,10 +236,11 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     () => (useLive ? matchTrackedAlternatives(product, rawProducts) : currentCachedSnapshot?.candidates ?? []),
     [useLive, product, rawProducts, currentCachedSnapshot]
   );
+  const livePricesStale = useLive && isObservationStale(liveResult?.observedAt);
   const cachedPricesStale = !useLive && currentCachedSnapshot !== undefined && isSavedSnapshotStale(currentCachedSnapshot);
   const evaluation = useMemo(
-    () => evaluateMatchedAlternatives(product, candidates, { pricesStale: cachedPricesStale }),
-    [product, candidates, cachedPricesStale]
+    () => evaluateMatchedAlternatives(product, candidates, { pricesStale: livePricesStale || cachedPricesStale }),
+    [product, candidates, livePricesStale, cachedPricesStale]
   );
   const hasData = currentCachedSnapshot !== undefined || useLive;
   const fromCache = hasData && !useLive;
@@ -238,4 +267,9 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
 function isSavedSnapshotStale(snapshot: TrackedAlternativesSnapshot): boolean {
   const savedAt = Date.parse(snapshot.savedAt);
   return !Number.isFinite(savedAt) || Date.now() - savedAt > TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS;
+}
+
+function isObservationStale(observedAt: string | undefined): boolean {
+  const timestamp = observedAt ? Date.parse(observedAt) : NaN;
+  return !Number.isFinite(timestamp) || Date.now() - timestamp > TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS;
 }

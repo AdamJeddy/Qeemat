@@ -85,6 +85,15 @@ type ComparableBasis = {
 const UNKNOWN_BUCKET = '\u0000unknown';
 const UNKNOWN_GROUP_BRAND = 'unknown';
 const CANONICAL_TYPE_TOKEN = 'other';
+/**
+ * Marketing words that describe a product category without identifying a
+ * different model line. Extra suffix tokens outside this list, the shared
+ * product type or a shared accessory kind make a compact subset match unsafe.
+ */
+const COMPACT_SUFFIX_DESCRIPTOR_TOKENS = new Set([
+  'hair', 'running', 'gaming', 'wireless', 'bluetooth', 'noise', 'canceling', 'cancelling',
+  'electric', 'smart', 'portable', 'cordless', 'foldable', 'waterproof', 'rechargeable', 'digital'
+]);
 
 export function groupDiscoveryProducts(
   products: DiscoveryProduct[],
@@ -567,8 +576,31 @@ function compactUntypedMatch(
     if (!sameTokens(concise.qualifiers, other.qualifiers)) {
       return false;
     }
-    return coreModelCompatible(concise, other);
+    if (!coreModelCompatible(concise, other)) {
+      return false;
+    }
+    return canIgnoreCompactSuffixes(
+      other.signature.filter((token) => !concise.signature.includes(token)),
+      left,
+      right
+    );
   });
+}
+
+function canIgnoreCompactSuffixes(
+  extraTokens: string[],
+  left: ListingIdentity,
+  right: ListingIdentity
+): boolean {
+  if (extraTokens.length === 0) {
+    return true;
+  }
+  const sharedAccessoryKinds = new Set(left.accessoryKinds.filter((kind) => right.accessoryKinds.includes(kind)));
+  return extraTokens.every((token) =>
+    productTypeKey([token]) !== 'other' ||
+    sharedAccessoryKinds.has(token) ||
+    COMPACT_SUFFIX_DESCRIPTOR_TOKENS.has(token)
+  );
 }
 
 /** A compact untyped title needs a model token or a distinctive non-qualifier word. */

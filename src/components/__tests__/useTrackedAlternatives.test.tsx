@@ -1,4 +1,5 @@
 import React from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import renderer, { act } from 'react-test-renderer';
 
 import { useTrackedAlternatives, type TrackedAlternativesViewState } from '../useTrackedAlternatives';
@@ -30,6 +31,7 @@ const OBSERVED_AT = '2026-12-14T08:00:00.000Z';
 const SAVED_AT = new Date().toISOString();
 const QUERY = 'Nike air zoom pegasus 41';
 const PEGASUS = 'Nike Air Zoom Pegasus 41 Running Shoes';
+const CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function listing(siteKey: SiteKey, overrides: Partial<DiscoveryProduct> = {}): DiscoveryProduct {
   const id = overrides.id ?? `${siteKey}-pegasus`;
@@ -380,6 +382,79 @@ describe('useTrackedAlternatives', () => {
     expect(mockLoadSearch).toHaveBeenCalledTimes(1);
     expect(mockSaveSnapshot).toHaveBeenCalledTimes(1);
     expect(latestState.summary?.kind).toBe('cheaper-elsewhere');
+    await act(async () => tree.unmount());
+  });
+
+  it('suppresses claims when a retained live result becomes stale on foregrounding', async () => {
+    const product = tracked();
+    const liveObservedAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const amazon = listing('amazon_ae', { id: 'amazon', priceMinor: 37900, observedAt: liveObservedAt });
+    const liveResult: TrackedAlternativesSearchResult = {
+      query: QUERY,
+      observedAt: liveObservedAt,
+      sources: [{ request: requestFor('amazon_ae'), status: 'ready', products: [amazon], observedAt: liveObservedAt }]
+    };
+    const handlers: ((state: AppStateStatus) => void)[] = [];
+    const remove = jest.fn();
+    (AppState.addEventListener as unknown as jest.Mock).mockImplementationOnce((_type: string, handler: (state: AppStateStatus) => void) => {
+      handlers.push(handler);
+      return { remove };
+    });
+    const now = jest.spyOn(Date, 'now');
+    try {
+      mockLoadSearch.mockResolvedValueOnce(liveResult);
+      const tree = await mount(product);
+      await act(async () => {
+        check();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      expect(latestState.fromCache).toBe(false);
+      expect(latestState.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 4000 });
+
+      const staleNow = Date.parse(liveObservedAt) + CLAIM_MAX_AGE_MS + 60 * 60 * 1000;
+      now.mockReturnValue(staleNow);
+      await act(async () => {
+        for (const handler of handlers) {
+          handler('active');
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      expect(latestState.fromCache).toBe(false);
+      expect(latestState.offers[0]).toMatchObject({ claimEligible: false, reason: 'prices_stale' });
+      expect(latestState.summary).toMatchObject({ kind: 'reference-unavailable' });
+      expect(latestState.summary?.savingMinor).toBeUndefined();
+      await act(async () => tree.unmount());
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('expires claims for a retained live result when the claim window elapses without a remount', async () => {
+    const product = tracked();
+    const liveObservedAt = new Date(Date.now() - CLAIM_MAX_AGE_MS + 1500).toISOString();
+    const amazon = listing('amazon_ae', { id: 'amazon', priceMinor: 37900, observedAt: liveObservedAt });
+    mockLoadSearch.mockResolvedValueOnce({
+      query: QUERY,
+      observedAt: liveObservedAt,
+      sources: [{ request: requestFor('amazon_ae'), status: 'ready', products: [amazon], observedAt: liveObservedAt }]
+    });
+    const tree = await mount(product);
+    await act(async () => {
+      check();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    expect(latestState.offers[0]).toMatchObject({ claimEligible: true });
+    expect(latestState.summary).toMatchObject({ kind: 'cheaper-elsewhere' });
+
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 1900));
+    });
+    expect(latestState.offers[0]).toMatchObject({ claimEligible: false, reason: 'prices_stale' });
+    expect(latestState.summary).toMatchObject({ kind: 'reference-unavailable' });
+    expect(latestState.summary?.savingMinor).toBeUndefined();
     await act(async () => tree.unmount());
   });
 

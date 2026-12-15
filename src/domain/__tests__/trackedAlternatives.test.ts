@@ -81,17 +81,24 @@ describe('tracked-product search query', () => {
     expect(buildTrackedSearchQuery({ title: 'Apple Pencil', brand: 'Apple' })).toBe('Apple pencil');
   });
 
+  it('converts internal decimal quantity tokens into retailer-facing query text', () => {
+    expect(buildTrackedSearchQuery({ title: 'Al Ain Water 1.5 L', brand: 'Al Ain' })).toBe('Al Ain 1.5l');
+    expect(buildTrackedSearchQuery({ title: 'Acme Serum 2.5 ml', brand: 'Acme' })).toBe('Acme 2.5ml');
+  });
+
   it('produces queries that the existing search tokenizer accepts for the same product', () => {
     const nike = listing('amazon_ae', { title: "Nike Air Zoom Pegasus 41 Men's Running Shoes - Black" });
     const apple = listing('amazon_ae', { title: 'Apple iPhone 16 Pro 128 GB', brand: 'Apple' });
     const dior = listing('amazon_ae', { title: 'Dior Sauvage Eau de Parfum 100ml', brand: 'Dior' });
     const pencil = listing('amazon_ae', { title: 'Apple Pencil Pro', brand: 'Apple' });
     const balance = listing('amazon_ae', { title: 'New Balance 550 Sneakers', brand: 'New Balance' });
+    const water = listing('amazon_ae', { title: 'Al Ain Water 1.5 L', brand: 'Al Ain' });
     expect(matchesProductSearch(nike, 'Nike air zoom pegasus 41')).toBe(true);
     expect(matchesProductSearch(apple, 'Apple 16 pro 128gb')).toBe(true);
     expect(matchesProductSearch(dior, 'Dior sauvage 100ml')).toBe(true);
     expect(matchesProductSearch(pencil, 'Apple pencil pro')).toBe(true);
     expect(matchesProductSearch(balance, 'New Balance 550')).toBe(true);
+    expect(matchesProductSearch(water, buildTrackedSearchQuery({ title: 'Al Ain Water 1.5 L', brand: 'Al Ain' })!)).toBe(true);
   });
 
   it('uses the leading brand word when the tracker has no brand and omits ambiguous short titles', () => {
@@ -344,6 +351,18 @@ describe('grouping-identity parity', () => {
       left: listing('noon', { title: 'Dyson Supersonic', brand: 'Dyson', id: 'a' }),
       right: listing('amazon_ae', { title: 'Dyson Supersonic Hair Dryer', brand: 'Dyson', id: 'b' }),
       expected: true
+    },
+    {
+      name: 'Apple Pencil does not match Apple Pencil USB-C',
+      left: listing('noon', { title: 'Apple Pencil', brand: 'Apple', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Apple Pencil USB-C', brand: 'Apple', id: 'b' }),
+      expected: false
+    },
+    {
+      name: 'Dyson Supersonic does not match Dyson Supersonic Nural Hair Dryer',
+      left: listing('noon', { title: 'Dyson Supersonic', brand: 'Dyson', id: 'a' }),
+      right: listing('amazon_ae', { title: 'Dyson Supersonic Nural Hair Dryer', brand: 'Dyson', id: 'b' }),
+      expected: false
     },
     {
       name: 'exact Beats Studio Pro title',
@@ -818,6 +837,18 @@ describe('tracked price comparison', () => {
       listing('amazon_ae', { id: 'balance', title: 'New Balance 550 Sneakers', brand: 'New Balance', priceMinor: 34900 })
     ]);
     expect(balanceEvaluation.summary).toMatchObject({ kind: 'cheaper-elsewhere', savingMinor: 5000 });
+  });
+
+  it('does not claim savings against a different model line in a compact title', () => {
+    const pencil = tracked({ title: 'Apple Pencil', brand: 'Apple', currentPriceMinor: 29900 });
+    expect(evaluateTrackedAlternatives(pencil, [
+      listing('amazon_ae', { id: 'pencil-usbc', title: 'Apple Pencil USB-C', brand: 'Apple', priceMinor: 19900 })
+    ]).summary.kind).toBe('no-match');
+
+    const dyson = tracked({ title: 'Dyson Supersonic', brand: 'Dyson', currentPriceMinor: 179900 });
+    expect(evaluateTrackedAlternatives(dyson, [
+      listing('amazon_ae', { id: 'dyson-nural', title: 'Dyson Supersonic Nural Hair Dryer', brand: 'Dyson', priceMinor: 149900 })
+    ]).summary.kind).toBe('no-match');
   });
 
   it('reports no-match with no offers when nothing conservatively matches', () => {
