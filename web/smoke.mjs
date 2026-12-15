@@ -29,9 +29,30 @@ const pageErrors = [];
 page.on('pageerror', (error) => pageErrors.push(error.stack || error.message));
 page.on('dialog', (dialog) => dialog.accept().catch(() => undefined));
 
+async function assertFramedLayout(label) {
+  const layout = await page.evaluate(() => {
+    const root = document.getElementById('root')?.getBoundingClientRect();
+    return {
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      scrollHeight: document.documentElement.scrollHeight,
+      rootWidth: root?.width ?? 0,
+      rootHeight: root?.height ?? 0
+    };
+  });
+  if (layout.scrollHeight > layout.viewportHeight + 1 || layout.scrollWidth > layout.viewportWidth + 1) {
+    throw new Error(`${label} overflowed the browser document instead of fitting the app frame: ${JSON.stringify(layout)}`);
+  }
+  if (layout.rootWidth > Math.min(430, layout.viewportWidth) + 1) {
+    throw new Error(`${label} rendered wider than the handset frame: ${JSON.stringify(layout)}`);
+  }
+}
+
 try {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.getByText('Watchlist', { exact: true }).first().waitFor({ timeout: 15000 });
+  await assertFramedLayout('Onboarding');
   for (let index = 0; index < 2; index += 1) {
     const skip = page.getByText('Skip', { exact: true });
     if (await skip.count()) {
@@ -39,6 +60,7 @@ try {
       await page.waitForTimeout(150);
     }
   }
+  await assertFramedLayout('Tabs shell');
 
   await page.getByText('Explore', { exact: true }).click();
   let exploreState = 'timed out';
@@ -58,6 +80,7 @@ try {
     throw new Error('Explore neither rendered products nor an explicit offline state within 20 seconds.');
   }
   console.log(`Explore: ${exploreState}`);
+  await assertFramedLayout('Explore');
 
   await page.getByText('Settings', { exact: true }).last().click();
   await page.getByText('Delete all local data', { exact: true }).waitFor({ timeout: 10000 });
@@ -65,6 +88,18 @@ try {
   await page.getByText('Delete all local data', { exact: true }).click();
   const dialog = page.getByRole('alertdialog');
   await dialog.waitFor({ timeout: 5000 });
+  const dialogFitsFrame = await page.evaluate(() => {
+    const root = document.getElementById('root')?.getBoundingClientRect();
+    const alert = document.querySelector('[data-qeemat-alert]')?.getBoundingClientRect();
+    if (!root || !alert) return true;
+    return Math.abs(root.left - alert.left) <= 1 &&
+      Math.abs(root.top - alert.top) <= 1 &&
+      Math.abs(root.width - alert.width) <= 1 &&
+      Math.abs(root.height - alert.height) <= 1;
+  });
+  if (!dialogFitsFrame) {
+    throw new Error('Alert dialog escaped the handset frame.');
+  }
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await dialog.waitFor({ state: 'detached', timeout: 5000 });
   console.log('Alert dialog: rendered and dismissed');

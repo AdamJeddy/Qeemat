@@ -7,11 +7,7 @@ export function SafeAreaProvider({ children }: { children?: React.ReactNode }) {
 }
 
 export function SafeAreaView({ edges, style, children, ...rest }: any) {
-  return (
-    <View {...rest} style={[{ flex: 1 }, style]}>
-      {children}
-    </View>
-  );
+  return <View {...rest} style={style}>{children}</View>;
 }
 
 export function useSafeAreaInsets() {

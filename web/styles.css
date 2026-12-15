@@ -1,15 +1,125 @@
 html,
-body,
-#root {
+body {
   height: 100%;
   margin: 0;
 }
 
+:root {
+  /* Bounds of the simulated handset frame, shared with portalled modals and
+     the browser Alert dialog. On a phone the frame fills the viewport. */
+  --qeemat-frame-top: 0px;
+  --qeemat-frame-left: max(0px, calc((100vw - 430px) / 2));
+  --qeemat-frame-width: min(430px, 100vw);
+  --qeemat-frame-height: 100vh;
+  --qeemat-frame-height: 100dvh;
+  --qeemat-frame-radius: 0px;
+}
+
 body {
-  background: #eef2f8;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 0%, #f8fafc 0%, #e7eef7 48%, #d6e1ef 100%);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 * {
   box-sizing: border-box;
+}
+
+#root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 430px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: #f8fafc;
+  isolation: isolate;
+}
+
+#root > div {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* react-native-web portals Modal content to direct children of <body>.
+   Keep those sheets inside the same handset frame as the app. */
+body > div:not(#root):not([data-qeemat-alert]) [role='dialog'] {
+  position: fixed !important;
+  top: var(--qeemat-frame-top) !important;
+  left: var(--qeemat-frame-left) !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: var(--qeemat-frame-width) !important;
+  height: var(--qeemat-frame-height) !important;
+  z-index: 1200;
+  overflow: hidden;
+  border-radius: var(--qeemat-frame-radius);
+}
+
+body > [data-qeemat-alert] {
+  top: var(--qeemat-frame-top) !important;
+  left: var(--qeemat-frame-left) !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: var(--qeemat-frame-width) !important;
+  height: var(--qeemat-frame-height) !important;
+  border-radius: var(--qeemat-frame-radius);
+  overflow: hidden;
+}
+
+@media (min-width: 480px) {
+  :root {
+    --qeemat-frame-top: 16px;
+    --qeemat-frame-left: calc((100vw - 430px) / 2);
+    --qeemat-frame-width: 430px;
+    --qeemat-frame-height: calc(100dvh - 32px);
+    --qeemat-frame-radius: 24px;
+  }
+
+  body {
+    padding: 16px 0;
+    box-sizing: border-box;
+  }
+
+  #root {
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    border-radius: 24px;
+    box-shadow:
+      0 24px 60px rgba(15, 23, 42, 0.2),
+      0 4px 14px rgba(15, 23, 42, 0.08);
+  }
+}
+
+@media (min-width: 600px) {
+  :root {
+    --qeemat-frame-top: 24px;
+    --qeemat-frame-left: calc((100vw - 430px) / 2);
+    --qeemat-frame-width: 430px;
+    --qeemat-frame-height: calc(100dvh - 48px);
+    --qeemat-frame-radius: 28px;
+  }
+
+  body {
+    padding: 24px 0;
+    box-sizing: border-box;
+  }
+
+  #root {
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    border-radius: 28px;
+    box-shadow:
+      0 30px 80px rgba(15, 23, 42, 0.22),
+      0 4px 14px rgba(15, 23, 42, 0.08);
+  }
 }

@@ -1,6 +1,21 @@
 // @ts-nocheck -- Web implementation alias for react-native.
-import { Alert as WebAlert } from 'react-native-web';
+import { Alert as WebAlert, StyleSheet as RNWStyleSheet } from 'react-native-web';
 export * from 'react-native-web';
+
+// React Native's StyleSheet exposes absoluteFillObject; react-native-web only
+// exposes the registered absoluteFill style. The app spreads absoluteFillObject
+// for overlays and chart labels, so without this every overlay falls into the
+// normal document flow instead of covering its parent.
+export const StyleSheet = {
+  ...RNWStyleSheet,
+  absoluteFillObject: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0
+  }
+};
 
 type BrowserAlertButton = {
   text?: string;
