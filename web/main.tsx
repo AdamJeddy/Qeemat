@@ -11,3 +11,12 @@ if (!container) {
 }
 
 createRoot(container).render(<App />);
+
+// The service worker is only used by a production build served over HTTPS
+// (or localhost preview); it caches the static app shell so the installed PWA
+// can open offline. The Vite dev server keeps its normal HMR behaviour.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  });
+}
