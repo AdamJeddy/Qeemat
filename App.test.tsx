@@ -71,6 +71,7 @@ const mockLoadProductSearch = jest.requireMock('./src/domain/discoverySearchCata
 const mockGetTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').getTrackedAlternativesSnapshot as jest.Mock;
 const mockSaveTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').saveTrackedAlternativesSnapshot as jest.Mock;
 const mockLoadTrackedAlternativesSearch = jest.requireMock('./src/domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
+const FRESH_OBSERVED_AT = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
 describe('AddScreen', () => {
   beforeEach(() => {
@@ -711,12 +712,12 @@ describe('DetailScreen', () => {
       currentPriceMinor: 41900,
       lastAvailability: 'in_stock',
       lastErrorCode: 'ok',
-      lastCheckedAt: '2026-12-14T08:00:00.000Z',
+      lastCheckedAt: FRESH_OBSERVED_AT,
       alertMode: 'price_drop',
       checkPreference: 'daily',
       isActive: true,
       createdAt: '2026-12-01T00:00:00.000Z',
-      updatedAt: '2026-12-14T08:00:00.000Z'
+      updatedAt: FRESH_OBSERVED_AT
     };
     const offer = {
       id: 'amazon-pegasus',
@@ -728,7 +729,7 @@ describe('DetailScreen', () => {
       priceMinor: 37900,
       currency: 'AED',
       availability: 'in_stock' as const,
-      observedAt: '2026-12-14T08:00:00.000Z'
+      observedAt: FRESH_OBSERVED_AT
     };
     mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
     mockGetTrackedAlternativesSnapshot.mockResolvedValueOnce({
@@ -738,7 +739,7 @@ describe('DetailScreen', () => {
       brand: 'Nike',
       candidates: [offer],
       coverage: { totalStores: 19, checkedStores: 1, unavailableStores: [] },
-      observedAt: '2026-12-14T08:00:00.000Z',
+      observedAt: FRESH_OBSERVED_AT,
       savedAt: new Date().toISOString()
     });
     const navigate = jest.fn();
@@ -780,12 +781,12 @@ describe('DetailScreen', () => {
       currentPriceMinor: 41900,
       lastAvailability: 'in_stock',
       lastErrorCode: 'ok',
-      lastCheckedAt: '2026-12-14T08:00:00.000Z',
+      lastCheckedAt: FRESH_OBSERVED_AT,
       alertMode: 'price_drop',
       checkPreference: 'daily',
       isActive: true,
       createdAt: '2026-12-01T00:00:00.000Z',
-      updatedAt: '2026-12-14T08:00:00.000Z'
+      updatedAt: FRESH_OBSERVED_AT
     };
     const offer = {
       id: 'amazon-pegasus',
@@ -797,13 +798,13 @@ describe('DetailScreen', () => {
       priceMinor: 37900,
       currency: 'AED',
       availability: 'in_stock' as const,
-      observedAt: '2026-12-14T08:00:00.000Z'
+      observedAt: FRESH_OBSERVED_AT
     };
     mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
     mockLoadTrackedAlternativesSearch.mockResolvedValueOnce({
       query: 'Nike air zoom pegasus 41',
-      observedAt: '2026-12-14T08:00:00.000Z',
-      sources: [{ request: { siteKey: 'amazon_ae' }, status: 'ready', products: [offer], observedAt: '2026-12-14T08:00:00.000Z' }]
+      observedAt: FRESH_OBSERVED_AT,
+      sources: [{ request: { siteKey: 'amazon_ae' }, status: 'ready', products: [offer], observedAt: FRESH_OBSERVED_AT }]
     });
     let tree: renderer.ReactTestRenderer;
     await act(async () => {
