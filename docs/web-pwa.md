@@ -21,13 +21,31 @@ preview for real price tracking.
   worker.
 - `publicDir` is enabled in `web/vite.config.mjs`, so the manifest, service
   worker and icons are copied into `web-build/`.
+- `web/server.mjs` + `web/proxy.mjs` provide a standalone self-hosted server
+  (`npm run web:serve`): it serves `web-build/` and the same-origin
+  `/__qeemat/proxy` using the configured retailer host allowlist from
+  `src/domain/sites.ts`. It supports optional TLS via `TLS_CERT_FILE` /
+  `TLS_KEY_FILE`.
 
 Build and inspect locally:
 
 ```bash
 npm run web:build
 npm run web:preview   # http://127.0.0.1:4173/
+npm run web:serve     # http://127.0.0.1:8080/ (static build + allowlisted proxy)
 ```
+
+To try it from an iPad/tablet on the same network:
+
+```bash
+npm run web:build
+HOST=0.0.0.0 npm run web:serve
+# open http://<computer-lan-ip>:8080/ on the tablet
+```
+
+LAN HTTP works for online use; service-worker/offline installation requires
+HTTPS (or localhost), so use `TLS_CERT_FILE`/`TLS_KEY_FILE` or a TLS reverse
+proxy/Cloudflare Tunnel for a fully installable PWA.
 
 On localhost, Chrome/Edge DevTools → Application should show the manifest,
 icons and an activated service worker. The app can be installed from the
@@ -55,7 +73,7 @@ offline**; they do not solve live retailer fetching.
 
 | Option | What it means | Trade-offs |
 | --- | --- | --- |
-| **A. Same-origin serverless proxy (recommended for parity)** | Host `web-build` on Cloudflare Pages and add a small Pages Function/Worker at `/__qeemat/proxy` that implements the preview proxy's safeguards with a retailer host allowlist. | Live Explore/search/detail work on iPad. Adds a small read-only server component, which conflicts with the current "no backend" constraint and needs explicit approval. Needs rate limiting and abuse/ToS review. |
+| **A. Same-origin proxy (recommended for parity)** | Run the included self-hosted Node server (`web:serve`) or deploy `web-build` with an equivalent same-origin Function/Worker proxy. It implements the preview proxy's safeguards with a retailer host allowlist. | Live Explore/search/detail work on iPad. Adds a small read-only server component, which conflicts with the current "no backend" constraint and needs explicit approval before public hosting. Needs rate limiting and abuse/ToS review. |
 | **B. Local companion proxy** | User runs `npm run web:proxy` on a laptop; the installed PWA points at it over the LAN. | No cloud backend and keeps data local, but requires a running computer, LAN discovery/firewall setup, and HTTPS/mixed-content handling for an HTTPS PWA. Not practical for most iPad users. |
 | **C. Static/offline demo only** | Installable shell with cached data; live refresh disabled until a proxy is configured. | Zero backend and trivial to host, but cannot add or refresh products; useful only as a UI/storage preview. |
 
@@ -66,13 +84,17 @@ or cloud data.
 
 ## Recommended architecture (Option A)
 
-1. **Hosting:** Cloudflare Pages project built from `dev` with command
-   `npm run web:build` and output directory `web-build` (Node 20+). Serve on
-   HTTPS; use a custom domain or `*.pages.dev` while evaluating. Static assets
-   are hashed and can be cached aggressively; `index.html` and `/sw.js` should
-   not be cached long-term.
-2. **Proxy:** a Pages Function mounted at `/__qeemat/proxy` (same origin, so
-   the existing browser fetch patch needs no CORS change).
+The self-hosted Node server is implemented and usable locally/LAN now. For a
+publicly reachable iPad app, the remaining decision is where to host that
+server (or an equivalent Cloudflare Pages Function) and who can access it.
+
+1. **Hosting:** either run `HOST=0.0.0.0 npm run web:serve` on a trusted
+   computer/LAN, or deploy `web-build` plus the proxy as a small Node service
+   or Cloudflare Pages project. Serve on HTTPS for a publicly reachable iPad
+   PWA; hashed assets can be cached aggressively while `index.html` and
+   `/sw.js` stay short-lived.
+2. **Proxy:** mounted at `/__qeemat/proxy` on the same origin (the standalone
+   server already does this, so the browser fetch patch needs no CORS change).
    - Allowlist retailer hostnames from `src/domain/sites.ts` (and update the
      allowlist via a normal code change); reject arbitrary URLs and redirects
      to non-allowlisted hosts.
@@ -123,9 +145,11 @@ keyboard and pull-to-refresh; Safari may evict local storage under pressure
 
 - [ ] Merge responsive tablet/desktop web layout.
 - [ ] Merge installable PWA shell (manifest, icons, service worker, metadata).
-- [ ] Decide Option A/B/C and approve a hosted proxy if Option A is chosen.
-- [ ] Implement allowlisted `/__qeemat/proxy` Function + rate limits and
-      security headers; deploy a preview URL and smoke-test from an iPad.
+- [x] Build the standalone allowlisted `/__qeemat/proxy` server for local/LAN
+      self-hosting.
+- [ ] Decide public hosting (run the Node server on a trusted network vs
+      deploy a hosted proxy), add rate limits/access control, and smoke-test
+      from an iPad over HTTPS.
 - [ ] Make onboarding/Settings/share web-aware.
 - [ ] Lighthouse/PWA install + offline reload checks on desktop and iPad.
 - [ ] Define supported-store allowlist, monitoring, cost limits and rollback.
@@ -133,8 +157,8 @@ keyboard and pull-to-refresh; Safari may evict local storage under pressure
 ## Open decisions
 
 - Is a small read-only hosted proxy acceptable, given the project's
-  local-first/no-backend constraint?
-- Which host/domain should own the PWA (Cloudflare Pages is the natural fit
-  for a same-origin Function)?
+  local-first/no-backend constraint? The self-hosted server is available for
+  local/LAN use without a cloud account.
+- Which host/domain should own a publicly reachable PWA?
 - Should the web app be public, unlisted or preview-only initially?
 - Which stores are in the public proxy allowlist, and what rate limits apply?
