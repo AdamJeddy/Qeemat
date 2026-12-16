@@ -29,6 +29,30 @@ The same rendered listing cards now back the watched-link feature
 returned 48 parsed cards, and a watched link records those IDs as its baseline
 for later new-product comparisons.
 
+## Android device finding — 16 December 2026 (issue #122)
+
+Device testing on a Samsung SM-S928B (Android 17) with the WebView-first build
+reproduced the user's error even though the WebView successfully loaded the
+product page. The WebView extracted 432,141 characters of rendered HTML from
+`.../men-fade-nitro-ls-y2k-lace-up-outdoor-shoes-black/2094948/p/`; the app
+then reported “Qeemat could not find product details on this page.”
+
+The mobile page uses different size markup from desktop: the visible sizes are
+`li.size_item` entries inside `.mobile_size_list` (with `small_stock` and
+`size_not_available` classes), while the hidden desktop-style `ul.size_list`
+uses `span.size_label` inside unclassed `li` elements. The old extractor only
+matched `ul.size_list` items carrying `size_item`, found zero variants, and
+`withBflSizeVariants` returned `undefined` for an in-stock product. The
+WebView-first fetch therefore exposed a parser gap rather than a Cloudflare
+failure on this page.
+
+`src/domain/bfl.ts` now reads compact `li.size_item` entries (desktop and
+mobile), reads `span.size_label` entries in desktop-style lists, deduplicates
+the repeated sizing-system tabs, keeps `small_stock` as available, and maps
+`size_not_available`/`not_clickable` to out-of-stock variants. The parser is
+covered against captured desktop and mobile HTML, including the multi-size
+mobile page (`2094169`: EU 40.5–47.5, with 47.5 out of stock).
+
 ## Current storefront update — 27 October 2026
 
 The user supplied working category URLs. Browser research mapped 292 listings and confirmed 48 shoes cards. `src/domain/bfl.ts` parses current size labels, sizing systems and availability; IDs derive from the source product and choice, with no invented SKU or selection URL. `discoveryListings.ts` reads rendered product cards. HTTP application shells fall back to the native browser, which waits for actual listing/PDP content. Ordinary Turnstile widgets are no longer mistaken for blocking interstitials.
