@@ -1,10 +1,10 @@
 # Watched-list store sources
 
-**Status:** implemented on `dev` on 16 December 2026. Watched lists now cover **BFL plus all 20 supported stores** (issues #134–#153, epic #133). The registry lives in [`src/domain/watchedListSources/`](../src/domain/watchedListSources/); each store has its own source file, fixtures and tests.
+**Status:** implemented on `dev` on 16 December 2026 and refined after the first device review the same evening. Watched lists cover **BFL plus all 20 supported stores** (issues #134–#153, epic #133). The registry lives in [`src/domain/watchedListSources/`](../src/domain/watchedListSources/); each store has its own source file, fixtures and tests. Feedback-pass changes: a Track-a-product-style Add-list flow (link first, live store detection, mixed default examples, collapsed store browser), extra Centrepoint and Zara examples verified from user-provided URLs, Zara image loading fix, Carrefour out-of-stock tracking fix, and removal of the preferred-background-hour setting.
 
 ## What is supported
 
-- In **Watchlist → + → Track a list**, the **Store** section lists all 21 sources with their logos. Picking a store (or pasting a supported link, which auto-detects the store) shows 2–4 **example cards of different kinds** for that store; tapping one fills the link input. Examples are real storefront URLs, labelled `Category`, `Brand`, `Sale`, `New arrivals`, `Filtered`, `Collection` or `Search`.
+- In **Watchlist → + → Track a list**, the screen mirrors **Track a product**: a **List link** field with a link icon comes first and the store is detected from the pasted URL, replacing any store picker with a **“<store> link detected”** status row. Before a store is chosen, a mixed **Example watch lists** set shows 10 real examples from nine stores covering every kind (Noon, Zara, Amazon, Carrefour, H&M, Sephora, AYM, Adidas, Nike and BFL). Choosing a store shows that store’s 2–4 **example cards of different kinds**; tapping any example fills the link input. There is no wall of store chips: the full 21-store list is collapsed behind a **Supported stores** disclosure, where tapping a store shows its examples. Examples are real storefront URLs, labelled `Category`, `Brand`, `Sale`, `New arrivals`, `Filtered`, `Collection` or `Search`.
 - Every source declares its canonical host(s), provider (`html`, `shopify` products JSON, or `woocommerce` Store API), fetch mode, accepted listing path shapes, single-product path shapes, and — for API-backed stores — the endpoint mapping (`fetchUrl`). See [`types.ts`](../src/domain/watchedListSources/types.ts).
 - **Kinds**:
   - `category` / `collection` — a category, department, collection or "all products" listing.
@@ -28,7 +28,7 @@
 
 ## Example watch lists by store
 
-The Add-list screen shows these examples when the store is picked; all URLs below are real retailer URLs. BFL keeps its existing three examples: `New Arrivals` (`https://www.brandsforless.com/en-ae/new-arrivals/`), the filtered new-arrivals link, and `Men Shoes` (`https://www.brandsforless.com/en-ae/men/shoes/`).
+The Add-list screen shows these examples when the store is picked or detected, and shows a mixed subset (one per kind across several stores) before that; all URLs below are real retailer URLs. BFL keeps its existing three examples: `New Arrivals` (`https://www.brandsforless.com/en-ae/new-arrivals/`), the filtered new-arrivals link, and `Men Shoes` (`https://www.brandsforless.com/en-ae/men/shoes/`).
 
 | Store | Fetch | Examples (kind — label — URL) |
 |---|---|---|
@@ -36,7 +36,7 @@ The Add-list screen shows these examples when the store is picked; all URLs belo
 | Amazon (#141) | `http_first` / `html` | **category** — Mobile Phones — `https://www.amazon.ae/s?fs=true&rh=n%3A15415001031`<br>**search** — Search: shoes — `https://www.amazon.ae/s?k=shoes`<br>**sale** — Deals — `https://www.amazon.ae/deals`<br>**new_arrivals** — New Launches — `https://www.amazon.ae/s?fs=true&rh=n%3A206848282031` |
 | Al Yousuf Accessories (#139) | `api` / `woocommerce` | **category** — Helmets — `https://ay-accessories.com/product-category/on-road/helmets/`<br>**sale** — Big Deals — `https://ay-accessories.com/product-category/big-deals/`<br>**collection** — Shop All — `https://ay-accessories.com/shop/`<br>**search** — Search: helmet — `https://ay-accessories.com/?s=helmet&post_type=product` |
 | Carrefour UAE (#135) | `http_first` / `html` | **category** — Headphones & Earphones — `https://www.carrefouruae.com/mafuae/en/c/NF1210300`<br>**search** — Search: shoes — `https://www.carrefouruae.com/mafuae/en/search?keyword=shoes`<br>**brand** — Carrefour brand — `https://www.carrefouruae.com/mafuae/en/c/00005`<br>**filtered** — Headphones & Earphones · JBL — `https://www.carrefouruae.com/mafuae/en/c/NF1210300?filter=brand_name%3A'JBL'` |
-| Centrepoint UAE (#148) | `webview_first` / `html` | **category** — Women · Shoes — `https://www.centrepointstores.com/ae/en/c/women-shoes`<br>**search** — Search: shoes — `https://www.centrepointstores.com/ae/en/search?q=shoes` |
+| Centrepoint UAE (#148) | `webview_first` / `html` | **category** — Women · Shoes — `https://www.centrepointstores.com/ae/en/c/women-shoes`<br>**new_arrivals** — Men · New Arrivals — `https://www.centrepointstores.com/ae/en/c/men-newarrivals`<br>**filtered** — Men · Recent products · Under AED 200 — `https://www.centrepointstores.com/ae/en/c/men?q=%3Aindex%3Arecent-products&price=,200&range=2,629`<br>**search** — Search: shoes — `https://www.centrepointstores.com/ae/en/search?q=shoes` |
 | Decathlon UAE (#144) | `api` / `shopify` | **category** — Hike & Camp — `https://decathlon.ae/collections/hike-camp`<br>**category** — Men's Footwear — `https://decathlon.ae/collections/men-footwear`<br>**brand** — Nabaiji — `https://decathlon.ae/collections/nabaiji`<br>**search** — Search: shoes — `https://decathlon.ae/search?type=product&q=shoes` |
 | Faces UAE (#147) | `http_first` / `html` | **category** — Skincare — `https://www.faces.ae/en/skincare`<br>**new_arrivals** — New In · Skincare — `https://www.faces.ae/en/new-skincare`<br>**sale** — Beauty Sale — `https://www.faces.ae/en/beauty-sale`<br>**search** — Search: perfume — `https://www.faces.ae/en/search?q=perfume` |
 | H&M UAE (#152) | `webview_first` / `html` | **category** — Women — Dresses — `https://ae.hm.com/en/shop-women/shop-product/dresses`<br>**new_arrivals** — Kids — New Arrivals — `https://ae.hm.com/en/shop-kids/boys-2-8y/new-arrivals`<br>**search** — Search: shoes — `https://ae.hm.com/en/search?q=shoes` |
@@ -51,11 +51,12 @@ The Add-list screen shows these examples when the store is picked; all URLs belo
 | Sharaf DG UAE (#151) | `http_first` / `html` | **category** — Laptops — `https://uae.sharafdg.com/c/computing/laptops/`<br>**search** — Search: iphone — `https://uae.sharafdg.com/?post_type=product&q=iphone`<br>**brand** — Apple brand — `https://uae.sharafdg.com/brand/apple/`<br>**sale** — Laptop Deals — `https://uae.sharafdg.com/laptop-deals/` |
 | Sun & Sand Sports UAE (#137) | `http_first` / `html` | **category** — Men's Shoes — `https://en-ae.sssports.com/mens/shoes`<br>**sale** — Sale — `https://en-ae.sssports.com/sale-2`<br>**brand** — Nike — `https://en-ae.sssports.com/brands/nike`<br>**search** — Search: shoes — `https://en-ae.sssports.com/search?q=shoes` |
 | The Deal UAE (#150) | `http_first` / `html` | **category** — Women · Clothing — `https://www.thedealoutlet.com/ae-en/women/clothing`<br>**sale** — Flash Sale · Women · Clothing — `https://www.thedealoutlet.com/ae-en/flash_sale_26/women/clothing`<br>**new_arrivals** — New In · Women — `https://www.thedealoutlet.com/ae-en/women/new-in`<br>**search** — Search: shoes — `https://www.thedealoutlet.com/ae-en/search?q=shoes` |
-| Zara UAE (#153) | `webview_first` / `html` | **category** — Women — Dresses — `https://www.zara.com/ae/en/woman-dresses-l1066.html`<br>**sale** — Men — Special Prices — `https://www.zara.com/ae/en/man-special-prices-l806.html`<br>**search** — Search: shoes — Woman — `https://www.zara.com/ae/en/search?searchTerm=shoes&section=WOMAN` |
+| Zara UAE (#153) | `webview_first` / `html` | **category** — Women — Dresses — `https://www.zara.com/ae/en/woman-dresses-l1066.html`<br>**new_arrivals** — Men — New In — `https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676`<br>**sale** — Men — Special Prices — `https://www.zara.com/ae/en/man-special-prices-l806.html`<br>**search** — Search: shoes — Woman — `https://www.zara.com/ae/en/search?searchTerm=shoes&section=WOMAN` |
+
 
 ## Live verification (16 December 2026)
 
-Automated gate on the rollout branch: **109 suites, 1,215 passed, 1 skipped**; `npx tsc --noEmit` clean; ESLint clean apart from the pre-existing inline-style warning in `App.tsx`.
+Automated gate on the rollout branch after the feedback pass: **111 suites, 1,222 passed, 1 skipped**; `npx tsc --noEmit` clean; ESLint clean apart from the pre-existing inline-style warning in `App.tsx`. New coverage includes the user-provided Centrepoint new-arrivals/filtered and Zara men’s new-in fixtures, Zara CDN image headers, Carrefour out-of-stock-without-offer fallback, background-status migration (ignored preferred hour), and the redesigned Track-a-list flow.
 
 Host probes used a mobile Chrome user-agent with a short timeout; Android probes used the release/debug app's native `QeematWebViewFetcher` on the connected SM-S928B. Raw captures remain under `.tmp/` and are not committed; trimmed real fixtures are under `src/domain/__tests__/fixtures/watchedLists/`.
 
@@ -65,7 +66,7 @@ Host probes used a mobile Chrome user-agent with a short timeout; Android probes
 |---|---|
 | Noon | category 50, search 50, Deals 50, filtered Apple laptops 50 parsed; brand 49 |
 | Amazon | category 18, search 26, Deals 30, New Launches 14 parsed |
-| Carrefour | category 30 and search 28 parsed on first probe; later probes hit Akamai 403/WAF (handled by WebView retry) |
+| Carrefour | category 30 and search 28 parsed on first probe; later probes hit Akamai 403/WAF (handled by WebView retry); feedback host re-probe parsed all four examples — category 30, search 24, brand 28, filtered 28 |
 | Nike | category/sale/Jordan brand/filtered 12 each; search `air max` 12 matched (redirects to a collection) |
 | Adidas | category 48, sale 48 parsed over HTTP; new arrivals/search return 403 to host HTTP (WebView verified below) |
 | PUMA | category/sale/new-arrivals 16 each; search 16 observed / 11 matched |
@@ -86,14 +87,17 @@ Host probes used a mobile Chrome user-agent with a short timeout; Android probes
 |---|---|
 | Centrepoint category `/c/women-shoes` | **48 products** |
 | Centrepoint search `?q=shoes` | **48 products** |
-| Centrepoint `women-newarrivals` / `women-clothing-dresses?q=…` | **404 page** in WebView — both candidate examples were removed (only verified category + search ship) |
+| Centrepoint men new arrivals `/c/men-newarrivals` | **48 products** (user-provided URL, Android WebView) |
+| Centrepoint filtered `/c/men?q=:index:recent-products&price=,200&range=2,629` | **48 products**, all AED 29–199 (user-provided URL, Android WebView) |
+| Centrepoint `women-newarrivals` / `women-clothing-dresses?q=…` | **404 page** in WebView — those earlier women’s candidate URLs are not shipped |
 | H&M category `/shop-women/shop-product/dresses` | **36 products** |
 | H&M search `?q=shoes` | **13 products** |
 | H&M new arrivals `/en/shop-kids/boys-2-8y/new-arrivals` | **36 products** |
 | Zara category `/ae/en/woman-dresses-l1066.html` | **26 products** |
 | Zara search `?searchTerm=shoes&section=WOMAN` | **14 products** |
 | Zara sale `/ae/en/man-special-prices-l806.html` | **40 products** |
-| Zara `woman-new-in-l1180.html` | WebView load timed out once (45s) — not shipped as a verified example |
+| Zara men new-in `/ae/en/man-new-in-l711.html?v1=2627676` | **40 products** (user-provided URL, Android WebView) |
+| Zara `woman-new-in-l1180.html` | WebView load timed out once (45s) — not shipped; the men’s new-in URL above is the shipped `new_arrivals` example |
 | Carrefour brand `/c/00005` | **28 products** |
 | Carrefour filtered `?filter=brand_name%3A'JBL'` | **28 products** |
 | Adidas `/en/new-arrivals-men` | **48 products** |
@@ -113,11 +117,21 @@ Sephora category initially failed before the rendered-markup fallback was added;
 - Added a real **Zara → Women — Dresses** list from the Add-list example: `webview_first` check; first attempt showed the honest error and kept the list, **Check now** saved the **26-product baseline**.
 - Watchlist then showed **`3 lists · 38 items`**: Zara (Zara logo, 26 products), Noon (Noon logo, 86 products) and the existing BFL filtered list (BFL logo, 48 products) mixed with tracked product cards. See `.tmp/wl4-watchlist-3lists.png`, `.tmp/wl4-addlist-noon.png`, `.tmp/wl4-noon-baseline.png`.
 
+### Feedback pass (same evening, 16 December 2026)
+
+- **User-provided URL probes (native Android WebView):** Centrepoint `/ae/en/c/men-newarrivals` → **48 products**; Centrepoint `/ae/en/c/men?q=:index:recent-products&price=,200&range=2,629` → **48 products** (all AED 29–199); Zara `/ae/en/man-new-in-l711.html?v1=2627676` → **40 products**. Centrepoint now ships four examples (category, new arrivals, filtered, search) and Zara ships four (category, new arrivals, sale, search). Trimmed fixtures: `centrepoint_uae-men-newarrivals.html`, `centrepoint_uae-men-filtered.html`, `zara_uae-man-new.html`.
+- **Added a real Centrepoint list from the user’s filtered example in-app:** baseline **48 products · Checked Just now**; Watchlist then showed **`4 lists · 38 items`**. This is the third store added end-to-end in-app (Noon, Zara, Centrepoint) on top of the existing BFL list.
+- **Zara product images fixed:** `static.zara.net` returns 403 to OkHttp’s default `okhttp/…` User-Agent. Zara image sources now send a browser User-Agent plus `Referer: https://www.zara.com/` (`src/domain/imageRequests.ts`), used by watched-list rows, new-product tiles and `ProductCard`. On the S928B release build, all five visible Zara dress thumbnails rendered in the watched-list detail (`.tmp/fb-zara-images.png`).
+- **Carrefour tracked product “Check failed” diagnosed and fixed:** tracked COROS PACE 4 (Cloud White) had `site_parser_failed`; its seller offer had disappeared and Carrefour’s page now carries product JSON-LD with `availability: OutOfStock` but no offer record/stockStatus. The parser now records `out_of_stock` without a price while keeping the same offer/seller URL and variant identity. On device, **Check now** changed the card from `Check failed` to **Out of stock — last known price shown** (AED 1,250 retained). An InStock JSON-LD or no explicit OOS state still fails rather than guessing.
+- **Track a list matches Track a product:** no 21-chip wall. The List link field is first and detects the store live (“<store> link detected”); before a store is chosen, **Example watch lists** shows 10 real examples across nine stores covering all six kinds (Noon, Zara, Amazon, Carrefour, H&M, Sephora, AYM, Adidas, Nike, BFL); the full store browser is collapsed under **Supported stores** and tapping a store shows its 2–4 examples. Verified on the release build: mixed examples visible, disclosure expands to 21 stores, choosing Centrepoint shows all four examples including both user-provided URLs, and tapping the filtered example fills the link and shows the detected-store status (`.tmp/fb-addlist-mixed.png`, `.tmp/fb-addlist-stores-open.png`).
+- **Preferred background check time removed:** background runs are due-only every ~3 hours and app-open catch-up handles due work, so a target hour had no reliable effect. Settings now shows a **Background checks — Automatic** card with the cadence and diagnostics (`Cadence: About every 3 hours`); the native schedule starts its first periodic fallback 15 minutes after scheduling and then every 3 hours; legacy `preferredHour`/`intervalHours` status fields are ignored. Device diagnostics after the release launch showed `Scheduled: 16 Dec, 9:34 PM` and the 3-hour cadence; WorkManager preserved its existing next-run cadence on update.
+
 ## Known limits / follow-ups
 
 - First page only; listing parsers are bounded to the first page the store returns. “Load more” pagination is not followed for watched lists.
-- Protected/JS stores can fail a check when the WebView is challenged or times out. The previous snapshot and last error are kept; **Check now** retries. Zara showed this intermittently on device (both a failed first attempt and a timed-out new-in probe), and BFL has the same long-standing caveat.
-- Centrepoint ships only two verified kinds (category + search). Sephora new-arrivals/Fenty examples are mapped URLs not individually re-fetched; Zara ships category, sale and search after the new-in example timed out. Decathlon/Salomon API examples beyond the cached responses still need a fresh device-API recapture.
+- Protected/JS stores can fail a check when the WebView is challenged or times out. The previous snapshot and last error are kept; **Check now** retries. Zara showed this intermittently on device (both a failed first attempt and a timed-out `woman-new-in-l1180` probe; the men’s `man-new-in-l711.html?v1=2627676` example parsed 40 products reliably), and BFL has the same long-standing caveat.
+- Feedback host re-probe (same evening): Carrefour category/search/brand/filtered all parsed (30/24/28/28); Sharaf DG `/laptop-deals/` returned **4 real server-rendered deal products** over host HTTP while its category/search/brand host responses are JS shells that require the WebView retry; Decathlon/Salomon API bursts still returned **429** (search HTML parsed 23/46); Sephora new-arrivals/Fenty host requests returned **403**.\n- Every shipped example has a passing host-HTTP or native Android WebView parse in the tables above, except the explicitly flagged extras: Sephora new-arrivals/Fenty examples are mapped URLs not individually re-fetched (category/search are Android-verified); Decathlon’s nabaiji brand example is live-HTML verified only; Salomon’s sale/new API examples and Decathlon’s men-footwear/nabaiji API feeds rely on cached recordings (host API bursts returned 429); Sharaf DG brand/sale were rendered-capture verified only (category/search are Android-verified). All examples of readable stores were parsed from live host HTML/API responses. **In-app baselines** were exercised for Noon, Zara, Centrepoint filtered and the existing BFL list; the remaining stores were verified at fetch/parser level rather than each being added as a live list.
+- Centrepoint ships four Android-verified kinds: category, men’s new arrivals, a filtered men’s recent-products listing and search. Zara ships four: category, men’s new-in (`?v1=`), sale and search.
 - Decathlon/Salomon API endpoints are burst rate-limited by Cloudflare; a 429 produces an honest failed check. Their listings-only URL rules reject query strings because `products.json` cannot apply filters/sorts.
 - Background rotation is unchanged: one oldest watched list per roughly 6-hour discovery refresh. A dedicated watched-list cadence is a follow-up (not part of this rollout).
 - Search matching uses the shared conservative token matcher; query wording that does not appear in product titles can yield no matches even when the store returned results.

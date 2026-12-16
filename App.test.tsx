@@ -3021,18 +3021,49 @@ describe('Watchlist watched lists', () => {
     }
   });
 
-  it('shows every store with typed examples, fills a selected example and detects a pasted store', async () => {
+  it('shows mixed examples without a store wall, explores examples per store and detects a pasted store', async () => {
     const navigate = jest.fn();
     mockCheckWatchedLinkNow.mockResolvedValue(undefined);
     let tree: renderer.ReactTestRenderer | undefined;
     try {
       await act(async () => { tree = renderer.create(<AddListScreen navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
       await flush();
-      const storeButtons = tree!.root.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('add-list-source-') && typeof node.props.onPress === 'function');
-      expect(new Set(storeButtons.map((node) => node.props.testID)).size).toBe(21);
-      expect(textOf(tree!)).toContain('Examples from Brands For Less');
-      expect(textOf(tree!)).toContain('New Arrivals');
-      expect(textOf(tree!)).toContain('Filtered');
+      // The store wall is gone: no store chips until the disclosure is opened.
+      const storeChips = () => tree!.root.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('add-list-source-') && typeof node.props.onPress === 'function');
+      expect(storeChips()).toHaveLength(0);
+      const initialText = textOf(tree!);
+      expect(initialText).toContain('Example watch lists');
+      expect(initialText).not.toContain('Examples from Brands For Less');
+      const mixedIds = new Set(tree!.root
+        .findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('add-list-mixed-example-') && typeof node.props.onPress === 'function')
+        .map((node) => node.props.testID));
+      expect(mixedIds.size).toBe(10);
+      // Mixed examples cover several stores and every listing kind.
+      for (const expected of ['Noon', 'Zara', 'Amazon', 'Carrefour', 'H&M', 'Sephora', 'Nike', 'BFL', 'AYM', 'Category', 'New arrivals', 'Sale', 'Filtered', 'Search', 'Brand']) {
+        expect(initialText).toContain(expected);
+      }
+      const input = () => tree!.root.findAllByProps({ accessibilityLabel: 'List link' })[0];
+
+      // Tapping a mixed example fills it, detects that store and narrows the examples to it.
+      const mixedZara = tree!.root.findAll((node) => node.props.testID === 'add-list-mixed-example-zara_uae-new_arrivals' && typeof node.props.onPress === 'function')[0];
+      expect(mixedZara).toBeDefined();
+      act(() => mixedZara.props.onPress());
+      await flush();
+      expect(input().props.value).toBe('https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676');
+      expect(textOf(tree!)).toContain('Examples from Zara UAE');
+      expect(textOf(tree!)).toContain('Zara UAE link detected');
+      expect(textOf(tree!)).toContain('Men — New In');
+
+      // Clearing the link keeps the chosen store's examples and reveals the collapsed store browser.
+      act(() => input().props.onChangeText(''));
+      await flush();
+      expect(textOf(tree!)).toContain('Examples from Zara UAE');
+      expect(storeChips()).toHaveLength(0);
+      const storesDisclosure = () => tree!.root.findAll((node) => node.props.testID === 'add-list-supported-stores' && typeof node.props.onPress === 'function')[0];
+      expect(storesDisclosure()).toBeDefined();
+      act(() => storesDisclosure().props.onPress());
+      await flush();
+      expect(new Set(storeChips().map((node) => node.props.testID)).size).toBe(21);
 
       const noonButton = tree!.root.findAll((node) => node.props.testID === 'add-list-source-noon' && typeof node.props.onPress === 'function')[0];
       expect(noonButton).toBeDefined();
@@ -3041,6 +3072,7 @@ describe('Watchlist watched lists', () => {
       expect(textOf(tree!)).toContain('Examples from Noon UAE');
       expect(textOf(tree!)).toContain('Deals');
       expect(textOf(tree!)).toContain('Search: shoes');
+      expect(storeChips()).toHaveLength(0);
       const noonExampleIds = new Set(tree!.root
         .findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('add-list-example-noon-') && typeof node.props.onPress === 'function')
         .map((node) => node.props.testID));
@@ -3055,7 +3087,6 @@ describe('Watchlist watched lists', () => {
       expect(searchExample).toBeDefined();
       act(() => searchExample.props.onPress());
       await flush();
-      const input = () => tree!.root.findAllByProps({ accessibilityLabel: 'List link' })[0];
       expect(input().props.value).toBe('https://www.noon.com/uae-en/search/?q=shoes');
 
       await act(async () => {
@@ -3075,6 +3106,7 @@ describe('Watchlist watched lists', () => {
       act(() => input().props.onChangeText('https://www.adidas.ae/en/men-shoes'));
       await flush();
       expect(textOf(tree!)).toContain('Examples from Adidas UAE');
+      expect(textOf(tree!)).toContain('Adidas UAE link detected');
       expect(textOf(tree!)).toContain('New Arrivals');
       expect(input().props.placeholder).toBe('https://www.adidas.ae/en/...');
     } finally {

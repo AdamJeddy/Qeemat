@@ -27,12 +27,13 @@ describe('Zara UAE watched-list source', () => {
     expect(zara.placeholder).toBe('https://www.zara.com/ae/en/...');
   });
 
-  it('ships verified category, special-prices (sale) and search examples with exampleUrl first', () => {
-    expect(zara.examples).toHaveLength(3);
+  it('ships verified category, new-in, special-prices (sale) and search examples with exampleUrl first', () => {
+    expect(zara.examples).toHaveLength(4);
     expect(zara.examples[0].url).toBe(zara.exampleUrl);
-    expect(zara.examples.map((example) => example.kind)).toEqual(['category', 'sale', 'search']);
+    expect(zara.examples.map((example) => example.kind)).toEqual(['category', 'new_arrivals', 'sale', 'search']);
     expect(zara.examples.map((example) => example.url)).toEqual([
       'https://www.zara.com/ae/en/woman-dresses-l1066.html',
+      'https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676',
       'https://www.zara.com/ae/en/man-special-prices-l806.html',
       'https://www.zara.com/ae/en/search?searchTerm=shoes&section=WOMAN'
     ]);

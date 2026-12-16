@@ -87,8 +87,7 @@ import { clearDismissedUpdateVersion, dismissUpdateVersion, getDismissedUpdateVe
 import {
   getBackgroundStatus,
   BackgroundStatus,
-  markBackgroundSchedule,
-  setBackgroundPreferredHour
+  markBackgroundSchedule
 } from './src/domain/backgroundStatus';
 import {
   deleteAllLocalData,
@@ -183,6 +182,7 @@ import {
   WATCHED_LIST_SOURCES
 } from './src/domain/watchedLinks';
 import { checkWatchedLinkNow } from './src/domain/watchedLinksChecker';
+import { productImageSource } from './src/domain/imageRequests';
 
 type TabKey = 'watchlist' | 'opportunities' | 'activity' | 'settings';
 type Route =
@@ -229,12 +229,6 @@ const WATCHED_PRODUCT_SORT_OPTIONS: { value: WatchedProductSort; label: string }
   { value: 'added_oldest', label: 'Oldest added' }
 ];
 
-const BACKGROUND_TIME_PRESETS = [
-  { label: 'Morning', hour: 9 },
-  { label: 'Afternoon', hour: 14 },
-  { label: 'Evening', hour: 20 }
-];
-
 /** Departments offered when no watchlist history narrows the feed. */
 const SEARCH_DEPARTMENTS: DiscoveryCategory[] = ['footwear', 'phones', 'skincare', 'fragrance', 'clothing', 'fresh_food'];
 const SEARCH_STORE_COUNT = new Set(buildSearchRequests('products').map((request) => request.siteKey)).size;
@@ -266,10 +260,7 @@ export default function App() {
       await initializeDatabase();
       const offset = await advanceDiscoveryOffset().catch(() => 0);
       if (active) { setDiscoveryOffset(offset); }
-      const [backgroundStatus, onboarding] = await Promise.all([
-        getBackgroundStatus(),
-        getOnboardingState()
-      ]);
+      const onboarding = await getOnboardingState();
 
       if (!onboarding.completed) {
         if (active) {
@@ -279,9 +270,9 @@ export default function App() {
 
       await scheduleUpdateChecks().catch(() => false);
       await scheduleDiscoveryChecks().catch(() => false);
-      const scheduled = await scheduleBackgroundChecks(backgroundStatus.preferredHour).catch(() => false);
+      const scheduled = await scheduleBackgroundChecks().catch(() => false);
       if (scheduled) {
-        await markBackgroundSchedule(backgroundStatus.preferredHour);
+        await markBackgroundSchedule();
       }
       // WorkManager is best effort; catch up due trackers whenever the app is
       // opened so a delayed or skipped background run does not lose a day.
@@ -1384,7 +1375,7 @@ function WatchedListTile({ link, onOpen }: { link: WatchedLink; onOpen: () => vo
                   style={[styles.watchedListNewImageTile, compact && styles.watchedListNewImageTileCompact]}
                 >
                   {product.imageUrl ? (
-                    <Image source={{ uri: product.imageUrl }} style={styles.watchedListNewImage} resizeMode="contain" accessibilityLabel="" />
+                    <Image source={productImageSource(product.imageUrl, link.siteKey)} style={styles.watchedListNewImage} resizeMode="contain" accessibilityLabel="" />
                   ) : (
                     <ImageOff size={18} color={colors.textMuted} />
                   )}
@@ -2649,10 +2640,66 @@ const WATCHED_LIST_KIND_LABELS: Record<WatchedListExampleKind, string> = {
   collection: 'Collection'
 };
 
+/**
+ * A mixed set shown before any store is chosen, so the examples are not just
+ * BFL or any single store. Covers every example kind across nine stores.
+ */
+const MIXED_WATCHED_LIST_EXAMPLES = ([
+  ['noon', 'category'],
+  ['zara_uae', 'new_arrivals'],
+  ['amazon_ae', 'sale'],
+  ['carrefour_uae', 'filtered'],
+  ['hm_uae', 'category'],
+  ['sephora_uae', 'search'],
+  ['ay_accessories', 'category'],
+  ['adidas', 'sale'],
+  ['nike_uae', 'brand'],
+  ['brands_for_less', 'filtered']
+] as [SiteKey, WatchedListExampleKind][]).map(([siteKey, kind]) => {
+  const source = getWatchedListSource(siteKey);
+  const example = source?.examples.find((entry) => entry.kind === kind);
+  return source && example ? { source, example } : undefined;
+}).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+
 function sourceForListUrl(rawUrl: string | undefined) {
   if (!rawUrl?.trim()) { return undefined; }
   const validation = normalizeWatchedLinkUrl(rawUrl);
   return validation.ok ? getWatchedListSource(validation.siteKey) : undefined;
+}
+
+function WatchedListExampleCard({
+  source,
+  example,
+  testID,
+  showStore,
+  onPress
+}: {
+  source: NonNullable<ReturnType<typeof getWatchedListSource>>;
+  example: NonNullable<ReturnType<typeof getWatchedListSource>>['examples'][number];
+  testID: string;
+  showStore?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={`Use ${WATCHED_LIST_KIND_LABELS[example.kind].toLowerCase()} example${showStore ? ` from ${source.shortName}` : ''}: ${example.label}`}
+      onPress={onPress}
+      style={({ pressed }) => [styles.watchedListExample, pressed && styles.watchedListSourceChipPressed]}
+    >
+      <View style={styles.watchedListExampleHeader}>
+        {showStore ? <SiteIcon siteKey={source.siteKey} size={18} /> : null}
+        <View style={styles.watchedListExampleKind}>
+          <AppText weight="bold" style={styles.watchedListExampleKindText}>{WATCHED_LIST_KIND_LABELS[example.kind]}</AppText>
+        </View>
+        <AppText weight="semibold" style={styles.watchedListExampleLabel} numberOfLines={2}>
+          {showStore ? `${source.shortName} · ${example.label}` : example.label}
+        </AppText>
+      </View>
+      <AppText muted style={styles.watchedListExampleUrl} numberOfLines={2}>{example.url}</AppText>
+    </Pressable>
+  );
 }
 
 export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; navigate: (route: Route) => void }) {
@@ -2660,15 +2707,30 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   const [inputError, setInputError] = useState<string>();
   const [existingId, setExistingId] = useState<string>();
   const [adding, setAdding] = useState(false);
-  const [selectedSiteKey, setSelectedSiteKey] = useState<SiteKey>(() => sourceForListUrl(initialUrl)?.siteKey ?? WATCHED_LIST_SOURCES[0].siteKey);
+  const [selectedSiteKey, setSelectedSiteKey] = useState<SiteKey | undefined>(() => sourceForListUrl(initialUrl)?.siteKey);
+  const [showStores, setShowStores] = useState(false);
   const mounted = useRef(true);
   const detectedSource = useMemo(() => sourceForListUrl(urlInput), [urlInput]);
-  const source = detectedSource ?? getWatchedListSource(selectedSiteKey) ?? WATCHED_LIST_SOURCES[0];
+  const selectedSource = getWatchedListSource(selectedSiteKey);
+  const activeSource = detectedSource ?? selectedSource;
 
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (detectedSource) {
+      setSelectedSiteKey(detectedSource.siteKey);
+    }
+  }, [detectedSource]);
+
+  function fillExample(source: NonNullable<ReturnType<typeof getWatchedListSource>>, exampleUrl: string) {
+    setSelectedSiteKey(source.siteKey);
+    setUrlInput(exampleUrl);
+    setInputError(undefined);
+    setExistingId(undefined);
+  }
 
   async function handleTrack() {
     if (adding) { return; }
@@ -2715,57 +2777,47 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
         showsVerticalScrollIndicator={false}
       >
         <AppText muted style={styles.watchedLinksIntro}>
-          Watch a store category, brand, sale, new-arrivals, filtered listing or search page. Qeemat remembers the products from the previous check and flags anything new. The first page of products is used.
+          Paste a supported store listing or search URL to watch it for new products.
         </AppText>
         <Surface padding="md" style={styles.watchedLinksForm}>
           <AppText weight="semibold" style={styles.watchedLinksFormTitle}>List details</AppText>
           <AppText muted style={styles.watchedLinksFormHint}>
-            A watched list is a category, brand, sale, new-arrivals, filtered listing or search — not a single product.
+            A watched list is a category, brand, sale, new-arrivals, filtered listing or search — not a single product. The first page of products is used.
           </AppText>
           <View style={styles.fieldGroup}>
-            <AppText weight="semibold">Store</AppText>
-            <View style={styles.watchedListStoreRow} testID="add-list-stores">
-              {WATCHED_LIST_SOURCES.map((item) => {
-                const active = source.siteKey === item.siteKey;
-                return (
-                  <Pressable
-                    key={item.siteKey}
-                    testID={`add-list-source-${item.siteKey}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Select ${item.displayName}`}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => {
-                      setSelectedSiteKey(item.siteKey);
-                      setInputError(undefined);
-                      setExistingId(undefined);
-                    }}
-                    style={({ pressed }) => [styles.watchedListSourceChip, active && styles.watchedListSourceChipSelected, pressed && styles.watchedListSourceChipPressed]}
-                  >
-                    <SiteIcon siteKey={item.siteKey} size={16} />
-                    <AppText weight="semibold" style={[styles.watchedListSourceChipText, active && styles.watchedListSourceChipTextSelected]}>{item.shortName}</AppText>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <AppText muted style={styles.fieldHint}>Pick a store, or paste any supported store link — Qeemat detects the store from the link.</AppText>
+            <AppText weight="semibold">List link</AppText>
+            <AppTextInput
+              leading={<Link2 size={18} color={colors.textMuted} />}
+              accessibilityLabel="List link"
+              placeholder={activeSource?.placeholder ?? 'https://www.noon.com/uae-en/...'}
+              value={urlInput}
+              onChangeText={(value) => {
+                setUrlInput(value);
+                if (inputError) { setInputError(undefined); }
+                if (existingId) { setExistingId(undefined); }
+              }}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              returnKeyType="done"
+              onSubmitEditing={handleTrack}
+              error={inputError}
+              containerStyle={detectedSource ? styles.inputDetected : undefined}
+            />
+            {detectedSource ? (
+              <View testID="add-list-detected-source" style={styles.detectedSource}>
+                <View style={styles.detectedSourceIcon}>
+                  <SiteIcon siteKey={detectedSource.siteKey} size={18} />
+                  <Check size={14} color={colors.green} />
+                </View>
+                <View style={styles.detectedSourceCopy}>
+                  <AppText weight="semibold" style={styles.detectedText}>{detectedSource.displayName} link detected</AppText>
+                  <AppText muted style={styles.detectedHint}>Track list to save the first page and start watching for new products.</AppText>
+                </View>
+              </View>
+            ) : null}
           </View>
-          <AppTextInput
-            accessibilityLabel="List link"
-            placeholder={source.placeholder}
-            value={urlInput}
-            onChangeText={(value) => {
-              setUrlInput(value);
-              if (inputError) { setInputError(undefined); }
-              if (existingId) { setExistingId(undefined); }
-            }}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            returnKeyType="done"
-            onSubmitEditing={handleTrack}
-            error={inputError}
-          />
-          {inputError && /product link/i.test(inputError) ? (
+          {inputError && /product link/i.test(inputError ?? '') ? (
             <Pressable accessibilityRole="button" accessibilityLabel="Track it as a product instead" onPress={trackAsProduct} style={styles.watchedLinksInlineAction}>
               <AppText weight="semibold" style={styles.watchedLinksInlineActionText}>Track it as a product instead</AppText>
             </Pressable>
@@ -2775,44 +2827,93 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
               <AppText weight="semibold" style={styles.watchedLinksInlineActionText}>Open list</AppText>
             </Pressable>
           ) : null}
-          <View testID="add-list-examples" style={styles.watchedListExamples}>
-            <AppText weight="semibold" style={styles.watchedListExamplesTitle}>Examples from {source.displayName}</AppText>
-            <AppText muted style={styles.fieldHint}>Tap an example to fill it in. Different kinds of listing can each be watched as a list.</AppText>
-            {source.examples.map((example, index) => (
-              <Pressable
-                key={`${source.siteKey}-${example.kind}-${index}`}
-                testID={`add-list-example-${source.siteKey}-${index}`}
-                accessibilityRole="button"
-                accessibilityLabel={`Use ${example.kind} example: ${example.label}`}
-                onPress={() => {
-                  setSelectedSiteKey(source.siteKey);
-                  setUrlInput(example.url);
-                  setInputError(undefined);
-                  setExistingId(undefined);
-                }}
-                style={({ pressed }) => [styles.watchedListExample, pressed && styles.watchedListSourceChipPressed]}
-              >
-                <View style={styles.watchedListExampleHeader}>
-                  <View style={styles.watchedListExampleKind}>
-                    <AppText weight="bold" style={styles.watchedListExampleKindText}>{WATCHED_LIST_KIND_LABELS[example.kind]}</AppText>
-                  </View>
-                  <AppText weight="semibold" style={styles.watchedListExampleLabel} numberOfLines={2}>{example.label}</AppText>
-                </View>
-                <AppText muted style={styles.watchedListExampleUrl} numberOfLines={2}>{example.url}</AppText>
-              </Pressable>
-            ))}
-          </View>
           <PrimaryButton label="Track list" onPress={handleTrack} loading={adding} disabled={adding || !urlInput.trim()} />
+
+          {activeSource ? (
+            <View testID="add-list-examples" style={styles.watchedListExamples}>
+              <AppText weight="semibold" style={styles.watchedListExamplesTitle}>Examples from {activeSource.displayName}</AppText>
+              <AppText muted style={styles.fieldHint}>Tap an example to fill it in. Different kinds of listing can each be watched as a list.</AppText>
+              {activeSource.examples.map((example, index) => (
+                <WatchedListExampleCard
+                  key={`${activeSource.siteKey}-${example.kind}-${index}`}
+                  source={activeSource}
+                  example={example}
+                  testID={`add-list-example-${activeSource.siteKey}-${index}`}
+                  onPress={() => fillExample(activeSource, example.url)}
+                />
+              ))}
+            </View>
+          ) : (
+            <View testID="add-list-examples" style={styles.watchedListExamples}>
+              <AppText weight="semibold" style={styles.watchedListExamplesTitle}>Example watch lists</AppText>
+              <AppText muted style={styles.fieldHint}>
+                A few examples from different stores and listing types. Paste a supported store link to see examples for that store, or open Supported stores below.
+              </AppText>
+              {MIXED_WATCHED_LIST_EXAMPLES.map(({ source, example }) => (
+                <WatchedListExampleCard
+                  key={`mixed-${source.siteKey}-${example.kind}`}
+                  source={source}
+                  example={example}
+                  testID={`add-list-mixed-example-${source.siteKey}-${example.kind}`}
+                  showStore
+                  onPress={() => fillExample(source, example.url)}
+                />
+              ))}
+            </View>
+          )}
+
+          {!detectedSource ? (
+            <>
+              <Pressable
+                testID="add-list-supported-stores"
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showStores }}
+                onPress={() => setShowStores((value) => !value)}
+                style={styles.disclosureRow}
+              >
+                <AppText weight="semibold" style={styles.flex}>Supported stores</AppText>
+                <AppText muted style={styles.caption}>{WATCHED_LIST_SOURCES.length} stores</AppText>
+                {showStores ? <ChevronUp size={16} color={colors.textMuted} /> : <ChevronDown size={16} color={colors.textMuted} />}
+              </Pressable>
+              {showStores ? (
+                <View testID="add-list-stores" style={styles.watchedListStoreRow}>
+                  {WATCHED_LIST_SOURCES.map((item) => {
+                    const active = activeSource?.siteKey === item.siteKey;
+                    return (
+                      <Pressable
+                        key={item.siteKey}
+                        testID={`add-list-source-${item.siteKey}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Show examples for ${item.displayName}`}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          setSelectedSiteKey(item.siteKey);
+                          setShowStores(false);
+                          setInputError(undefined);
+                          setExistingId(undefined);
+                        }}
+                        style={({ pressed }) => [styles.watchedListSourceChip, active && styles.watchedListSourceChipSelected, pressed && styles.watchedListSourceChipPressed]}
+                      >
+                        <SiteIcon siteKey={item.siteKey} size={16} />
+                        <AppText weight="semibold" style={[styles.watchedListSourceChipText, active && styles.watchedListSourceChipTextSelected]}>{item.shortName}</AppText>
+                      </Pressable>
+                    );
+                  })}
+                  <AppText muted style={styles.fieldHint}>Tap a store to show its examples. Pasting its link selects it automatically.</AppText>
+                </View>
+              ) : null}
+            </>
+          ) : null}
         </Surface>
         <AppText muted style={styles.watchedLinksHelp}>
-          Checks run when you tap Check now and during scheduled background refreshes (roughly every 6 hours on Android, rotating through your lists). New items trigger a local Android notification and a red dot on the Watchlist tab. Protected or JavaScript-heavy storefronts may use the Android browser fallback, so a check can occasionally fail while keeping the last snapshot.
+          Checks run when you tap Check now and during scheduled background refreshes (about every 3 hours on Android; Daily trackers get first priority). Opening the app also catches up anything due. New items trigger a local Android notification and a red dot on the Watchlist tab. Protected or JavaScript-heavy storefronts may use the Android browser fallback, so a check can occasionally fail while keeping the last snapshot.
         </AppText>
       </ScrollView>
     </View>
   );
 }
 
-function WatchedListProductRow({ product, isNew, index, onRemove }: { product: WatchedLinkProduct; isNew: boolean; index: number; onRemove: () => void }) {
+function WatchedListProductRow({ product, isNew, index, onRemove, siteKey }: { product: WatchedLinkProduct; isNew: boolean; index: number; onRemove: () => void; siteKey?: SiteKey }) {
   const priceLabel = product.priceMinor !== undefined ? formatPrice(product.priceMinor, product.currency) : 'Price unavailable';
   return (
     <View style={[styles.watchedProductRowWrap, index > 0 && styles.watchedProductDivider]}>
@@ -2823,7 +2924,7 @@ function WatchedListProductRow({ product, isNew, index, onRemove }: { product: W
         style={({ pressed }) => [styles.watchedProductRowMain, pressed && styles.watchedProductRowPressed]}
       >
         {product.imageUrl ? (
-          <Image source={{ uri: product.imageUrl }} style={styles.watchedProductImage} accessibilityLabel="" />
+          <Image source={productImageSource(product.imageUrl, siteKey)} style={styles.watchedProductImage} accessibilityLabel="" />
         ) : (
           <View style={[styles.watchedProductImage, styles.watchedProductImageFallback]}>
             <ImageOff size={16} color={colors.textMuted} />
@@ -3110,7 +3211,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
                 </View>
                 <Surface padding="none" style={[styles.watchedListProductsCard, styles.watchedListNewCard]}>
                   {newProducts.map((product, index) => (
-                    <WatchedListProductRow key={product.id} product={product} isNew index={index} onRemove={() => removeProduct(product)} />
+                    <WatchedListProductRow key={product.id} product={product} isNew index={index} onRemove={() => removeProduct(product)} siteKey={link.siteKey} />
                   ))}
                 </Surface>
               </View>
@@ -3122,7 +3223,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
               {earlierProducts.length ? (
                 <Surface padding="none" style={styles.watchedListProductsCard}>
                   {earlierProducts.map((product, index) => (
-                    <WatchedListProductRow key={product.id} product={product} isNew={false} index={index} onRemove={() => removeProduct(product)} />
+                    <WatchedListProductRow key={product.id} product={product} isNew={false} index={index} onRemove={() => removeProduct(product)} siteKey={link.siteKey} />
                   ))}
                 </Surface>
               ) : (
@@ -3135,7 +3236,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
             <AppText weight="bold" accessibilityRole="header" style={styles.watchedListSectionTitle}>Products ({ordered.length})</AppText>
             <Surface padding="none" style={styles.watchedListProductsCard}>
               {ordered.map((product, index) => (
-                <WatchedListProductRow key={product.id} product={product} isNew={newIds.has(product.id)} index={index} onRemove={() => removeProduct(product)} />
+                <WatchedListProductRow key={product.id} product={product} isNew={newIds.has(product.id)} index={index} onRemove={() => removeProduct(product)} siteKey={link.siteKey} />
               ))}
             </Surface>
           </View>
@@ -4245,12 +4346,9 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 }
 
 function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
-  const { width, fontScale } = useWindowDimensions();
-  const compact = isCompactLayout(width, fontScale);
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundStatus>();
   const [notificationEnabled, setNotificationEnabled] = useState<boolean>();
   const [queueingCheck, setQueueingCheck] = useState(false);
-  const [savingSchedule, setSavingSchedule] = useState(false);
   const [requestingNotifications, setRequestingNotifications] = useState(false);
   const [batteryExempt, setBatteryExempt] = useState<boolean>();
   const [requestingBattery, setRequestingBattery] = useState(false);
@@ -4273,8 +4371,6 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
     loadStatus();
   }, [loadStatus, refreshKey]);
 
-  const selectedPresetHour = backgroundStatus?.preferredHour ?? 9;
-  const preferredHourLabel = formatPreferredHour(backgroundStatus?.preferredHour ?? 9);
   const notificationLabel = notificationEnabled === undefined ? 'Checking' : notificationEnabled ? 'Allowed' : 'Blocked';
 
   async function queueBackgroundCheck() {
@@ -4347,36 +4443,13 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
     );
   }
 
-  async function selectBackgroundSchedule(preferredHour: number) {
-    if (savingSchedule || preferredHour === backgroundStatus?.preferredHour) {
-      return;
-    }
-
-    setSavingSchedule(true);
-
-    try {
-      await setBackgroundPreferredHour(preferredHour);
-      const scheduled = await scheduleBackgroundChecks(preferredHour).catch(() => false);
-      if (!scheduled) {
-        Alert.alert('Background schedule unavailable', 'This build could not update the Android background scheduler.');
-        return;
-      }
-
-      const nextStatus = await markBackgroundSchedule(preferredHour);
-      setBackgroundStatus(nextStatus);
-    } finally {
-      setSavingSchedule(false);
-      await loadStatus();
-    }
-  }
-
   return (
     <ScrollView testID="settings-scroll" contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
       <AppText weight="bold" accessibilityRole="header" style={styles.heading}>
         Settings
       </AppText>
       <AppText muted style={styles.settingsIntro}>
-        Manage notifications and when Qeemat checks prices.
+        Manage notifications, battery, and background checks.
       </AppText>
       <View style={styles.settingsCard}>
         <View style={styles.settingsStack}>
@@ -4424,36 +4497,16 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
         <View style={styles.settingsStack}>
           <View style={styles.settingsHeaderRow}>
             <View style={styles.flex}>
-              <AppText weight="bold">Preferred background check time</AppText>
+              <AppText weight="bold">Background checks</AppText>
               <AppText muted style={styles.settingsBodyText}>
-                Choose when the first background check runs. Qeemat checks due products about every 3 hours; Daily trackers get priority and are normally checked once a day.
+                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Android may delay runs; opening the app catches up anything that is due.
               </AppText>
             </View>
             <View style={[styles.settingsBadge, styles.settingsBadgeSuccess]}>
               <AppText weight="semibold" style={[styles.settingsBadgeText, styles.settingsBadgeSuccessText]}>
-                {preferredHourLabel}
+                Automatic
               </AppText>
             </View>
-          </View>
-          <View style={[styles.settingsPresetRow, compact && styles.settingsPresetRowCompact]}>
-            {BACKGROUND_TIME_PRESETS.map((preset) => {
-              const selected = preset.hour === selectedPresetHour;
-              return (
-                <Pressable
-                  key={preset.label}
-                  style={[styles.settingsPreset, compact && styles.settingsPresetCompact, selected && styles.settingsPresetActive, savingSchedule && styles.settingsPresetDisabled]}
-                  onPress={() => selectBackgroundSchedule(preset.hour)}
-                  disabled={savingSchedule}
-                >
-                  <AppText weight="semibold" style={[styles.settingsPresetTitle, selected && styles.settingsPresetTitleActive]}>
-                    {preset.label}
-                  </AppText>
-                  <AppText muted style={[styles.settingsPresetValue, selected && styles.settingsPresetValueActive]}>
-                    {formatPreferredHour(preset.hour)}
-                  </AppText>
-                </Pressable>
-              );
-            })}
           </View>
           <Pressable
             accessibilityRole="button"
@@ -4472,7 +4525,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
           {showDiagnostics ? (
             <>
               <View style={styles.settingsMetaCard}>
-                <InfoRow label="Target" value={preferredHourLabel} />
+                <InfoRow label="Cadence" value="About every 3 hours" />
                 <InfoRow label="Scheduled" value={formatStatusTime(backgroundStatus?.lastScheduledAt)} />
                 <InfoRow label="Started" value={formatStatusTime(backgroundStatus?.lastStartedAt)} />
                 <InfoRow label="Completed" value={formatStatusTime(backgroundStatus?.lastCompletedAt)} />
@@ -4613,13 +4666,6 @@ function formatStatusTime(iso?: string): string {
   }
 
   return `${formatSnapshotTime(iso)} (${formatRelativeTime(iso)})`;
-}
-
-function formatPreferredHour(hour: number): string {
-  const normalized = Number.isFinite(hour) ? Math.min(23, Math.max(0, Math.round(hour))) : 9;
-  const suffix = normalized >= 12 ? 'PM' : 'AM';
-  const hour12 = normalized % 12 === 0 ? 12 : normalized % 12;
-  return `${hour12}:00 ${suffix}`;
 }
 
 function formatRunSource(source: string, forced?: boolean): string {

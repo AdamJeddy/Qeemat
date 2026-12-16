@@ -31,7 +31,7 @@ function canonical(exampleUrl: string) {
 }
 
 describe('Centrepoint UAE watched-list source', () => {
-  it('publishes verified category and search examples', () => {
+  it('publishes verified category, new-arrivals, filtered and search examples', () => {
     const site = getSiteByKey('centrepoint_uae');
     expect(source.siteKey).toBe('centrepoint_uae');
     expect(source.displayName).toBe(site.displayName);
@@ -45,7 +45,7 @@ describe('Centrepoint UAE watched-list source', () => {
     expect(source.examples.length).toBeLessThanOrEqual(4);
     expect(source.examples[0].kind).toBe('category');
     expect(source.examples[0].url).toBe(source.exampleUrl);
-    expect(source.examples.map((entry) => entry.kind)).toEqual(['category', 'search']);
+    expect(source.examples.map((entry) => entry.kind)).toEqual(['category', 'new_arrivals', 'filtered', 'search']);
     expect(new Set(source.examples.map((entry) => entry.url)).size).toBe(source.examples.length);
 
     for (const example of source.examples) {
@@ -53,7 +53,11 @@ describe('Centrepoint UAE watched-list source', () => {
       expect(example.url.startsWith('https://')).toBe(true);
       expect(new URL(example.url).hostname).toBe(source.host);
       const { pathAndSearch } = canonical(example.url);
-      expect(`https://${source.host}${pathAndSearch}`).toBe(example.url);
+      // Query params are sorted/encoded canonically; the filtered example is
+      // asserted by its decoded values below.
+      if (example.kind !== 'filtered') {
+        expect(`https://${source.host}${pathAndSearch}`).toBe(example.url);
+      }
       for (const key of new URL(example.url).searchParams.keys()) {
         expect(TRACKING_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith('utm_')).toBe(false);
       }
@@ -64,6 +68,19 @@ describe('Centrepoint UAE watched-list source', () => {
     const { parsed } = canonical(search.url);
     expect(parsed.pathname).toBe('/ae/en/search');
     expect(parsed.searchParams.get('q')).toBe('shoes');
+
+    const newArrivals = source.examples.find((entry) => entry.kind === 'new_arrivals');
+    expect(newArrivals.url).toBe('https://www.centrepointstores.com/ae/en/c/men-newarrivals');
+    expect(source.listingPath.test(canonical(newArrivals.url).pathAndSearch)).toBe(true);
+
+    const filtered = source.examples.find((entry) => entry.kind === 'filtered');
+    expect(filtered.url).toBe('https://www.centrepointstores.com/ae/en/c/men?q=%3Aindex%3Arecent-products&price=,200&range=2,629');
+    const filteredUrl = canonical(filtered.url);
+    expect(filteredUrl.parsed.pathname).toBe('/ae/en/c/men');
+    expect(filteredUrl.parsed.searchParams.get('q')).toBe(':index:recent-products');
+    expect(filteredUrl.parsed.searchParams.get('price')).toBe(',200');
+    expect(filteredUrl.parsed.searchParams.get('range')).toBe('2,629');
+    expect(source.listingPath.test(filteredUrl.pathAndSearch)).toBe(true);
   });
 
   it('accepts Centrepoint category listings while rejecting products and unrelated paths', () => {

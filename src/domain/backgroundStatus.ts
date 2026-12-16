@@ -3,10 +3,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { nowIso } from './dates';
 
 const BACKGROUND_STATUS_KEY = 'qeemat.background-status.v1';
-const DEFAULT_PREFERRED_HOUR = 9;
 
+/**
+ * Diagnostics for the automatic background runs. There is no user-selected
+ * check hour: due-only runs happen about every 3 hours and the app catches up
+ * anything due when it is opened. Older stored status records may still carry
+ * a `preferredHour` field; it is ignored.
+ */
 export type BackgroundStatus = {
-  preferredHour: number;
   lastScheduledAt?: string;
   lastStartedAt?: string;
   lastCompletedAt?: string;
@@ -15,9 +19,7 @@ export type BackgroundStatus = {
   lastRunError?: string;
 };
 
-const DEFAULT_BACKGROUND_STATUS: BackgroundStatus = {
-  preferredHour: DEFAULT_PREFERRED_HOUR
-};
+const DEFAULT_BACKGROUND_STATUS: BackgroundStatus = {};
 
 export async function getBackgroundStatus(): Promise<BackgroundStatus> {
   const raw = await AsyncStorage.getItem(BACKGROUND_STATUS_KEY);
@@ -26,30 +28,23 @@ export async function getBackgroundStatus(): Promise<BackgroundStatus> {
   }
 
   try {
-    const parsed = JSON.parse(raw) as Partial<BackgroundStatus>;
+    const parsed = JSON.parse(raw) as Partial<BackgroundStatus> & { preferredHour?: unknown };
     return {
       ...DEFAULT_BACKGROUND_STATUS,
-      ...parsed,
-      preferredHour: normalizePreferredHour(parsed.preferredHour)
+      ...(typeof parsed.lastScheduledAt === 'string' ? { lastScheduledAt: parsed.lastScheduledAt } : {}),
+      ...(typeof parsed.lastStartedAt === 'string' ? { lastStartedAt: parsed.lastStartedAt } : {}),
+      ...(typeof parsed.lastCompletedAt === 'string' ? { lastCompletedAt: parsed.lastCompletedAt } : {}),
+      ...(typeof parsed.lastSource === 'string' ? { lastSource: parsed.lastSource } : {}),
+      ...(typeof parsed.lastForceRun === 'boolean' ? { lastForceRun: parsed.lastForceRun } : {}),
+      ...(typeof parsed.lastRunError === 'string' ? { lastRunError: parsed.lastRunError } : {})
     };
   } catch {
     return DEFAULT_BACKGROUND_STATUS;
   }
 }
 
-export async function setBackgroundPreferredHour(preferredHour: number): Promise<BackgroundStatus> {
-  const existing = await getBackgroundStatus();
-  const next = {
-    ...existing,
-    preferredHour: normalizePreferredHour(preferredHour)
-  };
-  await AsyncStorage.setItem(BACKGROUND_STATUS_KEY, JSON.stringify(next));
-  return next;
-}
-
-export async function markBackgroundSchedule(preferredHour: number): Promise<BackgroundStatus> {
+export async function markBackgroundSchedule(): Promise<BackgroundStatus> {
   return updateBackgroundStatus({
-    preferredHour: normalizePreferredHour(preferredHour),
     lastScheduledAt: nowIso(),
     lastRunError: undefined
   });
@@ -85,12 +80,4 @@ async function updateBackgroundStatus(partial: Partial<BackgroundStatus>): Promi
   };
   await AsyncStorage.setItem(BACKGROUND_STATUS_KEY, JSON.stringify(next));
   return next;
-}
-
-function normalizePreferredHour(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_PREFERRED_HOUR;
-  }
-
-  return Math.min(23, Math.max(0, Math.round(value)));
 }

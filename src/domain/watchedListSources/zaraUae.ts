@@ -7,10 +7,10 @@ import type { WatchedListSource } from './types';
  * WebView first. Search follows the shared Zara pattern.
  *
  * Android WebView verification (16 Dec 2026): Women — Dresses parsed 26
- * products, Men — Special Prices 40 and search 14. The sitemap's
- * woman-new-in-l1180 URL timed out once in the WebView and was removed from
- * the shipped examples rather than advertised as verified; the generic
- * `-l<id>.html` listing rule still accepts valid Zara listing shapes.
+ * products, Men — Special Prices 40, Men — New In (`man-new-in-l711.html?v1=2627676`)
+ * 40, and search 14. The sitemap's `woman-new-in-l1180` timed out once in the
+ * WebView and is not shipped; the generic `-l<id>.html` listing rule still
+ * accepts valid Zara listing shapes.
  */
 const source: WatchedListSource = {
   siteKey: 'zara_uae',
@@ -30,6 +30,7 @@ const source: WatchedListSource = {
   productPath: /^\/ae\/en\/[a-z0-9][a-z0-9-]*-p\d+\.html$/,
   examples: [
     { kind: 'category', label: 'Women — Dresses', url: 'https://www.zara.com/ae/en/woman-dresses-l1066.html' },
+    { kind: 'new_arrivals', label: 'Men — New In', url: 'https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676' },
     { kind: 'sale', label: 'Men — Special Prices', url: 'https://www.zara.com/ae/en/man-special-prices-l806.html' },
     { kind: 'search', label: 'Search: shoes — Woman', url: 'https://www.zara.com/ae/en/search?searchTerm=shoes&section=WOMAN' }
   ]

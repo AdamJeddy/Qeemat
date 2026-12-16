@@ -16,7 +16,6 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 private const val PERIODIC_WORK_NAME = "qeemat-price-check-periodic"
@@ -30,18 +29,18 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   override fun getConstants(): Map<String, Any> = mapOf("appVersion" to BuildConfig.VERSION_NAME)
 
   @ReactMethod
-  fun schedule(preferredHour: Double, promise: Promise) {
+  fun schedule(promise: Promise) {
     try {
-      val hour = preferredHour.toInt().coerceIn(0, 23)
-      val initialDelayMillis = calculateInitialDelayMillis(hour)
-      // Anchor the first run to the preferred hour, then run every 3 hours
-      // (8 runs/day) so the bounded due-only batch can cover daily demand even
-      // if WorkManager delays or skips an individual run. CONNECTED avoids
-      // burning due checks as failed fetches while the device is offline.
+      // There is no preferred check hour: run due-only batches every 3 hours
+      // (8 runs/day) so Daily trackers get first priority in each batch even
+      // if WorkManager delays or skips an individual run. The first periodic
+      // fallback starts 15 minutes after scheduling; opening the app already
+      // catches up anything due immediately. CONNECTED avoids burning due
+      // checks as failed fetches while the device is offline.
       val request =
           PeriodicWorkRequestBuilder<QeematBackgroundWorker>(3, TimeUnit.HOURS)
               .setInputData(Data.Builder().putBoolean("force", false).build())
-              .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+              .setInitialDelay(15, TimeUnit.MINUTES)
               .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
               .addTag(PERIODIC_WORK_NAME)
               .build()
@@ -57,21 +56,6 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
     } catch (error: Exception) {
       promise.reject("QBG_SCHEDULE_FAILED", error)
     }
-  }
-
-  private fun calculateInitialDelayMillis(hour: Int): Long {
-    val now = Calendar.getInstance()
-    val nextRun = Calendar.getInstance().apply {
-      set(Calendar.MINUTE, 0)
-      set(Calendar.SECOND, 0)
-      set(Calendar.MILLISECOND, 0)
-      set(Calendar.HOUR_OF_DAY, hour)
-      if (!after(now)) {
-        add(Calendar.DAY_OF_YEAR, 1)
-      }
-    }
-
-    return nextRun.timeInMillis - now.timeInMillis
   }
 
   @ReactMethod
