@@ -6,10 +6,12 @@ import {
   WatchedLinkNotification,
   WatchedLinkProduct,
   applyWatchedLinkCheck,
+  getWatchedListSource,
   markWatchedLinkFailed,
   notificationForWatchedLink,
   parseWatchedLinkHtml
 } from './watchedLinks';
+import type { SiteKey } from './types';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
 /** One link per scheduled refresh keeps the check inside the Android headless budget. */
@@ -55,24 +57,29 @@ const BROWSER_HEADERS = {
  * Load a watched listing page. For BFL the Android WebView is the primary
  * path because Cloudflare rejects non-browser HTTP clients; plain HTTP is the
  * fallback when the native browser is unavailable (web preview, tests, or a
- * failed WebView attempt).
+ * failed WebView attempt). Other watched-list sources go straight to HTTP.
  */
 export async function fetchWatchedLinkHtml(
   url: string,
   options: {
+    siteKey?: SiteKey;
     webView?: (url: string) => Promise<string | null>;
     fetcher?: WatchedLinkFetcher;
     timeoutMs?: number;
   } = {}
 ): Promise<string | null> {
-  const webView = options.webView ?? fetchDiscoveryHtmlViaWebView;
-  try {
-    const html = await webView(url);
-    if (html) {
-      return html;
+  const source = getWatchedListSource(options.siteKey);
+  const webViewFirst = !options.siteKey || source?.siteKey === 'brands_for_less';
+  if (webViewFirst) {
+    const webView = options.webView ?? fetchDiscoveryHtmlViaWebView;
+    try {
+      const html = await webView(url);
+      if (html) {
+        return html;
+      }
+    } catch {
+      // Fall through to the HTTP request below.
     }
-  } catch {
-    // Fall through to the HTTP request below.
   }
 
   const fetcher = options.fetcher ?? (fetch as unknown as WatchedLinkFetcher);
@@ -107,7 +114,9 @@ export async function checkWatchedLink(
 
   let html: string | null;
   try {
-    html = await (dependencies.fetchHtml ?? fetchWatchedLinkHtml)(link.url);
+    const fetchHtml = dependencies.fetchHtml
+      ?? ((url: string) => fetchWatchedLinkHtml(url, { siteKey: link.siteKey }));
+    html = await fetchHtml(link.url);
   } catch {
     html = null;
   }

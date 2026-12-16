@@ -9,14 +9,56 @@ import {
   WATCHED_LINKS_KEY,
   addWatchedLink,
   clearWatchedLinks,
+  getWatchedLink,
   listWatchedLinks,
+  markWatchedLinkSeen,
   markWatchedLinksSeen,
   removeWatchedLink,
   saveWatchedLink
 } from '../watchedLinks';
-import { MAX_WATCHED_LINKS, WatchedLink } from '../../domain/watchedLinks';
+import {
+  MAX_WATCHED_LINKS,
+  WatchedLink,
+  WatchedLinkProduct,
+  isWatchedLinkUnread
+} from '../../domain/watchedLinks';
 
 const exampleUrl = 'https://www.brandsforless.com/en-ae/new-arrivals/?max=300&min=125&size=men+shoe-size+eu+445&sub_cat=men+shoes+sports-shoes';
+const EPOCH = new Date(0).toISOString();
+const t08 = '2026-12-16T08:00:00.000Z';
+const t09 = '2026-12-16T09:00:00.000Z';
+const t10 = '2026-12-16T10:00:00.000Z';
+const t12 = '2026-12-16T12:00:00.000Z';
+const t13 = '2026-12-16T13:00:00.000Z';
+
+function urlFor(variant: string): string {
+  return `${exampleUrl}&variant=${variant}`;
+}
+
+function product(id: string, title: string, overrides: Partial<WatchedLinkProduct> = {}): WatchedLinkProduct {
+  return {
+    id,
+    title,
+    url: `https://www.brandsforless.com/en-ae/${id.split(':')[1] ?? id}/p/`,
+    brand: 'Puma',
+    imageUrl: 'https://f.bflcdn.com/2094948.jpg',
+    priceMinor: 15900,
+    currency: 'AED',
+    ...overrides
+  };
+}
+
+function legacyProduct(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    title: `Shoe ${id.split(':')[1] ?? id}`,
+    url: `https://www.brandsforless.com/en-ae/${id.split(':')[1] ?? id}/p/`,
+    brand: 'Puma',
+    priceMinor: 15900,
+    currency: 'AED',
+    ...overrides
+  };
+}
 
 async function addExample(min = 125): Promise<WatchedLink> {
   const url = `${exampleUrl.replace('min=125', `min=${min}`)}`;
@@ -29,22 +71,36 @@ beforeEach(async () => {
   await AsyncStorage.clear();
 });
 
-test('adds, lists and deduplicates watched BFL links', async () => {
+test('adds, lists and deduplicates watched BFL links with the existing list id', async () => {
   const added = await addWatchedLink(exampleUrl);
-  expect(added).toEqual(expect.objectContaining({
-    ok: true,
-    link: expect.objectContaining({
-      url: exampleUrl,
-      label: 'New Arrivals · AED 125-300 · Men Shoes Sports Shoes · Size: EU 44.5',
-      knownProductIds: [],
-      products: [],
-      newProductIds: []
-    })
+  if (!added.ok) { throw new Error(added.message); }
+  expect(added.link).toEqual(expect.objectContaining({
+    id: expect.stringMatching(/^bfl-/),
+    siteKey: 'brands_for_less',
+    url: exampleUrl,
+    label: 'New Arrivals · AED 125-300 · Men Shoes Sports Shoes · Size: EU 44.5',
+    knownProductIds: [],
+    products: [],
+    newProductIds: []
   }));
+  expect(added.link.newAcknowledgedAt).toBeUndefined();
   expect(await listWatchedLinks()).toHaveLength(1);
+  expect(await getWatchedLink(added.link.id)).toEqual(added.link);
+  expect(await getWatchedLink('bfl-missing')).toBeUndefined();
 
-  expect(await addWatchedLink(`${exampleUrl}&origin=PLP`)).toEqual({ ok: false, message: 'This link is already being watched.' });
+  expect(await addWatchedLink(`${exampleUrl}&origin=PLP`)).toEqual({
+    ok: false,
+    message: 'This link is already being watched.',
+    existingId: added.link.id
+  });
   expect(await listWatchedLinks()).toHaveLength(1);
+});
+
+test('adds new lists at the front of the stored order', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const third = await addExample(127);
+  expect((await listWatchedLinks()).map((link) => link.id)).toEqual([third.id, second.id, first.id]);
 });
 
 test('rejects invalid links without writing storage', async () => {
@@ -55,7 +111,7 @@ test('rejects invalid links without writing storage', async () => {
   expect(await listWatchedLinks()).toEqual([]);
 });
 
-test('caps the number of watched links and keeps stored new flags until acknowledged', async () => {
+test('caps the number of watched links and acknowledges unread lists without clearing new flags', async () => {
   const links: WatchedLink[] = [];
   for (let index = 0; index < MAX_WATCHED_LINKS; index += 1) {
     links.push(await addExample(125 + index));
@@ -67,32 +123,211 @@ test('caps the number of watched links and keeps stored new flags until acknowle
   });
 
   const first = links[0];
-  const product = {
-    id: 'brands_for_less:2094948',
-    title: 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black',
-    url: 'https://www.brandsforless.com/en-ae/men-fade-nitro-ls-y2k-lace-up-outdoor-shoes-black/2094948/p/',
-    brand: 'Puma',
-    imageUrl: 'https://f.bflcdn.com/2094948.jpg',
-    priceMinor: 28900,
-    currency: 'AED'
-  };
+  const firstProduct = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const newProduct = product('brands_for_less:2', 'Shoe two', { firstSeenAt: '2026-12-16T11:00:00.000Z' });
   await saveWatchedLink({
     ...first,
-    lastCheckedAt: '2026-12-16T10:00:00.000Z',
-    lastSuccessAt: '2026-12-16T10:00:00.000Z',
-    knownProductIds: [product.id],
-    products: [product],
-    newProductIds: [product.id],
-    newDetectedAt: '2026-12-16T10:00:00.000Z'
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [firstProduct.id, newProduct.id],
+    products: [firstProduct, newProduct],
+    newProductIds: [newProduct.id],
+    newDetectedAt: t12
   });
 
   const stored = (await listWatchedLinks()).find((link) => link.id === first.id)!;
-  expect(stored.newProductIds).toEqual([product.id]);
+  expect(stored.newProductIds).toEqual([newProduct.id]);
+  expect(stored.newAcknowledgedAt).toBeUndefined();
+  expect(isWatchedLinkUnread(stored)).toBe(true);
+
   await markWatchedLinksSeen();
   const acknowledged = (await listWatchedLinks()).find((link) => link.id === first.id)!;
-  expect(acknowledged.newProductIds).toEqual([]);
-  expect(acknowledged.newDetectedAt).toBeUndefined();
-  expect(acknowledged.products).toEqual([product]);
+  expect(acknowledged.newProductIds).toEqual([newProduct.id]);
+  expect(acknowledged.newDetectedAt).toBe(t12);
+  expect(acknowledged.newAcknowledgedAt).toEqual(expect.any(String));
+  expect(Number.isNaN(Date.parse(acknowledged.newAcknowledgedAt!))).toBe(false);
+  expect(isWatchedLinkUnread(acknowledged)).toBe(false);
+  expect(acknowledged.products).toEqual([firstProduct, newProduct]);
+
+  const untouched = (await listWatchedLinks()).find((link) => link.id === links[1].id)!;
+  expect(untouched.newProductIds).toEqual([]);
+  expect(untouched.newAcknowledgedAt).toBeUndefined();
+});
+
+test('marks one list seen without clearing its new items, then acknowledges every unread list', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const third = await addExample(127);
+
+  const snapshot = (link: WatchedLink, productId: string): WatchedLink => ({
+    ...link,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [productId],
+    products: [product(productId, `Shoe ${productId.split(':')[1]}`, { firstSeenAt: t12 })],
+    newProductIds: [productId],
+    newDetectedAt: t12
+  });
+  await saveWatchedLink(snapshot(first, 'brands_for_less:1'));
+  await saveWatchedLink(snapshot(second, 'brands_for_less:2'));
+
+  await markWatchedLinkSeen(first.id);
+  const firstAck = (await getWatchedLink(first.id))!;
+  expect(firstAck.newProductIds).toEqual(['brands_for_less:1']);
+  expect(firstAck.newDetectedAt).toBe(t12);
+  expect(firstAck.newAcknowledgedAt).toEqual(expect.any(String));
+  expect(isWatchedLinkUnread(firstAck)).toBe(false);
+
+  const secondUnread = (await getWatchedLink(second.id))!;
+  expect(secondUnread.newProductIds).toEqual(['brands_for_less:2']);
+  expect(secondUnread.newAcknowledgedAt).toBeUndefined();
+  expect(isWatchedLinkUnread(secondUnread)).toBe(true);
+
+  await expect(markWatchedLinkSeen('bfl-missing')).resolves.toBeUndefined();
+
+  // Re-acknowledging an already acknowledged list keeps the original timestamp.
+  await saveWatchedLink({ ...firstAck, newAcknowledgedAt: '2026-12-16T11:30:00.000Z' });
+  await markWatchedLinkSeen(first.id);
+  expect((await getWatchedLink(first.id))!.newAcknowledgedAt).toBe('2026-12-16T11:30:00.000Z');
+
+  await markWatchedLinksSeen();
+  const secondAck = (await getWatchedLink(second.id))!;
+  expect(secondAck.newProductIds).toEqual(['brands_for_less:2']);
+  expect(secondAck.newDetectedAt).toBe(t12);
+  expect(secondAck.newAcknowledgedAt).toEqual(expect.any(String));
+  expect(isWatchedLinkUnread(secondAck)).toBe(false);
+
+  const untouched = (await getWatchedLink(third.id))!;
+  expect(untouched.newProductIds).toEqual([]);
+  expect(untouched.newAcknowledgedAt).toBeUndefined();
+});
+
+test('updates an existing list but never re-adds a removed list', async () => {
+  const added = await addExample(125);
+  const savedProduct = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const updated: WatchedLink = {
+    ...added,
+    lastCheckedAt: t10,
+    lastSuccessAt: t10,
+    knownProductIds: [savedProduct.id],
+    products: [savedProduct],
+    newProductIds: [savedProduct.id],
+    newDetectedAt: t10
+  };
+
+  await saveWatchedLink(updated);
+  expect(await getWatchedLink(added.id)).toEqual(expect.objectContaining({
+    lastSuccessAt: t10,
+    knownProductIds: [savedProduct.id],
+    products: [savedProduct],
+    newProductIds: [savedProduct.id],
+    newDetectedAt: t10
+  }));
+
+  await removeWatchedLink(added.id);
+  expect(await listWatchedLinks()).toEqual([]);
+
+  // A check that finishes after removal must not resurrect the list.
+  await saveWatchedLink({ ...updated, lastCheckedAt: t12, newProductIds: [], newDetectedAt: undefined });
+  expect(await listWatchedLinks()).toEqual([]);
+  expect(await getWatchedLink(added.id)).toBeUndefined();
+});
+
+test('migrates legacy records: default siteKey and product firstSeenAt fallbacks', async () => {
+  const storedFirstSeenAt = '2026-12-01T00:00:00.000Z';
+  const legacyProducts = [
+    legacyProduct('brands_for_less:old'),
+    legacyProduct('brands_for_less:new'),
+    legacyProduct('brands_for_less:stored', { firstSeenAt: storedFirstSeenAt })
+  ];
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([
+    {
+      id: 'legacy-bfl-id',
+      url: exampleUrl,
+      label: 'Legacy list',
+      createdAt: t09,
+      lastCheckedAt: t12,
+      lastSuccessAt: t10,
+      knownProductIds: legacyProducts.map((entry) => entry.id),
+      products: legacyProducts,
+      newProductIds: ['brands_for_less:new'],
+      newDetectedAt: t12
+    },
+    {
+      url: urlFor('created-only'),
+      siteKey: 'brands_for_less',
+      createdAt: t08,
+      knownProductIds: ['brands_for_less:created'],
+      products: [legacyProduct('brands_for_less:created')],
+      newProductIds: []
+    },
+    {
+      url: urlFor('epoch'),
+      siteKey: 'noon',
+      products: [legacyProduct('brands_for_less:epoch')],
+      newProductIds: [],
+      newAcknowledgedAt: ''
+    }
+  ]));
+
+  const stored = await listWatchedLinks();
+  expect(stored).toHaveLength(3);
+
+  const legacy = stored.find((link) => link.url === exampleUrl)!;
+  expect(legacy.id).toMatch(/^bfl-/);
+  expect(legacy.id).not.toBe('legacy-bfl-id');
+  expect(legacy.siteKey).toBe('brands_for_less');
+  expect(legacy.label).toBe('Legacy list');
+  expect(legacy.products.map((entry) => entry.id)).toEqual([
+    'brands_for_less:old',
+    'brands_for_less:new',
+    'brands_for_less:stored'
+  ]);
+  expect(legacy.products.map((entry) => entry.firstSeenAt)).toEqual([
+    t10, // existing product: falls back to the last successful snapshot
+    t12, // product in newProductIds: falls back to newDetectedAt
+    storedFirstSeenAt // stored value wins
+  ]);
+  expect(legacy.newProductIds).toEqual(['brands_for_less:new']);
+  expect(legacy.newDetectedAt).toBe(t12);
+  expect(legacy.newAcknowledgedAt).toBeUndefined();
+
+  const createdOnly = stored.find((link) => link.url === urlFor('created-only'))!;
+  expect(createdOnly.siteKey).toBe('brands_for_less');
+  expect(createdOnly.lastSuccessAt).toBeUndefined();
+  expect(createdOnly.products[0].firstSeenAt).toBe(t08);
+
+  const epoch = stored.find((link) => link.url === urlFor('epoch'))!;
+  expect(epoch.siteKey).toBe('brands_for_less');
+  expect(epoch.createdAt).toBe(EPOCH);
+  expect(epoch.products[0].firstSeenAt).toBe(EPOCH);
+  expect(epoch.newAcknowledgedAt).toBeUndefined();
+});
+
+test('preserves newAcknowledgedAt and new items when reading an acknowledged list', async () => {
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([
+    {
+      url: urlFor('acked'),
+      siteKey: 'brands_for_less',
+      createdAt: t09,
+      lastSuccessAt: t12,
+      newDetectedAt: t12,
+      newAcknowledgedAt: t13,
+      knownProductIds: ['brands_for_less:acked'],
+      products: [legacyProduct('brands_for_less:acked')],
+      newProductIds: ['brands_for_less:acked']
+    }
+  ]));
+
+  const links = await listWatchedLinks();
+  expect(links).toHaveLength(1);
+  const [link] = links;
+  expect(link.siteKey).toBe('brands_for_less');
+  expect(link.newAcknowledgedAt).toBe(t13);
+  expect(link.newProductIds).toEqual(['brands_for_less:acked']);
+  expect(link.newDetectedAt).toBe(t12);
+  expect(link.products[0].firstSeenAt).toBe(t12);
+  expect(isWatchedLinkUnread(link)).toBe(false);
 });
 
 test('removes links, clears all watched data, and clears with local data deletion', async () => {
@@ -121,8 +356,16 @@ test('recovers from corrupt storage and drops malformed entries', async () => {
   const stored = await listWatchedLinks();
   expect(stored).toHaveLength(1);
   expect(stored[0]).toEqual(expect.objectContaining({
+    siteKey: 'brands_for_less',
     url: exampleUrl,
-    products: [expect.objectContaining({ id: 'brands_for_less:1', title: 'Shoe', currency: 'AED' })],
+    createdAt: EPOCH,
+    products: [expect.objectContaining({
+      id: 'brands_for_less:1',
+      title: 'Shoe',
+      currency: 'AED',
+      firstSeenAt: EPOCH
+    })],
     newProductIds: ['brands_for_less:1']
   }));
+  expect(stored[0].newAcknowledgedAt).toBeUndefined();
 });
