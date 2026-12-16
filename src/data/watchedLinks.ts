@@ -1,12 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
+  DEFAULT_WATCHED_LIST_SITE_KEY,
   MAX_WATCHED_LINKS,
   MAX_WATCHED_LINK_PRODUCTS,
   WatchedLink,
   WatchedLinkProduct,
-  normalizeWatchedLinkUrl
+  acknowledgeWatchedLink,
+  getWatchedListSource,
+  isWatchedLinkUnread,
+  normalizeWatchedLinkUrl,
+  watchedLinkId
 } from '../domain/watchedLinks';
+import type { SiteKey } from '../domain/types';
 
 export const WATCHED_LINKS_KEY = 'qeemat.watched.links.v1';
 
@@ -22,7 +28,13 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function normalizeProduct(value: unknown): WatchedLinkProduct | undefined {
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+type ParsedProduct = { product: WatchedLinkProduct; firstSeenAt?: string };
+
+function normalizeProduct(value: unknown): ParsedProduct | undefined {
   const record = asRecord(value);
   if (!record) { return undefined; }
   const { id, title, url, currency, brand, imageUrl, priceMinor } = record;
@@ -30,13 +42,16 @@ function normalizeProduct(value: unknown): WatchedLinkProduct | undefined {
     return undefined;
   }
   return {
-    id,
-    title,
-    url,
-    currency: typeof currency === 'string' && currency ? currency : 'AED',
-    brand: typeof brand === 'string' && brand ? brand : undefined,
-    imageUrl: typeof imageUrl === 'string' && imageUrl ? imageUrl : undefined,
-    priceMinor: typeof priceMinor === 'number' && Number.isFinite(priceMinor) ? priceMinor : undefined
+    firstSeenAt: nonEmptyString(record.firstSeenAt),
+    product: {
+      id,
+      title,
+      url,
+      currency: typeof currency === 'string' && currency ? currency : 'AED',
+      brand: typeof brand === 'string' && brand ? brand : undefined,
+      imageUrl: typeof imageUrl === 'string' && imageUrl ? imageUrl : undefined,
+      priceMinor: typeof priceMinor === 'number' && Number.isFinite(priceMinor) ? priceMinor : undefined
+    }
   };
 }
 
@@ -46,29 +61,53 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
   const validation = normalizeWatchedLinkUrl(record.url);
   if (!validation.ok) { return undefined; }
 
-  const products = Array.isArray(record.products)
-    ? record.products.map(normalizeProduct).filter((product): product is WatchedLinkProduct => Boolean(product)).slice(0, MAX_WATCHED_LINK_PRODUCTS)
+  // Legacy records predate multi-source lists and carry no siteKey. Unknown
+  // siteKeys fall back to BFL because it is the only watcher source so far.
+  const storedSiteKey = nonEmptyString(record.siteKey);
+  const siteKey: SiteKey = getWatchedListSource(storedSiteKey)?.siteKey ?? DEFAULT_WATCHED_LIST_SITE_KEY;
+
+  const createdAt = nonEmptyString(record.createdAt) ?? new Date(0).toISOString();
+  const lastCheckedAt = nonEmptyString(record.lastCheckedAt);
+  const lastSuccessAt = nonEmptyString(record.lastSuccessAt);
+  const lastError = nonEmptyString(record.lastError);
+  const newDetectedAt = nonEmptyString(record.newDetectedAt);
+  const newAcknowledgedAt = nonEmptyString(record.newAcknowledgedAt);
+
+  const parsedProducts = Array.isArray(record.products)
+    ? record.products.map(normalizeProduct).filter((entry): entry is ParsedProduct => Boolean(entry)).slice(0, MAX_WATCHED_LINK_PRODUCTS)
     : [];
-  const productIds = new Set(products.map((product) => product.id));
+  const productIds = new Set(parsedProducts.map(({ product }) => product.id));
   const knownProductIds = Array.isArray(record.knownProductIds)
     ? [...new Set(record.knownProductIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 500)
     : [];
   const newProductIds = Array.isArray(record.newProductIds)
     ? [...new Set(record.newProductIds.filter((id): id is string => typeof id === 'string' && productIds.has(id)))]
     : [];
+  const newIdSet = new Set(newProductIds);
+  // Products first seen before firstSeenAt existed: a product flagged as new
+  // dates from newDetectedAt, otherwise from the last successful snapshot.
+  const legacyFirstSeenAt = lastSuccessAt ?? createdAt;
+  const products: WatchedLinkProduct[] = parsedProducts.map(({ product, firstSeenAt }) => ({
+    ...product,
+    firstSeenAt: firstSeenAt
+      ?? (newIdSet.has(product.id) ? newDetectedAt : undefined)
+      ?? legacyFirstSeenAt
+  }));
 
   return {
-    id: validation.id,
+    id: watchedLinkId(validation.url, siteKey),
+    siteKey,
     url: validation.url,
     label: typeof record.label === 'string' && record.label.trim() ? record.label : validation.label,
-    createdAt: typeof record.createdAt === 'string' && record.createdAt ? record.createdAt : new Date(0).toISOString(),
-    lastCheckedAt: typeof record.lastCheckedAt === 'string' ? record.lastCheckedAt : undefined,
-    lastSuccessAt: typeof record.lastSuccessAt === 'string' ? record.lastSuccessAt : undefined,
-    lastError: typeof record.lastError === 'string' ? record.lastError : undefined,
+    createdAt,
+    lastCheckedAt,
+    lastSuccessAt,
+    lastError,
     knownProductIds,
     products,
     newProductIds,
-    newDetectedAt: typeof record.newDetectedAt === 'string' ? record.newDetectedAt : undefined
+    newDetectedAt,
+    newAcknowledgedAt
   };
 }
 
@@ -86,9 +125,9 @@ async function readAll(): Promise<WatchedLink[]> {
     const seen = new Set<string>();
     for (const entry of parsed) {
       const link = normalizeStoredLink(entry);
-      if (link && !seen.has(link.url)) {
+      if (link && !seen.has(link.id)) {
         links.push(link);
-        seen.add(link.url);
+        seen.add(link.id);
       }
     }
     return links.slice(0, MAX_WATCHED_LINKS);
@@ -101,21 +140,28 @@ export async function listWatchedLinks(): Promise<WatchedLink[]> {
   return readAll();
 }
 
-export async function addWatchedLink(rawUrl: string): Promise<{ ok: true; link: WatchedLink } | { ok: false; message: string }> {
+export async function getWatchedLink(id: string): Promise<WatchedLink | undefined> {
+  const links = await readAll();
+  return links.find((link) => link.id === id);
+}
+
+export async function addWatchedLink(rawUrl: string): Promise<{ ok: true; link: WatchedLink } | { ok: false; message: string; existingId?: string }> {
   const validation = normalizeWatchedLinkUrl(rawUrl);
   if (!validation.ok) {
     return validation;
   }
   return enqueue(async () => {
     const links = await readAll();
-    if (links.some((link) => link.url === validation.url)) {
-      return { ok: false as const, message: 'This link is already being watched.' };
+    const existing = links.find((link) => link.id === validation.id);
+    if (existing) {
+      return { ok: false as const, message: 'This link is already being watched.', existingId: existing.id };
     }
     if (links.length >= MAX_WATCHED_LINKS) {
       return { ok: false as const, message: `You can watch up to ${MAX_WATCHED_LINKS} links.` };
     }
     const link: WatchedLink = {
       id: validation.id,
+      siteKey: validation.siteKey,
       url: validation.url,
       label: validation.label,
       createdAt: new Date().toISOString(),
@@ -135,9 +181,9 @@ export async function saveWatchedLink(link: WatchedLink): Promise<void> {
     if (index >= 0) {
       links[index] = link;
       await writeAll(links);
-    } else {
-      await writeAll([link, ...links]);
     }
+    // Update-only: a check that finishes after the user removed the list must
+    // not resurrect it.
   });
 }
 
@@ -151,10 +197,27 @@ export async function removeWatchedLink(id: string): Promise<void> {
 export async function markWatchedLinksSeen(): Promise<void> {
   return enqueue(async () => {
     const links = await readAll();
-    if (!links.some((link) => link.newProductIds.length || link.newDetectedAt)) {
-      return;
-    }
-    await writeAll(links.map((link) => ({ ...link, newProductIds: [], newDetectedAt: undefined })));
+    const acknowledgedAt = new Date().toISOString();
+    let changed = false;
+    const updated = links.map((link) => {
+      if (!isWatchedLinkUnread(link)) { return link; }
+      changed = true;
+      return acknowledgeWatchedLink(link, acknowledgedAt);
+    });
+    if (!changed) { return; }
+    await writeAll(updated);
+  });
+}
+
+export async function markWatchedLinkSeen(id: string): Promise<void> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === id);
+    if (index < 0) { return; }
+    const link = links[index];
+    if (!isWatchedLinkUnread(link)) { return; }
+    links[index] = acknowledgeWatchedLink(link);
+    await writeAll(links);
   });
 }
 

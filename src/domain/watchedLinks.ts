@@ -1,9 +1,36 @@
 /* eslint-disable no-bitwise -- FNV-1a hash for stable link and notification IDs. */
 import type { DiscoveryCollection } from './discovery';
 import { parseDiscoveryListing } from './discoveryListings';
+import type { SiteKey } from './types';
 
 export const MAX_WATCHED_LINKS = 8;
 export const MAX_WATCHED_LINK_PRODUCTS = 120;
+export const DEFAULT_WATCHED_LIST_SITE_KEY: SiteKey = 'brands_for_less';
+
+export type WatchedListSource = {
+  siteKey: SiteKey;
+  displayName: string;
+  shortName: string;
+  notificationLabel: string;
+  exampleUrl: string;
+  placeholder: string;
+};
+
+/** Stores whose listing pages can be watched. BFL is the only supported source for now. */
+export const WATCHED_LIST_SOURCES: WatchedListSource[] = [
+  {
+    siteKey: 'brands_for_less',
+    displayName: 'Brands For Less',
+    shortName: 'BFL',
+    notificationLabel: 'BFL',
+    exampleUrl: 'https://www.brandsforless.com/en-ae/new-arrivals/',
+    placeholder: 'https://www.brandsforless.com/en-ae/new-arrivals/...'
+  }
+];
+
+export function getWatchedListSource(siteKey: SiteKey | string | undefined): WatchedListSource | undefined {
+  return WATCHED_LIST_SOURCES.find((source) => source.siteKey === siteKey);
+}
 
 export type WatchedLinkProduct = {
   id: string;
@@ -13,10 +40,13 @@ export type WatchedLinkProduct = {
   imageUrl?: string;
   priceMinor?: number;
   currency: string;
+  /** When this product first appeared in a successful snapshot. */
+  firstSeenAt?: string;
 };
 
 export type WatchedLink = {
   id: string;
+  siteKey: SiteKey;
   url: string;
   label: string;
   createdAt: string;
@@ -30,10 +60,16 @@ export type WatchedLink = {
   /** IDs that appeared since the previous successful check. */
   newProductIds: string[];
   newDetectedAt?: string;
+  /**
+   * When the user acknowledged the new items. `newProductIds` and
+   * `newDetectedAt` stay until the next successful check so NEW badges survive
+   * acknowledging the unread dot.
+   */
+  newAcknowledgedAt?: string;
 };
 
 export type WatchedLinkValidation =
-  | { ok: true; url: string; id: string; label: string }
+  | { ok: true; url: string; id: string; label: string; siteKey: SiteKey }
   | { ok: false; message: string };
 
 export type WatchedLinkNotification = {
@@ -89,8 +125,10 @@ function titleCase(value: string): string {
     .join(' ');
 }
 
-export function watchedLinkId(normalizedUrl: string): string {
-  return `bfl-${hashString(normalizedUrl).toString(36)}`;
+export function watchedLinkId(normalizedUrl: string, siteKey: SiteKey = DEFAULT_WATCHED_LIST_SITE_KEY): string {
+  const hash = hashString(normalizedUrl).toString(36);
+  // Keep the historical `bfl-` prefix for BFL so existing stored IDs stay stable.
+  return siteKey === DEFAULT_WATCHED_LIST_SITE_KEY ? `bfl-${hash}` : `${siteKey}-${hash}`;
 }
 
 export function watchedLinkNotificationId(linkId: string): number {
@@ -227,7 +265,7 @@ export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
   if (/\/p(?:\/|$)/i.test(pathname)) {
     return {
       ok: false,
-      message: 'That is a product link. Paste a category or new-arrivals link, or track the product from Add product.'
+      message: 'That is a product link. Paste a category or new-arrivals link, or track it as a product instead.'
     };
   }
   const pathSegments = pathname.split('/').filter(Boolean);
@@ -255,7 +293,8 @@ export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
     ok: true,
     url: normalizedUrl,
     id: watchedLinkId(normalizedUrl),
-    label: watchedLinkLabel(normalizedUrl)
+    label: watchedLinkLabel(normalizedUrl),
+    siteKey: DEFAULT_WATCHED_LIST_SITE_KEY
   };
 }
 
@@ -293,22 +332,23 @@ function toWatchedProduct(product: ReturnType<typeof parseDiscoveryListing>[numb
  */
 export function parseWatchedLinkHtml(
   html: string,
-  link: Pick<WatchedLink, 'id' | 'url' | 'label'>,
+  link: Pick<WatchedLink, 'id' | 'url' | 'label'> & { siteKey?: SiteKey },
   observedAt = new Date().toISOString()
 ): WatchedLinkProduct[] {
+  const sourceConfig = getWatchedListSource(link.siteKey) ?? WATCHED_LIST_SOURCES[0];
   const hasListing = /<[^>]+\bid=["']product-listing["']/i.test(html);
   if (!hasListing) {
     if (isBlockedPage(html)) {
-      throw new WatchedLinkCheckError('Brands For Less showed a Cloudflare challenge instead of the listing. Try again later.');
+      throw new WatchedLinkCheckError(`${sourceConfig.displayName} showed a Cloudflare challenge instead of the listing. Try again later.`);
     }
-    throw new WatchedLinkCheckError('The page did not show a BFL product listing. Make sure the link opens a category or new-arrivals page.');
+    throw new WatchedLinkCheckError(`The page did not show a ${sourceConfig.shortName} product listing. Make sure the link opens a category or new-arrivals page.`);
   }
 
   const source: DiscoveryCollection = {
     id: `watched-${link.id}`,
     label: link.label,
     category: 'general',
-    siteKey: 'brands_for_less',
+    siteKey: sourceConfig.siteKey,
     url: link.url,
     provider: 'html'
   };
@@ -317,7 +357,7 @@ export function parseWatchedLinkHtml(
     if (isExplicitEmptyListing(html)) {
       return [];
     }
-    throw new WatchedLinkCheckError('Qeemat could not read products from this BFL link. Try again later.');
+    throw new WatchedLinkCheckError(`Qeemat could not read products from this ${sourceConfig.shortName} link. Try again later.`);
   }
   return products.slice(0, MAX_WATCHED_LINK_PRODUCTS).map(toWatchedProduct);
 }
@@ -329,19 +369,33 @@ export function applyWatchedLinkCheck(
 ): { link: WatchedLink; newProducts: WatchedLinkProduct[]; firstCheck: boolean } {
   const firstCheck = !link.lastSuccessAt;
   const known = new Set(link.knownProductIds);
-  const newProducts = firstCheck ? [] : products.filter((product) => !known.has(product.id));
+  const previousById = new Map(link.products.map((product) => [product.id, product]));
+  const legacyFirstSeenAt = link.lastSuccessAt ?? link.createdAt ?? checkedAt;
+  const enrichedProducts = products.map((product) => {
+    if (firstCheck) {
+      return { ...product, firstSeenAt: checkedAt };
+    }
+    if (!known.has(product.id)) {
+      return { ...product, firstSeenAt: checkedAt };
+    }
+    const existingFirstSeenAt = previousById.get(product.id)?.firstSeenAt;
+    return { ...product, firstSeenAt: existingFirstSeenAt || legacyFirstSeenAt };
+  });
+  const newProducts = firstCheck ? [] : enrichedProducts.filter((product) => !known.has(product.id));
   return {
     firstCheck,
     newProducts,
     link: {
       ...link,
+      siteKey: link.siteKey ?? DEFAULT_WATCHED_LIST_SITE_KEY,
       lastCheckedAt: checkedAt,
       lastSuccessAt: checkedAt,
       lastError: undefined,
-      knownProductIds: products.map((product) => product.id),
-      products,
+      knownProductIds: enrichedProducts.map((product) => product.id),
+      products: enrichedProducts,
       newProductIds: newProducts.map((product) => product.id),
-      newDetectedAt: newProducts.length ? checkedAt : undefined
+      newDetectedAt: newProducts.length ? checkedAt : undefined,
+      newAcknowledgedAt: undefined
     }
   };
 }
@@ -355,18 +409,19 @@ export function markWatchedLinkFailed(link: WatchedLink, checkedAt: string, mess
 }
 
 export function notificationForWatchedLink(
-  link: Pick<WatchedLink, 'id' | 'label'>,
+  link: Pick<WatchedLink, 'id' | 'label'> & { siteKey?: SiteKey },
   newProducts: WatchedLinkProduct[]
 ): WatchedLinkNotification | undefined {
   if (!newProducts.length) {
     return undefined;
   }
+  const source = getWatchedListSource(link.siteKey) ?? WATCHED_LIST_SOURCES[0];
   const count = newProducts.length;
   const detail = count === 1
     ? newProducts[0].title
     : `${newProducts[0].title} +${count - 1} more`;
   return {
-    title: count === 1 ? 'New BFL product' : `${count} new BFL products`,
+    title: count === 1 ? `New ${source.notificationLabel} product` : `${count} new ${source.notificationLabel} products`,
     message: `${link.label}: ${detail}`.slice(0, 180),
     notificationId: watchedLinkNotificationId(link.id)
   };
@@ -374,4 +429,88 @@ export function notificationForWatchedLink(
 
 export function totalNewWatchedProducts(links: WatchedLink[]): number {
   return links.reduce((total, link) => total + link.newProductIds.length, 0);
+}
+
+export function isWatchedLinkUnread(link: Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'>): boolean {
+  return link.newProductIds.length > 0 && !link.newAcknowledgedAt;
+}
+
+export function watchedLinkUnreadCount(link: Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'>): number {
+  return isWatchedLinkUnread(link) ? link.newProductIds.length : 0;
+}
+
+export function totalUnreadWatchedProducts(links: Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'>[]): number {
+  return links.reduce((total, link) => total + watchedLinkUnreadCount(link), 0);
+}
+
+/** Marks the current new items as seen without forgetting them; cleared by the next successful check. */
+export function acknowledgeWatchedLink(link: WatchedLink, acknowledgedAt = new Date().toISOString()): WatchedLink {
+  if (!link.newProductIds.length) {
+    return link;
+  }
+  return { ...link, newAcknowledgedAt: acknowledgedAt };
+}
+
+function timestampValue(value: string | undefined): number {
+  if (!value) {
+    return Number.NEGATIVE_INFINITY;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+/**
+ * Products the user has not seen yet come first in listing order, followed by
+ * the remaining products newest-first (ties keep their original listing order).
+ */
+export function orderedWatchedLinkProducts(link: Pick<WatchedLink, 'products' | 'newProductIds'>): WatchedLinkProduct[] {
+  const newIds = new Set(link.newProductIds);
+  const newProducts: WatchedLinkProduct[] = [];
+  const remaining: { product: WatchedLinkProduct; index: number }[] = [];
+  link.products.forEach((product, index) => {
+    if (newIds.has(product.id)) {
+      newProducts.push(product);
+    } else {
+      remaining.push({ product, index });
+    }
+  });
+  remaining.sort((left, right) => {
+    const leftTime = timestampValue(left.product.firstSeenAt);
+    const rightTime = timestampValue(right.product.firstSeenAt);
+    if (leftTime !== rightTime) {
+      return rightTime > leftTime ? 1 : -1;
+    }
+    return left.index - right.index;
+  });
+  return [...newProducts, ...remaining.map(({ product }) => product)];
+}
+
+function compareTimestampsDescending(left: string | undefined, right: string | undefined): number {
+  const leftTime = timestampValue(left);
+  const rightTime = timestampValue(right);
+  if (leftTime === rightTime) {
+    return 0;
+  }
+  return leftTime > rightTime ? -1 : 1;
+}
+
+/**
+ * Watchlist display order: unread lists, then lists that still have new items
+ * (even after acknowledgement), then most recently checked, then newest list.
+ */
+export function sortWatchedListsForDisplay(links: WatchedLink[]): WatchedLink[] {
+  return [...links].sort((left, right) => {
+    const leftUnread = isWatchedLinkUnread(left);
+    const rightUnread = isWatchedLinkUnread(right);
+    if (leftUnread !== rightUnread) {
+      return leftUnread ? -1 : 1;
+    }
+    const leftHasNew = left.newProductIds.length > 0;
+    const rightHasNew = right.newProductIds.length > 0;
+    if (leftHasNew !== rightHasNew) {
+      return leftHasNew ? -1 : 1;
+    }
+    return compareTimestampsDescending(left.lastCheckedAt, right.lastCheckedAt)
+      || compareTimestampsDescending(left.createdAt, right.createdAt);
+  });
 }

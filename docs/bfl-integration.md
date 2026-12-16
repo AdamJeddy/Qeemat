@@ -1,7 +1,7 @@
 # Brands For Less (BFL) Integration
 
 **Issue:** #9  
-**Status:** Experimental — product add/recheck and watched-link checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
+**Status:** Experimental — product add/recheck and watched-list checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
 **Last reconciled with the repo:** 2026-12-16
 
 ## Fetch-order update — 16 December 2026 (issue #122)
@@ -24,9 +24,9 @@ browser request and gives each check a single browser attempt. This is a
 browser-observation and unit-test based change; Android device verification is
 still required on #122 before treating BFL as reliable.
 
-The same rendered listing cards now back the watched-link feature
-([watched BFL links](watched-links.md)): the example filtered New Arrivals link
-returned 48 parsed cards, and a watched link records those IDs as its baseline
+The same rendered listing cards now back the watched-list feature
+([watched lists](watched-links.md)): the example filtered New Arrivals link
+returned 48 parsed cards, and a watched list records those IDs as its baseline
 for later new-product comparisons.
 
 ## Android device finding — 16 December 2026 (issue #122)
@@ -60,18 +60,18 @@ After rebuilding with that fix, device testing on the SM-S928B succeeded:
   detail screen showed `Current price AED 289`, `EU 44.5`, `Checked Just now`.
 - `Check now` on the detail screen fetched the page again through the WebView
   and added `+1 earlier check, no change` while keeping `In stock` and `AED 289`.
-- Adding the filtered New Arrivals link as a watched link saved a baseline of
+- Adding the filtered New Arrivals link as a watched list saved a baseline of
   **48 products**; a later Check now reported “No new products. 48 products are
   currently listed.”
 - In the background discovery headless task (started while the app was
-  backgrounded), the watched-link check ran after the three discovery sources
+  backgrounded), the watched-list check ran after the three discovery sources
   and posted a local notification: `2 new BFL products` with the filtered link
   label and first new product title.
 
 One remaining observation: a BFL discovery category that never exposes the
 expected `hover_view_content` cards can consume the WebView timeout (and the
 current fallback retries it once more); this affects discovery refresh latency,
-not product add or watched-link results. It is a follow-up candidate.
+not product add or watched-list results. It is a follow-up candidate.
 
 ## Current storefront update — 27 October 2026
 
