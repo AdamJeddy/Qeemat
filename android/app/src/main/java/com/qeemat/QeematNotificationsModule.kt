@@ -1,6 +1,7 @@
 package com.qeemat
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,18 +12,28 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.modules.core.DeviceEventManagerModule
 
 private const val PRICE_ALERT_CHANNEL_ID = "qeemat-price-alerts"
 private const val PRICE_ALERT_CHANNEL_NAME = "Price alerts"
 private const val UPDATE_CHANNEL_ID = "qeemat-app-updates"
 private const val UPDATE_NOTIFICATION_ID = -1001
+private const val EXTRA_WATCHED_LIST_ID = "qeematWatchedListId"
+private const val WATCHED_LIST_TARGET_EVENT = "qeematWatchedListTarget"
 
 class QeematNotificationsModule(private val reactContext: ReactApplicationContext) :
-    ReactContextBaseJavaModule(reactContext) {
+    ReactContextBaseJavaModule(reactContext), ActivityEventListener {
+
+  private var pendingWatchedListId: String? = null
+
+  init {
+    reactContext.addActivityEventListener(this)
+  }
 
   override fun getName(): String = "QeematNotifications"
 
@@ -45,6 +56,32 @@ class QeematNotificationsModule(private val reactContext: ReactApplicationContex
 
   @ReactMethod
   fun notifyPriceAlert(title: String, message: String, notificationId: Double, promise: Promise) {
+    sendPriceAlert(title, message, notificationId, null, promise)
+  }
+
+  /**
+   * Watched-list new-product notification. The tap PendingIntent carries the
+   * watched-list id so JS can open that exact list (cold start reads the
+   * activity intent; warm taps arrive through onNewIntent/DeviceEventEmitter).
+   */
+  @ReactMethod
+  fun notifyWatchedListAlert(
+      title: String,
+      message: String,
+      notificationId: Double,
+      watchedListId: String,
+      promise: Promise
+  ) {
+    sendPriceAlert(title, message, notificationId, watchedListId, promise)
+  }
+
+  private fun sendPriceAlert(
+      title: String,
+      message: String,
+      notificationId: Double,
+      watchedListId: String?,
+      promise: Promise
+  ) {
     try {
       if (!areNotificationsAllowed()) {
         promise.resolve(false)
@@ -56,6 +93,9 @@ class QeematNotificationsModule(private val reactContext: ReactApplicationContex
       val launchIntent =
           reactContext.packageManager.getLaunchIntentForPackage(reactContext.packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (watchedListId != null) {
+              putExtra(EXTRA_WATCHED_LIST_ID, watchedListId)
+            }
           }
       val pendingIntent =
           launchIntent?.let {
@@ -83,6 +123,54 @@ class QeematNotificationsModule(private val reactContext: ReactApplicationContex
     } catch (error: Exception) {
       promise.reject("QNOTIFY_SEND_FAILED", error)
     }
+  }
+
+  /** Cold-start deep link: returns and clears a watched-list id delivered by the launch intent. */
+  @ReactMethod
+  fun getInitialWatchedListTarget(promise: Promise) {
+    val target =
+        pendingWatchedListId
+            ?: reactContext.currentActivity?.intent?.getStringExtra(EXTRA_WATCHED_LIST_ID)?.takeIf { it.isNotEmpty() }
+    pendingWatchedListId = null
+    if (target != null) {
+      reactContext.currentActivity?.intent?.removeExtra(EXTRA_WATCHED_LIST_ID)
+    }
+    promise.resolve(target)
+  }
+
+  /** Warm-tap fallback: returns and clears a target queued by onNewIntent. */
+  @ReactMethod
+  fun consumeWatchedListTarget(promise: Promise) {
+    val target = pendingWatchedListId
+    pendingWatchedListId = null
+    promise.resolve(target)
+  }
+
+  @ReactMethod
+  fun addListener(eventName: String) = Unit
+
+  @ReactMethod
+  fun removeListeners(count: Double) = Unit
+
+  override fun onNewIntent(intent: Intent) {
+    val id = intent.getStringExtra(EXTRA_WATCHED_LIST_ID)?.takeIf { it.isNotEmpty() } ?: return
+    intent.removeExtra(EXTRA_WATCHED_LIST_ID)
+    pendingWatchedListId = id
+    try {
+      reactContext
+          .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+          .emit(WATCHED_LIST_TARGET_EVENT, id)
+    } catch (_: Exception) {
+      // The pending target remains available through consumeWatchedListTarget.
+    }
+  }
+
+  override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) = Unit
+
+  override fun invalidate() {
+    reactContext.removeActivityEventListener(this)
+    pendingWatchedListId = null
+    super.invalidate()
   }
 
   @ReactMethod

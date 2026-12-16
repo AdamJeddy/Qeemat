@@ -139,8 +139,8 @@ export function SearchProgress({ result, storeCount, busy }: SearchProgressProps
       return undefined;
     }
     const animation = Animated.loop(Animated.sequence([
-      Animated.timing(pulse, { toValue: PULSE_OPACITY, duration: 650, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
-      Animated.timing(pulse, { toValue: 1, duration: 650, easing: Easing.inOut(Easing.ease), useNativeDriver: false })
+      Animated.timing(pulse, { toValue: PULSE_OPACITY, duration: 650, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 1, duration: 650, easing: Easing.inOut(Easing.ease), useNativeDriver: true })
     ]));
     animation.start();
     return () => animation.stop();
@@ -167,8 +167,7 @@ export function SearchProgress({ result, storeCount, busy }: SearchProgressProps
     ? `Starting checks across ${storeCountLabel(storeCount)}…`
     : `${checkedCount} of ${storeCountLabel(storeCount)} checked${busy ? ' · Searching…' : ''}`;
   const determinateFillStyle = {
-    width: fill.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }),
-    opacity: busy ? pulse : 1
+    width: fill.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] })
   };
   const indeterminateFillStyle = { width: sweep.interpolate({ inputRange: [0, 1], outputRange: ['18%', '100%'] }) };
 

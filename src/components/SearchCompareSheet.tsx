@@ -8,17 +8,29 @@ import { PriceDirectionBadge } from './PriceDirectionBadge';
 import { PrimaryButton } from './PrimaryButton';
 import { SiteIcon } from './SiteIcon';
 import { Surface } from './Surface';
-import { formatRelativeTime } from '../domain/dates';
+import { formatRelativeTime, formatSnapshotTime } from '../domain/dates';
 import { DISCOVERY_CATEGORY_LABELS } from '../domain/discovery';
+import {
+  DISCOVERY_RECENT_OBSERVATION_LIMIT,
+  discoveryChangePresentation,
+  discoveryHistoryRows,
+  discoveryListingKey,
+  discoveryPricesCheckedLabel
+} from '../domain/discoveryChanges';
+import type { DiscoveryChange, DiscoveryChangePresentation, DiscoveryObservation } from '../domain/discoveryChanges';
 import { trackedFeedSaving } from '../domain/discoveryFeed';
 import { formatPrice } from '../domain/price';
 import { cleanUrl, getSiteByKey } from '../domain/sites';
-import { Availability, DiscoveryOffer, DiscoveryProductGroup } from '../domain/types';
+import { Availability, DiscoveryOffer, DiscoveryProduct, DiscoveryProductGroup } from '../domain/types';
 import { colors, layoutMetrics, radius, spacing } from '../theme/theme';
 
 export type SearchCompareSheetProps = {
   visible: boolean;
   group?: DiscoveryProductGroup;
+  /** Since-last-seen changes for offers, keyed by listing identity. */
+  changes?: Record<string, DiscoveryChange>;
+  /** Recent local observations for offers, keyed by listing identity. */
+  histories?: Record<string, DiscoveryObservation[]>;
   /** Product id currently being tracked/saved, so its row can show a spinner. */
   trackingOfferId?: string;
   onClose: () => void;
@@ -73,25 +85,23 @@ function notComparableReason(offer: DiscoveryOffer): string | undefined {
   return undefined;
 }
 
-function priceChange(offer: DiscoveryOffer): { direction: 'down' | 'up'; text: string } | undefined {
-  const product = offer.product;
-  if (product.previousPriceMinor === undefined || product.priceMinor === undefined) {
+function safeChangePresentation(product: DiscoveryProduct, change?: DiscoveryChange): DiscoveryChangePresentation | undefined {
+  const presentation = discoveryChangePresentation(product, change);
+  if (!presentation) {
     return undefined;
   }
-  const difference = product.priceMinor - product.previousPriceMinor;
-  if (difference === 0) {
+  // Defensive guard: range, out-of-stock and price-less offers never get a direction.
+  if (presentation.direction && (product.hasPriceRange || product.availability === 'out_of_stock' || product.priceMinor === undefined)) {
     return undefined;
   }
-  const currency = product.currency || 'AED';
-  return {
-    direction: difference < 0 ? 'down' : 'up',
-    text: `${formatPrice(Math.abs(difference), currency, product.priceBasis)} ${difference < 0 ? 'lower' : 'higher'}`
-  };
+  return presentation;
 }
 
 export function SearchCompareSheet({
   visible,
   group,
+  changes,
+  histories,
   trackingOfferId,
   onClose,
   onTrack,
@@ -118,10 +128,10 @@ export function SearchCompareSheet({
   const trackedUrl = trackedProduct ? cleanUrl(trackedProduct.canonicalUrl || trackedProduct.url) : undefined;
   const storeCount = group?.comparableOfferCount || offers.length;
   const currency = group?.currency ?? 'AED';
-  const previousBestPriceMinor = group?.previousBestPriceMinor;
-  const previousBestDifference = previousBestPriceMinor !== undefined && summaryOffer?.product.priceMinor !== undefined
-    ? summaryOffer.product.priceMinor - previousBestPriceMinor
+  const summaryPresentation = summaryOffer
+    ? safeChangePresentation(summaryOffer.product, changes?.[discoveryListingKey(summaryOffer.product)])
     : undefined;
+  const pricesCheckedLabel = discoveryPricesCheckedLabel(offers.map((offer) => offer.product));
   const brandLabel = group && group.brand !== 'Other brands' ? displayTitle(group.brand) : undefined;
   const categoryLabel = group && group.category !== 'general' ? DISCOVERY_CATEGORY_LABELS[group.category] : undefined;
   const contextLine = group ? [brandLabel, categoryLabel].filter(Boolean).join(' · ') : '';
@@ -132,7 +142,7 @@ export function SearchCompareSheet({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={styles.sheet}>
+      <SafeAreaView testID="compare-sheet" style={styles.sheet}>
         <View style={styles.header}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close compare prices" onPress={onClose} style={styles.closeButton}>
             <X size={20} color={colors.text} />
@@ -172,14 +182,15 @@ export function SearchCompareSheet({
               {group.priceSpreadMinor !== undefined && group.priceSpreadMinor > 0 ? (
                 <AppText weight="semibold" style={styles.saving}>Save {formatPrice(group.priceSpreadMinor, currency)} across {storeCount} stores</AppText>
               ) : null}
-              {previousBestDifference !== undefined ? (
-                <AppText muted style={styles.checked}>
-                  {previousBestDifference === 0
-                    ? `Lowest unchanged since the last check (${formatPrice(previousBestPriceMinor, currency)})`
-                    : `Lowest ${formatPrice(Math.abs(previousBestDifference), currency)} ${previousBestDifference < 0 ? 'lower' : 'higher'} than the last check (${formatPrice(previousBestPriceMinor, currency)})`}
-                </AppText>
+              {summaryPresentation?.direction ? (
+                <View style={styles.changeRow}>
+                  <PriceDirectionBadge direction={summaryPresentation.direction} text={summaryPresentation.badgeText ?? ''} />
+                </View>
               ) : null}
-              <AppText muted style={styles.checked}>Prices checked {formatRelativeTime(group.observedAt)}</AppText>
+              {summaryPresentation?.compareText ? (
+                <AppText muted style={styles.checked}>{summaryPresentation.compareText}</AppText>
+              ) : null}
+              <AppText muted style={styles.checked}>{pricesCheckedLabel}</AppText>
             </View>
 
             {trackedProduct ? (
@@ -216,7 +227,13 @@ export function SearchCompareSheet({
               const isBest = Boolean(bestOffer) && (bestOffer === offer || bestOffer?.product.id === product.id);
               const isTracking = trackingOfferId === product.id;
               const isTracked = trackedUrl !== undefined && cleanUrl(product.url) === trackedUrl;
-              const change = priceChange(offer);
+              const listingKey = discoveryListingKey(product);
+              const presentation = safeChangePresentation(product, changes?.[listingKey]);
+              const history = histories?.[listingKey] ?? [];
+              const historyRows = discoveryHistoryRows(history, DISCOVERY_RECENT_OBSERVATION_LIMIT);
+              const historyHint = history.length > historyRows.length
+                ? `Showing latest ${historyRows.length} of ${history.length} local checks; deltas compare consecutive local checks, not full retailer history.`
+                : 'Local checks only; deltas compare consecutive local checks, not full retailer history.';
               const reason = notComparableReason(offer);
               const offerCurrency = product.currency || currency;
 
@@ -239,13 +256,13 @@ export function SearchCompareSheet({
 
                   {product.title !== group.title ? <AppText muted numberOfLines={2} style={styles.offerTitle}>{product.title}</AppText> : null}
 
-                  {change ? (
-                    <View style={styles.previousRow}>
-                      <AppText muted style={styles.metaText}>was {formatPrice(product.previousPriceMinor, offerCurrency, product.priceBasis)}</AppText>
-                      <PriceDirectionBadge direction={change.direction} text={change.text} />
+                  {presentation?.direction ? (
+                    <View style={styles.changeRow}>
+                      <PriceDirectionBadge direction={presentation.direction} text={presentation.badgeText ?? ''} />
                     </View>
-                  ) : product.previousPriceMinor !== undefined ? (
-                    <AppText muted style={styles.metaText}>was {formatPrice(product.previousPriceMinor, offerCurrency, product.priceBasis)}</AppText>
+                  ) : null}
+                  {presentation?.compareText ? (
+                    <AppText muted style={styles.metaText}>{presentation.compareText}</AppText>
                   ) : null}
 
                   <AppText muted style={styles.metaText}>Checked {formatRelativeTime(product.observedAt)}</AppText>
@@ -254,6 +271,32 @@ export function SearchCompareSheet({
                     <AppText muted style={styles.metaText}>
                       Not directly comparable{reason ? ` · ${reason}` : ''}
                     </AppText>
+                  ) : null}
+
+                  {historyRows.length ? (
+                    <View style={styles.historyBlock}>
+                      <AppText weight="semibold" style={styles.historyTitle}>Recent local observations</AppText>
+                      <AppText muted style={styles.historyHint}>{historyHint}</AppText>
+                      {historyRows.map((row, index) => (
+                        <View key={`${row.observedAt}:${index}`} style={styles.historyRow}>
+                          <AppText muted style={styles.historyTime}>{formatSnapshotTime(row.observedAt)}</AppText>
+                          <AppText style={styles.historyPrice}>
+                            {row.hasPriceRange && row.priceMinor !== undefined ? 'From ' : ''}
+                            {formatPrice(row.priceMinor, row.currency || offerCurrency, row.priceBasis)}
+                          </AppText>
+                          <AppText muted style={styles.historyAvailability}>{availabilityLabel(row.availability)}</AppText>
+                          <AppText
+                            weight="semibold"
+                            style={[
+                              styles.historyDelta,
+                              row.direction === 'down' ? styles.historyDeltaDown : row.direction === 'up' ? styles.historyDeltaUp : undefined
+                            ]}
+                          >
+                            {row.deltaText}
+                          </AppText>
+                        </View>
+                      ))}
+                    </View>
                   ) : null}
 
                   <View style={styles.offerActions}>
@@ -499,7 +542,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17
   },
-  previousRow: {
+  changeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
@@ -508,6 +551,50 @@ const styles = StyleSheet.create({
   metaText: {
     fontSize: 12,
     lineHeight: 17
+  },
+  historyBlock: {
+    gap: 4,
+    marginTop: 4,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border
+  },
+  historyTitle: {
+    fontSize: 12,
+    lineHeight: 17
+  },
+  historyHint: {
+    fontSize: 11,
+    lineHeight: 15
+  },
+  historyRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: 8,
+    rowGap: 2
+  },
+  historyTime: {
+    fontSize: 11,
+    lineHeight: 16
+  },
+  historyPrice: {
+    fontSize: 12,
+    lineHeight: 16
+  },
+  historyAvailability: {
+    fontSize: 11,
+    lineHeight: 16
+  },
+  historyDelta: {
+    fontSize: 11,
+    lineHeight: 16
+  },
+  historyDeltaDown: {
+    color: colors.green
+  },
+  historyDeltaUp: {
+    color: colors.red
   },
   offerActions: {
     flexDirection: 'row',

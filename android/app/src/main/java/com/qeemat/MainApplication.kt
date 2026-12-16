@@ -29,6 +29,7 @@ class MainApplication : Application(), ReactApplication, Configuration.Provider 
               add(QeematSharePackage())
               add(QeematWebViewFetcherPackage())
               add(QeematAppUpdaterPackage())
+              add(QeematUrlResolverPackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

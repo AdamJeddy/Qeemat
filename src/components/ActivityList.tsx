@@ -4,18 +4,22 @@ import { ChevronRight, ImageOff, PackageX } from 'lucide-react-native';
 
 import { AppText } from './AppText';
 import { PriceDirectionBadge } from './PriceDirectionBadge';
+import { SiteIcon } from './SiteIcon';
 import { Surface } from './Surface';
-import { formatActivityTime, groupActivityEventsByDay } from '../domain/activity';
+import { formatActivityTime, groupActivityTimelineByDay } from '../domain/activity';
 import { formatPrice } from '../domain/price';
 import { getSiteByKey } from '../domain/sites';
 import { snapshotSourceLabel } from '../domain/snapshotSource';
 import type { ActivityEvent, TrackedProduct } from '../domain/types';
+import type { WatchedListActivityEvent } from '../domain/watchedActivity';
 import { colors, radius } from '../theme/theme';
 
 type ActivityListProps = {
   events: ActivityEvent[];
+  watchedEvents?: WatchedListActivityEvent[];
   productsById: Map<number, TrackedProduct>;
   onOpenProduct: (productId: number) => void;
+  onOpenWatchedList?: (watchedListId: string) => void;
   now?: Date;
 };
 
@@ -113,69 +117,143 @@ function eventLabel(event: ActivityEvent, meta: string): string {
   ].filter(Boolean).join(', ');
 }
 
-export function ActivityList({ events, productsById, onOpenProduct, now }: ActivityListProps) {
-  const groups = groupActivityEventsByDay(events, now);
+function watchedEventSourceLabel(source: WatchedListActivityEvent['source']): string {
+  return snapshotSourceLabel(source);
+}
+
+function watchedEventMeta(event: WatchedListActivityEvent): string {
+  return [
+    getSiteByKey(event.siteKey).shortName,
+    watchedEventSourceLabel(event.source),
+    formatActivityTime(event.checkedAt)
+  ].filter(Boolean).join(' · ');
+}
+
+export function ActivityList({ events, watchedEvents = [], productsById, onOpenProduct, onOpenWatchedList, now }: ActivityListProps) {
+  type TimelineItem =
+    | { kind: 'price'; event: ActivityEvent; checkedAt: string }
+    | { kind: 'watched'; event: WatchedListActivityEvent; checkedAt: string };
+  const timeline: TimelineItem[] = [
+    ...events.map((event) => ({ kind: 'price' as const, event, checkedAt: event.checkedAt })),
+    ...watchedEvents.map((event) => ({ kind: 'watched' as const, event, checkedAt: event.checkedAt }))
+  ].sort((left, right) => {
+    const byTime = right.checkedAt.localeCompare(left.checkedAt);
+    if (byTime !== 0) { return byTime; }
+    if (left.kind === 'watched' && right.kind === 'watched') { return right.event.id - left.event.id; }
+    return 0;
+  });
+  const groups = groupActivityTimelineByDay(timeline, now);
   if (!groups.length) { return null; }
 
   return (
     <View style={styles.container}>
-      {groups.map((group) => (
-        <View key={group.key} style={styles.group}>
-          <View
-            accessible
-            accessibilityRole="header"
-            accessibilityLabel={`${group.label}, ${group.count} ${group.count === 1 ? 'change' : 'changes'}`}
-            style={styles.dayHeader}
-          >
-            <AppText weight="semibold" style={styles.dayLabel}>{group.label}</AppText>
-            <AppText muted style={styles.dayCount}>{group.count} {group.count === 1 ? 'change' : 'changes'}</AppText>
-          </View>
-          <Surface padding="none" style={styles.dayCard}>
-            {group.events.map((event, index) => {
-              const product = productsById.get(event.trackedProductId);
-              const exists = Boolean(product);
-              const meta = [
-                product ? getSiteByKey(product.siteKey).shortName : undefined,
-                snapshotSourceLabel(event.source),
-                formatActivityTime(event.checkedAt)
-              ].filter(Boolean).join(' · ');
-              const label = `${eventLabel(event, meta)}${exists ? ', open product' : ', product removed'}`;
-
-              return (
-                <View key={event.id}>
-                  {index > 0 ? <View style={styles.divider} /> : null}
-                  <Pressable
-                    accessibilityRole={exists ? 'button' : undefined}
-                    accessibilityLabel={label}
-                    disabled={!exists}
-                    onPress={() => { if (exists) { onOpenProduct(event.trackedProductId); } }}
-                    style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                  >
-                    {event.productImageUrl ? (
-                      <Image source={{ uri: event.productImageUrl }} style={styles.thumb} resizeMode="contain" />
-                    ) : (
-                      <View style={styles.thumbPlaceholder}>
-                        <ImageOff size={18} color={colors.textMuted} />
-                      </View>
-                    )}
-                    <View style={styles.body}>
-                      <AppText weight="semibold" numberOfLines={2} style={styles.title}>{event.productTitle}</AppText>
-                      <View style={styles.priceRow}>
-                        <View style={styles.priceContent}>{priceLine(event)}</View>
-                        {statusBadge(event)}
-                      </View>
-                      <AppText muted style={styles.meta}>
-                        {meta}{exists ? '' : ' · Product removed'}
-                      </AppText>
+      {groups.map((group) => {
+        const hasWatched = group.items.some((item) => item.kind === 'watched');
+        const unit = hasWatched
+          ? (group.count === 1 ? 'update' : 'updates')
+          : (group.count === 1 ? 'change' : 'changes');
+        return (
+          <View key={group.key} style={styles.group}>
+            <View
+              accessible
+              accessibilityRole="header"
+              accessibilityLabel={`${group.label}, ${group.count} ${unit}`}
+              style={styles.dayHeader}
+            >
+              <AppText weight="semibold" style={styles.dayLabel}>{group.label}</AppText>
+              <AppText muted style={styles.dayCount}>{group.count} {unit}</AppText>
+            </View>
+            <Surface padding="none" style={styles.dayCard}>
+              {group.items.map((item, index) => {
+                if (item.kind === 'watched') {
+                  const event = item.event;
+                  const meta = watchedEventMeta(event);
+                  const price = event.firstNewProductPriceMinor !== undefined
+                    ? formatPrice(event.firstNewProductPriceMinor, event.firstNewProductCurrency ?? 'AED')
+                    : undefined;
+                  const title = `${event.newProductCount} new ${event.newProductCount === 1 ? 'product' : 'products'} in ${event.listLabel}`;
+                  const label = [title, event.firstNewProductTitle, price, meta, onOpenWatchedList ? 'open watched list' : undefined]
+                    .filter(Boolean).join(', ');
+                  return (
+                    <View key={`watched-${event.id}`}>
+                      {index > 0 ? <View style={styles.divider} /> : null}
+                      <Pressable
+                        testID={`watched-activity-row-${event.id}`}
+                        accessibilityRole={onOpenWatchedList ? 'button' : undefined}
+                        accessibilityLabel={label}
+                        disabled={!onOpenWatchedList}
+                        onPress={() => { if (onOpenWatchedList) { onOpenWatchedList(event.watchedLinkId); } }}
+                        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+                      >
+                        <View style={styles.watchedThumb}>
+                          <SiteIcon siteKey={event.siteKey} size={32} />
+                        </View>
+                        <View style={styles.body}>
+                          <AppText weight="semibold" numberOfLines={2} style={styles.title}>{title}</AppText>
+                          <AppText weight="semibold" numberOfLines={1} style={styles.primaryLabel}>{event.firstNewProductTitle}</AppText>
+                          <View style={styles.priceRow}>
+                            <View style={styles.priceContent}>
+                              {price ? (
+                                <AppText weight="bold" style={styles.newPrice}>{price}</AppText>
+                              ) : <AppText muted style={styles.meta}>Price unavailable</AppText>}
+                            </View>
+                            <View style={[styles.badge, styles.badgePrimary]}>
+                              <AppText weight="semibold" style={styles.badgePrimaryText}>NEW</AppText>
+                            </View>
+                          </View>
+                          <AppText muted style={styles.meta}>{meta}</AppText>
+                        </View>
+                        {onOpenWatchedList ? <ChevronRight size={18} color={colors.textSoft} /> : null}
+                      </Pressable>
                     </View>
-                    {exists ? <ChevronRight size={18} color={colors.textSoft} /> : null}
-                  </Pressable>
-                </View>
-              );
-            })}
-          </Surface>
-        </View>
-      ))}
+                  );
+                }
+                const event = item.event;
+                const product = productsById.get(event.trackedProductId);
+                const exists = Boolean(product);
+                const meta = [
+                  product ? getSiteByKey(product.siteKey).shortName : undefined,
+                  snapshotSourceLabel(event.source),
+                  formatActivityTime(event.checkedAt)
+                ].filter(Boolean).join(' · ');
+                const label = `${eventLabel(event, meta)}${exists ? ', open product' : ', product removed'}`;
+
+                return (
+                  <View key={event.id}>
+                    {index > 0 ? <View style={styles.divider} /> : null}
+                    <Pressable
+                      accessibilityRole={exists ? 'button' : undefined}
+                      accessibilityLabel={label}
+                      disabled={!exists}
+                      onPress={() => { if (exists) { onOpenProduct(event.trackedProductId); } }}
+                      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+                    >
+                      {event.productImageUrl ? (
+                        <Image source={{ uri: event.productImageUrl }} style={styles.thumb} resizeMode="contain" />
+                      ) : (
+                        <View style={styles.thumbPlaceholder}>
+                          <ImageOff size={18} color={colors.textMuted} />
+                        </View>
+                      )}
+                      <View style={styles.body}>
+                        <AppText weight="semibold" numberOfLines={2} style={styles.title}>{event.productTitle}</AppText>
+                        <View style={styles.priceRow}>
+                          <View style={styles.priceContent}>{priceLine(event)}</View>
+                          {statusBadge(event)}
+                        </View>
+                        <AppText muted style={styles.meta}>
+                          {meta}{exists ? '' : ' · Product removed'}
+                        </AppText>
+                      </View>
+                      {exists ? <ChevronRight size={18} color={colors.textSoft} /> : null}
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </Surface>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -190,6 +268,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 12, minHeight: 72 },
   rowPressed: { opacity: 0.7 },
   thumb: { width: 44, height: 44, borderRadius: radius.sm, backgroundColor: colors.surfaceMuted },
+  watchedThumb: { width: 44, height: 44, borderRadius: radius.sm, backgroundColor: colors.surfaceMuted, alignItems: 'center', justifyContent: 'center' },
   thumbPlaceholder: { width: 44, height: 44, borderRadius: radius.sm, backgroundColor: colors.surfaceMuted, alignItems: 'center', justifyContent: 'center' },
   body: { flex: 1, minWidth: 0, gap: 4 },
   title: { fontSize: 15, lineHeight: 20 },

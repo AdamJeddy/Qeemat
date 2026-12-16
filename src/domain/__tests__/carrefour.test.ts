@@ -85,6 +85,37 @@ describe('Carrefour UAE tracking', () => {
     } finally { globalThis.fetch = originalFetch; }
   });
 
+  it('reports an explicitly out-of-stock product when the tracked seller offer disappears', () => {
+    const trackedUrl = 'https://www.carrefouruae.com/mafuae/en/gents-watches/coros-pace-4/p/810005786232?offer=offer_1011910749&sellerId=10749&sid=DEFAULT';
+    const selection = { id: '810005786232:10749:offer_1011910749:DEFAULT', label: 'Sold by ALASSASSI', attributes: [{ name: 'Seller', value: 'ALASSASSI' }], url: trackedUrl };
+    const title = 'COROS PACE 4 Ultralight Sport GPS Watch, (Cloud White, Aluminum)';
+    const productWithoutOffer = { productId: '810005786232', productTitle: title, currencyISO: 'AED', image: 'https://cdn.mafrservices.com/810005786232_main.jpeg' };
+    const jsonLd = (availability: string) => `<script type="application/ld+json">${JSON.stringify({
+      '@context': 'https://schema.org/', '@type': 'Product', name: title, sku: '810005786232', image: 'https://cdn.mafrservices.com/810005786232_main.jpeg',
+      offers: { '@type': 'Offer', priceCurrency: 'AED', availability: `https://schema.org/${availability}`, url: 'https://www.carrefouruae.com/mafuae/en/p/810005786232' }
+    })}</script>`;
+
+    const parsed = parseProductHtml('carrefour_uae', trackedUrl, flight(productWithoutOffer) + jsonLd('OutOfStock'), selection);
+    expect(parsed).toEqual(expect.objectContaining({
+      title,
+      availability: 'out_of_stock',
+      priceMinor: undefined,
+      canonicalUrl: trackedUrl,
+      selectedVariant: selection
+    }));
+    expect(parsed?.variants?.[0]).toEqual(expect.objectContaining({
+      id: selection.id,
+      label: 'Sold by ALASSASSI',
+      availability: 'out_of_stock',
+      url: trackedUrl
+    }));
+
+    // An in-stock JSON-LD or a page without explicit OOS state must not be
+    // turned into an out-of-stock result when the tracked offer is missing.
+    expect(parseProductHtml('carrefour_uae', trackedUrl, flight(productWithoutOffer) + jsonLd('InStock'), selection)).toBeUndefined();
+    expect(parseProductHtml('carrefour_uae', trackedUrl, flight(productWithoutOffer), selection)).toBeUndefined();
+  });
+
   it('validates the requested seller even if the fetch response URL loses its query', async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, url: url.split('?')[0], text: async () => flight({ ...product, shopId: 'other' }) });
@@ -130,4 +161,3 @@ describe('Carrefour UAE discovery', () => {
     expect(result[0].availability).toBe('out_of_stock');
   });
 });
-

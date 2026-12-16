@@ -1,14 +1,83 @@
 # Brands For Less (BFL) Integration
 
 **Issue:** #9  
-**Status:** Experimental — current rendered parser implemented; Android verification deferred
-**Last reconciled with the repo:** 2026-10-27
+**Status:** Experimental — product add/recheck and watched-list checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
+**Last reconciled with the repo:** 2026-12-16
+
+## Fetch-order update — 16 December 2026 (issue #122)
+
+Live checks against the current storefront found that BFL product pages still
+parse correctly when their rendered HTML is available. Five fresh product URLs
+from the filtered [New Arrivals](https://www.brandsforless.com/en-ae/new-arrivals/?max=300&min=125&size=men+shoe-size+eu+445&sub_cat=men+shoes+sports-shoes)
+listing (including Puma, New Balance and Reebok shoes) all parsed with title,
+current AED price and sizes in a fresh browser context. The same URLs were
+served a Cloudflare "Just a moment..." challenge when requested after prior
+non-browser or repeated requests in the same session, and a plain Node HTTP
+request to either a product or listing URL receives a 403 challenge.
+
+That makes the fetch order part of the problem: the app used to send an OkHttp
+request first, receive the challenge, and only then open the WebView. The
+product fetch and BFL discovery-listing refresh now try Android's native
+WebView first and keep the HTTP fetch as a fallback when the WebView is
+unavailable. This avoids sending a non-browser request immediately before the
+browser request and gives each check a single browser attempt. This is a
+browser-observation and unit-test based change; Android device verification is
+still required on #122 before treating BFL as reliable.
+
+The same rendered listing cards now back the watched-list feature
+([watched lists](watched-links.md)): the example filtered New Arrivals link
+returned 48 parsed cards, and a watched list records those IDs as its baseline
+for later new-product comparisons.
+
+## Android device finding — 16 December 2026 (issue #122)
+
+Device testing on a Samsung SM-S928B (Android 17) with the WebView-first build
+reproduced the user's error even though the WebView successfully loaded the
+product page. The WebView extracted 432,141 characters of rendered HTML from
+`.../men-fade-nitro-ls-y2k-lace-up-outdoor-shoes-black/2094948/p/`; the app
+then reported “Qeemat could not find product details on this page.”
+
+The mobile page uses different size markup from desktop: the visible sizes are
+`li.size_item` entries inside `.mobile_size_list` (with `small_stock` and
+`size_not_available` classes), while the hidden desktop-style `ul.size_list`
+uses `span.size_label` inside unclassed `li` elements. The old extractor only
+matched `ul.size_list` items carrying `size_item`, found zero variants, and
+`withBflSizeVariants` returned `undefined` for an in-stock product. The
+WebView-first fetch therefore exposed a parser gap rather than a Cloudflare
+failure on this page.
+
+`src/domain/bfl.ts` now reads compact `li.size_item` entries (desktop and
+mobile), reads `span.size_label` entries in desktop-style lists, deduplicates
+the repeated sizing-system tabs, keeps `small_stock` as available, and maps
+`size_not_available`/`not_clickable` to out-of-stock variants. The parser is
+covered against captured desktop and mobile HTML, including the multi-size
+mobile page (`2094169`: EU 40.5–47.5, with 47.5 out of stock).
+
+After rebuilding with that fix, device testing on the SM-S928B succeeded:
+
+- Sharing `.../2094948/p/` opened Add with the parsed title, BFL store, `AED 289`
+  and the `EU 44.5` size choice; confirming tracking saved the product and the
+  detail screen showed `Current price AED 289`, `EU 44.5`, `Checked Just now`.
+- `Check now` on the detail screen fetched the page again through the WebView
+  and added `+1 earlier check, no change` while keeping `In stock` and `AED 289`.
+- Adding the filtered New Arrivals link as a watched list saved a baseline of
+  **48 products**; a later Check now reported “No new products. 48 products are
+  currently listed.”
+- In the background discovery headless task (started while the app was
+  backgrounded), the watched-list check ran after the three discovery sources
+  and posted a local notification: `2 new BFL products` with the filtered link
+  label and first new product title.
+
+One remaining observation: a BFL discovery category that never exposes the
+expected `hover_view_content` cards can consume the WebView timeout (and the
+current fallback retries it once more); this affects discovery refresh latency,
+not product add or watched-list results. It is a follow-up candidate.
 
 ## Current storefront update — 27 October 2026
 
 The user supplied working category URLs. Browser research mapped 292 listings and confirmed 48 shoes cards. `src/domain/bfl.ts` parses current size labels, sizing systems and availability; IDs derive from the source product and choice, with no invented SKU or selection URL. `discoveryListings.ts` reads rendered product cards. HTTP application shells fall back to the native browser, which waits for actual listing/PDP content. Ordinary Turnstile widgets are no longer mistaken for blocking interstitials.
 
-Browser selection on product 2078248 confirmed sizes and unchanged page URL/price. This is browser evidence, not Android validation; the user deferred phone testing until the final pass. See [the category audit](discovery-category-audit.md) for current evidence and limits.
+Browser selection on product 2078248 confirmed sizes and unchanged page URL/price. This is browser evidence, not Android validation; Android phone testing remains incomplete. See [the category audit](discovery-category-audit.md) for current evidence and limits.
 
 The sections below retain the historical August investigation; its parked-state conclusions do not describe the new implementation.
 

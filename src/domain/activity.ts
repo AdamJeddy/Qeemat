@@ -7,6 +7,13 @@ export type ActivityDayGroup = {
   events: ActivityEvent[];
 };
 
+export type ActivityTimelineGroup<T extends { checkedAt: string }> = {
+  key: string;
+  label: string;
+  count: number;
+  items: T[];
+};
+
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -53,6 +60,30 @@ export function groupActivityEventsByDay(events: ActivityEvent[], now: Date = ne
       continue;
     }
     groups.push({ key, label: activityDayLabel(date, now), count: 1, events: [event] });
+  }
+  return groups;
+}
+
+/**
+ * Group any activity-like items (price changes and watched-list updates) into
+ * one newest-first local-calendar-day timeline. Callers pass items already
+ * ordered newest-first.
+ */
+export function groupActivityTimelineByDay<T extends { checkedAt: string }>(
+  items: T[],
+  now: Date = new Date()
+): ActivityTimelineGroup<T>[] {
+  const groups: ActivityTimelineGroup<T>[] = [];
+  for (const item of items) {
+    const date = new Date(item.checkedAt);
+    const key = dayKey(date);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) {
+      last.items.push(item);
+      last.count += 1;
+      continue;
+    }
+    groups.push({ key, label: activityDayLabel(date, now), count: 1, items: [item] });
   }
   return groups;
 }

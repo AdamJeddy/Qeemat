@@ -26,6 +26,132 @@ const COLOR_WORDS = new Set([
   'fuchsia', 'indigo', 'plum', 'wine', 'rust', 'amber', 'emerald', 'sapphire', 'opal', 'pearl'
 ]);
 
+/**
+ * Words that distinguish otherwise-identical model numbers or product lines.
+ * Both sides must agree before two listings can be treated as the same product.
+ */
+export const MODEL_QUALIFIER_TOKENS = new Set([
+  'max', 'plus', 'ultra', 'mini', 'lite', 'pro', 'air', 'fe', 'se', 'fold', 'flip', 'xl', 'edge', 'neo',
+  'low', 'mid', 'high', 'retro'
+]);
+
+const GENDER_GROUPS: Record<string, string> = {
+  men: 'men', mens: 'men', man: 'men', male: 'men',
+  women: 'women', womens: 'women', woman: 'women', female: 'women',
+  kids: 'kids', kid: 'kids',
+  boys: 'boys', boy: 'boys',
+  girls: 'girls', girl: 'girls'
+};
+
+/**
+ * Accessory/related-item classifier shared by search ranking, grouping identity
+ * and the detail comparison. "With" describes what the main product includes
+ * ("AirPods ... With MagSafe Case"), while "for" or a standalone accessory word
+ * usually marks an accessory ("Case for iPhone", "TV Wall Mount", "Running Socks").
+ */
+export const PRODUCT_ACCESSORY_PATTERN = /\b(?:cases?|covers?|protectors?|screen protectors?|screen guards?|guards?|films?|chargers?|cables?|straps?|bands?|wristbands?|lenses?|lens caps?|sleeves?|skins?|ear\s*tips?|tips?|replacement|insoles?|soles?|charms?|cleaners?|care kits?|adapters?|stands?|holders?|mounts?|brackets?|clips?|docks?|tripods?|selfie sticks?|power banks?|batteries?|spare parts?|accessor(?:y|ies)|compatible|socks?|hats?|caps?|beanies?|gloves?|scarves?|scarfs?|belts?|keyboards?|pencils?|stylus(?:es)?|remote controls?|remotes?|lanyards?|mouse|mice)\b/i;
+
+/**
+ * "Lace Up"/"Lace-Up" is a shoe closure description, not an accessory.
+ * Only genuinely standalone lace products (shoe laces, replacement laces)
+ * should trigger the accessory path.
+ */
+const LACE_ACCESSORY_PATTERN = /\b(?:shoe\s*laces?|shoelaces?|(?:replacement|spare|flat|round|waxed)\s+laces?|laces?\s+for\s+(?:shoes?|sneakers?|boots?))\b/i;
+
+/** Accessory categories used to keep an accessory from matching a different add-on. */
+const ACCESSORY_KIND_PATTERNS: [kind: string, pattern: RegExp][] = [
+  ['case', /\b(?:cases?|covers?|protectors?|screen protectors?|screen guards?|guards?|films?|skins?|sleeves?)\b/i],
+  ['band', /\b(?:straps?|bands?|wristbands?)\b/i],
+  ['power', /\b(?:chargers?|cables?|adapters?|power banks?|batteries?)\b/i],
+  ['mount', /\b(?:stands?|holders?|mounts?|brackets?|clips?|docks?|tripods?|selfie sticks?)\b/i],
+  ['lens', /\b(?:lenses?|lens caps?)\b/i],
+  ['tips', /\b(?:ear\s*tips?|tips?)\b/i],
+  ['stylus', /\b(?:pencils?|stylus(?:es)?)\b/i],
+  ['keyboard', /\bkeyboards?\b/i],
+  ['mouse', /\b(?:mouse|mice)\b/i],
+  ['remote', /\b(?:remote controls?|remotes?)\b/i],
+  ['socks', /\bsocks?\b/i],
+  ['hat', /\b(?:hats?|caps?|beanies?)\b/i],
+  ['gloves', /\bgloves?\b/i],
+  ['scarf', /\b(?:scarves?|scarfs?)\b/i],
+  ['belt', /\bbelts?\b/i],
+  ['lanyard', /\blanyards?\b/i],
+  ['insoles', /\binsoles?\b/i],
+  ['soles', /\bsoles?\b/i],
+  ['laces', LACE_ACCESSORY_PATTERN],
+  ['charms', /\bcharms?\b/i],
+  ['cleaner', /\bcleaners?\b/i],
+  ['care', /\bcare kits?\b/i],
+  ['parts', /\bspare parts?\b/i]
+];
+
+export function isModelQualifierToken(token: string): boolean {
+  return MODEL_QUALIFIER_TOKENS.has(token);
+}
+
+/** Standalone/related accessories are not the main product they mention. */
+export function isAccessoryListingTitle(title: string | undefined): boolean {
+  const value = typeof title === 'string' ? title : '';
+  if (!value.trim()) {
+    return false;
+  }
+  const connector = value.match(/\b(with|for)\b/i);
+  const primaryName = connector?.index !== undefined ? value.slice(0, connector.index) : value;
+  const isForPhrase = connector !== null && connector[1].toLowerCase() === 'for';
+  return PRODUCT_ACCESSORY_PATTERN.test(primaryName) ||
+    LACE_ACCESSORY_PATTERN.test(primaryName) ||
+    (isForPhrase && (PRODUCT_ACCESSORY_PATTERN.test(value) || LACE_ACCESSORY_PATTERN.test(value))) ||
+    /^(?:replacement|compatible)\b/i.test(value);
+}
+
+/**
+ * Accessory categories present in an accessory title. Two accessory listings
+ * must agree on these kinds, so "Apple Pencil Pro" cannot match "Apple Pencil
+ * Pro Case" even though both mention a pencil.
+ */
+export function accessoryKinds(title: string | undefined): string[] {
+  if (!isAccessoryListingTitle(title)) {
+    return [];
+  }
+  const value = typeof title === 'string' ? title : '';
+  const kinds = new Set<string>();
+  for (const [kind, pattern] of ACCESSORY_KIND_PATTERNS) {
+    if (pattern.test(value)) {
+      kinds.add(kind);
+    }
+  }
+  if (kinds.size === 0) {
+    // Generic accessory wording ("Replacement for ...", "Compatible with ...").
+    kinds.add('other');
+  }
+  return [...kinds].sort();
+}
+
+/** True when two titles are either both main products or equivalent accessories. */
+export function sameAccessoryIntent(leftTitle: string | undefined, rightTitle: string | undefined): boolean {
+  const leftAccessory = isAccessoryListingTitle(leftTitle);
+  const rightAccessory = isAccessoryListingTitle(rightTitle);
+  if (leftAccessory !== rightAccessory) {
+    return false;
+  }
+  if (!leftAccessory) {
+    return true;
+  }
+  const leftKinds = accessoryKinds(leftTitle);
+  const rightKinds = accessoryKinds(rightTitle);
+  return leftKinds.length === rightKinds.length && leftKinds.every((kind, index) => kind === rightKinds[index]);
+}
+
+/** Explicit colour words in a product title, used only for claim caution. */
+export function productColorTokens(title: string | undefined): string[] {
+  return [...new Set(tokenizeProductTitle(title).filter((token) => COLOR_WORDS.has(token)))].sort();
+}
+
+/** Explicit gender/fit groups (men, women, kids, boys, girls) in a product title. */
+export function productGenderGroups(title: string | undefined): string[] {
+  return [...new Set(tokenizeProductTitle(title).map((token) => GENDER_GROUPS[token]).filter((group): group is string => Boolean(group)))].sort();
+}
+
 const UNIT_ALIASES: Record<string, string> = {
   ml: 'ml', mls: 'ml', milliliter: 'ml', milliliters: 'ml', millilitre: 'ml', millilitres: 'ml',
   l: 'l', litre: 'l', litres: 'l', liter: 'l', liters: 'l', ltr: 'l',
@@ -112,6 +238,8 @@ export function tokenizeProductTitle(value: string | undefined): string[] {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/&/g, ' and ')
     .replace(/[\u2018\u2019'`]/g, '')
+    // "Galaxy S24+" and "Galaxy S24 Plus" are the same qualifier.
+    .replace(/\+/g, ' plus ')
     .toLowerCase()
     .split(/[^a-z0-9]+/g)
     .filter(Boolean)
@@ -134,6 +262,9 @@ export function tokenizeProductTitle(value: string | undefined): string[] {
  */
 export function normalizeProductTokens(value: string | undefined): string[] {
   let prepared = (value ?? '')
+    // Retailer titles often carry trademark marks attached to a model word
+    // ("Fade Nitro™"), which would otherwise tokenize as "nitrotm".
+    .replace(/[™®©]/g, '')
     .replace(NUMBER_UNIT_PATTERN, (_match, first: string, second: string, unit: string) =>
       `${first}x${second}${UNIT_ALIASES[unit.toLowerCase()] ?? unit.toLowerCase()}`
     );
@@ -233,6 +364,39 @@ export function productVariantHardTokens(signature: readonly string[]): string[]
 export function productModelTokens(signature: readonly string[]): string[] {
   const variant = new Set(productVariantHardTokens(signature));
   return productHardTokens(signature).filter((token) => !variant.has(token));
+}
+
+/**
+ * Compare capacity/pack tokens after normalising equivalent units
+ * ("1l" === "1000ml", "1kg" === "1000g"). Pack multipliers stay distinct.
+ */
+export function variantTokensMatch(left: readonly string[], right: readonly string[]): boolean {
+  const leftSet = new Set(left.map(canonicalVariantToken));
+  const rightSet = new Set(right.map(canonicalVariantToken));
+  return leftSet.size === rightSet.size && [...leftSet].every((token) => rightSet.has(token));
+}
+
+function canonicalVariantToken(token: string): string {
+  const match = token.match(/^(?:(\d+)x)?(\d+(?:p\d+)?)(ml|l|g|kg)$/);
+  if (!match) {
+    return token;
+  }
+  const multiplier = match[1] ?? '1';
+  const amount = Number(match[2].replace('p', '.'));
+  if (!Number.isFinite(amount)) {
+    return token;
+  }
+  if (match[3] === 'l') {
+    return `${multiplier}x${formatQuantity(amount * 1000)}ml`;
+  }
+  if (match[3] === 'kg') {
+    return `${multiplier}x${formatQuantity(amount * 1000)}g`;
+  }
+  return `${multiplier}x${formatQuantity(amount)}${match[3]}`;
+}
+
+function formatQuantity(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(3)));
 }
 
 /** Tokens useful for matching a listing against the shopper's tracked products. */

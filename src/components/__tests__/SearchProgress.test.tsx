@@ -15,9 +15,12 @@ type AnimationStub = {
 
 /** Animations started by the component; the component must stop every one on unmount. */
 let startedAnimations: AnimationStub[] = [];
+type TimingConfig = { duration?: number; useNativeDriver?: boolean };
+let timingConfigs: TimingConfig[] = [];
 
 function mockAnimations() {
   startedAnimations = [];
+  timingConfigs = [];
   const makeStub = (): AnimationStub => {
     const stub: AnimationStub = { start: jest.fn(), stop: jest.fn(), reset: jest.fn() };
     stub.start.mockImplementation(() => {
@@ -25,7 +28,10 @@ function mockAnimations() {
     });
     return stub;
   };
-  jest.spyOn(Animated, 'timing').mockImplementation(() => makeStub());
+  jest.spyOn(Animated, 'timing').mockImplementation((_value, config) => {
+    timingConfigs.push(config);
+    return makeStub();
+  });
   jest.spyOn(Animated, 'loop').mockImplementation(() => makeStub());
 }
 
@@ -173,5 +179,13 @@ describe('SearchProgress', () => {
     });
 
     expect(startedAnimations.every((animation) => animation.stop.mock.calls.length > 0)).toBe(true);
+  });
+
+  it('uses the native driver for the store-pill pulse loop', () => {
+    renderSearchProgress(<SearchProgress result={checkingResult} storeCount={4} busy />);
+    const pulseTimings = timingConfigs.filter((config) => config.duration === 650);
+
+    expect(pulseTimings.length).toBeGreaterThan(0);
+    expect(pulseTimings.every((config) => config.useNativeDriver === true)).toBe(true);
   });
 });

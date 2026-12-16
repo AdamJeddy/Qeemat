@@ -1,11 +1,13 @@
 import { NativeModules, Platform } from 'react-native';
 
 type BackgroundCheckModule = {
-  schedule?: (preferredHour: number) => Promise<boolean>;
+  schedule?: () => Promise<boolean>;
   scheduleDiscovery?: () => Promise<boolean>;
+  scheduleWatchedLists?: () => Promise<boolean>;
   waitForDiscoveryTimeout?: (milliseconds: number) => Promise<boolean>;
   scheduleUpdates?: () => Promise<boolean>;
   runOnce?: () => Promise<boolean>;
+  runWatchedListsOnce?: () => Promise<boolean>;
   runTestOnce?: (delayMinutes: number) => Promise<boolean>;
   cancel?: () => Promise<boolean>;
   isBatteryOptimizationExempt?: () => Promise<boolean>;
@@ -15,12 +17,12 @@ type BackgroundCheckModule = {
 
 const backgroundCheck = NativeModules.QeematBackgroundCheck as BackgroundCheckModule | undefined;
 
-export async function scheduleBackgroundChecks(preferredHour = 9): Promise<boolean> {
+export async function scheduleBackgroundChecks(): Promise<boolean> {
   if (Platform.OS !== 'android' || !backgroundCheck?.schedule) {
     return false;
   }
 
-  return backgroundCheck.schedule(preferredHour);
+  return backgroundCheck.schedule();
 }
 
 export async function waitForDiscoveryTimeout(milliseconds: number): Promise<void> {
@@ -39,6 +41,16 @@ export async function scheduleDiscoveryChecks(): Promise<boolean> {
 export async function scheduleUpdateChecks(): Promise<boolean> {
   if (Platform.OS !== 'android' || !backgroundCheck?.scheduleUpdates) { return false; }
   return backgroundCheck.scheduleUpdates();
+}
+
+export async function scheduleWatchedListChecks(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !backgroundCheck?.scheduleWatchedLists) { return false; }
+  return backgroundCheck.scheduleWatchedLists();
+}
+
+export async function runWatchedListCheckOnce(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !backgroundCheck?.runWatchedListsOnce) { return false; }
+  return backgroundCheck.runWatchedListsOnce();
 }
 
 export async function runBackgroundCheckOnce(): Promise<boolean> {

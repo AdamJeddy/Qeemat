@@ -126,7 +126,12 @@ export function parseDiscoveryListing(body: string, source: DiscoveryCollection,
   }
 
   if (source.siteKey === 'sharaf_dg') {
-    const grid = readDivContents(body, 'hits');
+    // The rendered page can include a script/template hit shell before the
+    // real results grid, both with id="hits"; only the live grid should count.
+    const rendered = body
+      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+      .replace(/<template\b[\s\S]*?<\/template>/gi, '');
+    const grid = readDivContents(rendered, 'hits');
     if (grid === undefined && /\/c\//.test(discoverySourceUrl(source))) { return []; }
     if (grid !== undefined) {
       for (const match of grid.matchAll(/<a\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/a>/gi)) {
@@ -234,9 +239,19 @@ export function parseDiscoveryListing(body: string, source: DiscoveryCollection,
       const asin = tile.slice(0, 400).match(/data-asin=["']([A-Z0-9]{10})["']/)?.[1];
       if (!asin) { continue; }
       const image = tile.match(/<img\b[^>]*class=["'][^"']*s-image[^"']*["'][^>]*>/)?.[0] ?? tile.match(/<img\b[^>]*>/)?.[0] ?? '';
-      const title = tile.match(/<h2\b[^>]*[\s\S]*?<\/h2>/)?.[0];
+      // Amazon search cards put the brand in the first <h2> and the product
+      // title in the second (which usually also carries aria-label). Reading
+      // only the first heading turned every Amazon result into a brand-only
+      // "PUMA" / "Apple" row that could never match a tracked product.
+      const headings = [...tile.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)]
+        .map((match) => ({ text: textContent(match[1]), label: attribute(match[0], 'aria-label') }))
+        .filter((heading) => Boolean(heading.text || heading.label));
+      const title = headings.length >= 2
+        ? headings[headings.length - 1].text || headings[headings.length - 1].label
+        : headings[0]?.label || headings[0]?.text || attribute(image, 'alt');
+      const brand = headings.length >= 2 ? headings[0].text || headings[0].label : undefined;
       const priceBlock = tile.match(/<span class="a-price"[\s\S]*?<span class="a-offscreen">([^<]+)/)?.[1];
-      add({ id: asin, title: title ? textContent(title) : attribute(image, 'alt'), url: `${origin}/dp/${asin}`,
+      add({ id: asin, title, brand, url: `${origin}/dp/${asin}`,
         image: attribute(image, 'src'), price: priceBlock?.replace(/[^\d.]/g, '') });
     }
     for (const match of body.matchAll(/<li\b[^>]*class="[^"]*a-carousel-card[^"]*"[^>]*>([\s\S]*?)<\/li>/g)) {
@@ -264,7 +279,7 @@ export function parseDiscoveryListing(body: string, source: DiscoveryCollection,
         const variant = variants.find((entry) => typeof entry.price === 'number');
         const prices = variants.map((entry) => Number(entry.c_price ?? entry.price)).filter((price) => price > 0);
         const images = Array.isArray(variant?.images) ? variant.images.map(asRecord) : [];
-        add({ id: item.id, title: item.name, url: `/ae-en${item.c_productSlug}`, brand: asRecord(item.c_brand).name,
+        add({ id: item.id, title: item.name, url: `/ae-en/p${item.c_productSlug}`, brand: asRecord(item.c_brand).name,
           price: prices.length ? Math.min(...prices) : undefined, range: new Set(prices).size > 1, image: images[0]?.disBaseLink });
       }
     }

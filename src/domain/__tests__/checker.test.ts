@@ -1,7 +1,7 @@
-import { checkProductNow } from '../checker';
+import { checkDueProducts, checkProductNow, orderBackgroundCheckCandidates } from '../checker';
 import { fetchAndParseProduct } from '../parser';
 import { TrackedProduct } from '../types';
-import { recordActivityEvent, recordFailedCheck, recordSuccessfulCheck } from '../../data/database';
+import { listTrackedProducts, recordFailedCheck, recordSuccessfulCheck } from '../../data/database';
 import { maybeNotifyForCheck } from '../notifications';
 
 jest.mock('../parser', () => ({
@@ -11,7 +11,6 @@ jest.mock('../parser', () => ({
 jest.mock('../../data/database', () => ({
   getTrackedProduct: jest.fn(),
   listTrackedProducts: jest.fn(),
-  recordActivityEvent: jest.fn(),
   recordFailedCheck: jest.fn(),
   recordSuccessfulCheck: jest.fn()
 }));
@@ -39,29 +38,28 @@ const outOfStockProduct: TrackedProduct = {
 describe('checkProductNow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (maybeNotifyForCheck as jest.Mock).mockResolvedValue(undefined);
   });
 
   it('preserves history and suppresses alerts when the pack size changes', async () => {
-    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({ status: 'price_changed', previousPriceMinor: 10000, newPriceMinor: 500 });
     (fetchAndParseProduct as jest.Mock).mockResolvedValue({ ok: true, product: { title: 'Rice 500g', priceMinor: 500, currency: 'AED', availability: 'in_stock' } });
     await checkProductNow({ ...outOfStockProduct, title: 'Rice 1kg', priceBasis: 'pack:1x1000g' }, 'manual_single');
     expect(recordSuccessfulCheck).not.toHaveBeenCalled();
     expect(maybeNotifyForCheck).not.toHaveBeenCalled();
-    expect(recordActivityEvent).not.toHaveBeenCalled();
     expect(recordFailedCheck).toHaveBeenCalledWith(expect.anything(), 'unsupported_page', 'manual_single', expect.stringContaining('pack size or pricing unit'));
   });
   it('keeps The Deal exact-variant checks working when the endpoint uses an internal catalogue title', async () => {
     const product: TrackedProduct = { ...outOfStockProduct, siteKey: 'the_deal', title: 'Body lotion 100ml', variant: { id: 'v1', label: '100ml', attributes: [{ name: 'Size', value: '100ml' }] } };
     (fetchAndParseProduct as jest.Mock).mockResolvedValue({ ok: true, product: { title: 'Internal catalogue title', priceMinor: 9000, currency: 'AED', availability: 'in_stock' } });
-    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({ status: 'price_changed', previousPriceMinor: 10000, newPriceMinor: 9000 });
+    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({ status: 'price_changed', previousPriceMinor: 10000, newPriceMinor: 9000, previousProduct: product });
     await checkProductNow(product, 'manual_single');
     expect(recordFailedCheck).not.toHaveBeenCalled();
     expect(recordSuccessfulCheck).toHaveBeenCalledWith(product, expect.objectContaining({ title: 'Body lotion 100ml' }), 'manual_single');
   });
   it('retains a verified grocery basis for subsequent snapshots and notifications', async () => {
-    const product = { ...outOfStockProduct, title: 'Milk 1L', priceBasis: 'pack:1x1000ml' as const };
+    const product = { ...outOfStockProduct, title: 'Milk 1L', currentPriceMinor: 600, priceBasis: 'pack:1x1000ml' as const };
     (fetchAndParseProduct as jest.Mock).mockResolvedValue({ ok: true, product: { title: 'Milk 1000ml', priceMinor: 500, currency: 'AED', availability: 'in_stock' } });
-    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({ previousPriceMinor: 600, newPriceMinor: 500 });
+    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({ status: 'price_changed', previousPriceMinor: 600, newPriceMinor: 500, previousProduct: product });
     await checkProductNow(product, 'manual_single');
     expect(recordSuccessfulCheck).toHaveBeenCalledWith(product, expect.objectContaining({ priceBasis: product.priceBasis }), 'manual_single');
     expect(maybeNotifyForCheck).toHaveBeenCalledWith(product, expect.objectContaining({ priceBasis: product.priceBasis }), 600, 500, 'out_of_stock');
@@ -82,7 +80,8 @@ describe('checkProductNow', () => {
     (recordSuccessfulCheck as jest.Mock).mockResolvedValue({
       status: 'price_changed',
       previousPriceMinor: 10000,
-      newPriceMinor: 9000
+      newPriceMinor: 9000,
+      previousProduct: outOfStockProduct
     });
 
     await checkProductNow(outOfStockProduct, 'manual_single');
@@ -90,29 +89,9 @@ describe('checkProductNow', () => {
     expect(fetchAndParseProduct).toHaveBeenCalledWith(outOfStockProduct.canonicalUrl, undefined);
   });
 
-  it('does not record a repeated out-of-stock activity when the availability has not changed', async () => {
-    (fetchAndParseProduct as jest.Mock).mockResolvedValue({
-      ok: true,
-      product: {
-        siteKey: 'noon',
-        canonicalUrl: outOfStockProduct.canonicalUrl,
-        title: outOfStockProduct.title,
-        currency: 'AED',
-        availability: 'out_of_stock'
-      }
-    });
-    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({
-      status: 'ok',
-      previousPriceMinor: 10000,
-      newPriceMinor: undefined
-    });
-
-    await checkProductNow(outOfStockProduct, 'manual_single');
-
-    expect(recordActivityEvent).not.toHaveBeenCalled();
-  });
-
-  it('does not record a restock activity event when availability is unknown', async () => {
+  it('uses the latest committed product settings and availability when evaluating notifications', async () => {
+    const captured = { ...outOfStockProduct, lastAvailability: 'in_stock' as const };
+    const committed = { ...outOfStockProduct, currentPriceMinor: 8000, alertMode: 'target_price' as const, targetPriceMinor: 7000 };
     (fetchAndParseProduct as jest.Mock).mockResolvedValue({
       ok: true,
       product: {
@@ -126,14 +105,20 @@ describe('checkProductNow', () => {
     });
     (recordSuccessfulCheck as jest.Mock).mockResolvedValue({
       status: 'price_changed',
-      previousPriceMinor: 10000,
-      newPriceMinor: 9000
+      previousPriceMinor: 8000,
+      newPriceMinor: 9000,
+      previousProduct: committed
     });
 
-    await checkProductNow(outOfStockProduct, 'manual_single');
+    await checkProductNow(captured, 'manual_single');
 
-    expect(recordActivityEvent).toHaveBeenCalledWith(expect.objectContaining({ priceDirection: 'down' }));
-    expect(recordActivityEvent).not.toHaveBeenCalledWith(expect.objectContaining({ availability: 'in_stock' }));
+    expect(maybeNotifyForCheck).toHaveBeenCalledWith(
+      committed,
+      expect.objectContaining({ priceMinor: 9000, availability: 'unknown' }),
+      8000,
+      9000,
+      'out_of_stock'
+    );
   });
 
   it('checks the exact saved variant instead of the page-level product', async () => {
@@ -191,7 +176,8 @@ describe('checkProductNow', () => {
     (recordSuccessfulCheck as jest.Mock).mockResolvedValue({
       status: 'ok',
       previousPriceMinor: 9200,
-      newPriceMinor: 9200
+      newPriceMinor: 9200,
+      previousProduct: variantProduct
     });
 
     await checkProductNow(variantProduct, 'manual_single');
@@ -201,5 +187,67 @@ describe('checkProductNow', () => {
       expect.objectContaining({ title: 'Serve Slide 1.0 Fabric' }),
       'manual_single'
     );
+  });
+});
+
+describe('background batch selection', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (maybeNotifyForCheck as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  const candidate = (id: number, lastCheckedAt: string | undefined, updatedAt: string, createdAt = '2026-01-01T00:00:00.000Z'): TrackedProduct => ({
+    ...outOfStockProduct,
+    id,
+    url: `https://www.noon.com/uae-en/example-${id}/p/`,
+    canonicalUrl: `https://www.noon.com/uae-en/example-${id}/p/`,
+    title: `Example ${id}`,
+    lastAvailability: 'in_stock',
+    lastCheckedAt,
+    updatedAt,
+    createdAt
+  });
+
+  it('orders candidates oldest-checked first, with never-checked trackers first', () => {
+    const products = [
+      candidate(1, '2026-12-15T10:00:00.000Z', '2026-12-16T11:00:00.000Z'),
+      candidate(2, undefined, '2026-12-16T12:00:00.000Z'),
+      candidate(3, '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z'),
+      candidate(4, '2026-12-12T10:00:00.000Z', '2026-12-15T10:00:00.000Z')
+    ];
+    expect(orderBackgroundCheckCandidates(products).map((product) => product.id)).toEqual([2, 3, 4, 1]);
+  });
+
+  it('checks the least recently checked due tracker in a bounded background batch', async () => {
+    const now = new Date('2026-12-16T12:00:00.000Z').getTime();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const recentDue = candidate(1, '2026-12-15T10:00:00.000Z', '2026-12-15T10:00:00.000Z');
+    const olderDue = candidate(2, '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z');
+    const notDue = candidate(3, '2026-12-16T10:00:00.000Z', '2026-12-16T11:00:00.000Z');
+    (listTrackedProducts as jest.Mock).mockResolvedValue([notDue, recentDue, olderDue]);
+    (fetchAndParseProduct as jest.Mock).mockResolvedValue({
+      ok: true,
+      product: {
+        siteKey: 'noon',
+        canonicalUrl: olderDue.canonicalUrl,
+        title: olderDue.title,
+        priceMinor: olderDue.currentPriceMinor,
+        currency: 'AED',
+        availability: 'in_stock'
+      }
+    });
+    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({
+      status: 'ok',
+      previousPriceMinor: olderDue.currentPriceMinor,
+      newPriceMinor: olderDue.currentPriceMinor,
+      previousProduct: olderDue
+    });
+    try {
+      await checkDueProducts(1);
+      expect(fetchAndParseProduct).toHaveBeenCalledTimes(1);
+      expect(fetchAndParseProduct).toHaveBeenCalledWith(olderDue.canonicalUrl, olderDue.variant);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

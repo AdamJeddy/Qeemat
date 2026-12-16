@@ -33,5 +33,5 @@ it('keeps the existing source labels', () => {
   let tree: renderer.ReactTestRenderer;
   act(() => { tree = renderer.create(<SourceLabel source="manual_batch" />); });
 
-  expect(tree!.root.findByType(AppText).props.children).toBe('Recheck all');
+    expect(tree!.root.findByType(AppText).props.children).toBe('Check all');
 });

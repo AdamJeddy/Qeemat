@@ -137,6 +137,13 @@ describe('rankSearchGroups', () => {
     expect(ids(rankSearchGroups([product, accessory], 'airpods pro 2'))).toEqual(['product', 'accessory']);
   });
 
+  it('keeps related clothing accessories below the product they mention', () => {
+    const product = group('product', 'Nike Air Zoom Pegasus 41 Running Shoes', ['noon'], 1);
+    const socks = group('socks', 'Nike Pegasus 41 Running Socks', ['noon', 'amazon_ae', 'adidas'], 2);
+    const hat = group('hat', 'Nike Pegasus 41 Running Hat', ['noon', 'amazon_ae'], 2);
+    expect(ids(rankSearchGroups([socks, hat, product], 'nike pegasus 41'))).toEqual(['product', 'socks', 'hat']);
+  });
+
   it('is deterministic and never mutates the input groups', () => {
     const groups = [
       group('weak-multi', 'Running Shoes Nike Air Force 1', ['noon', 'adidas', 'namshi', 'puma_uae', 'the_deal'], 2),

@@ -46,7 +46,7 @@ export function DiscoverySearch({ query, result, groups, busy, retailer, onRetai
         </ScrollView>
       ) : null}
       <Modal visible={showCoverage} transparent animationType="slide" onRequestClose={() => setShowCoverage(false)}>
-        <View style={styles.backdrop}><SafeAreaView edges={['bottom']} style={styles.sheet}>
+        <View style={styles.backdrop}><SafeAreaView testID="coverage-sheet" edges={['bottom']} style={styles.sheet}>
           <View style={styles.statusRow}><AppText weight="bold">Search coverage</AppText><Pressable accessibilityRole="button" accessibilityLabel="Close search coverage" onPress={() => setShowCoverage(false)} style={styles.action}><X size={22} color={colors.text} /></Pressable></View>
           <AppText muted>Stores respond separately. Saved results retain their observed age when a refresh fails.</AppText>
           <FlatList data={STORES} keyExtractor={(site) => site} renderItem={({ item: site }) => {

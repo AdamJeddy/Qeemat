@@ -484,6 +484,16 @@ describe('group identity and ordering', () => {
     expect(new Set(reversed.map((group) => group.id))).toEqual(new Set(ids));
   });
 
+  it('does not group a compact title with a differently suffixed model line', () => {
+    const groups = groupDiscoveryProducts([
+      product('noon-pencil', 'noon', 'Apple Pencil', 29900, { brand: 'Apple' }),
+      product('amazon-pencil-usbc', 'amazon_ae', 'Apple Pencil USB-C', 32900, { brand: 'Apple' }),
+      product('noon-dyson', 'noon', 'Dyson Supersonic', 179900, { brand: 'Dyson' }),
+      product('amazon-dyson-nural', 'amazon_ae', 'Dyson Supersonic Nural Hair Dryer', 159900, { brand: 'Dyson' })
+    ]);
+    expect(groups).toHaveLength(4);
+  });
+
   it('falls back to the retailer listing identity when an unknown brand has no signature', () => {
     const groups = groupDiscoveryProducts([
       product('noon:17', 'noon', 'Black', undefined, { brand: 'Other brands' })

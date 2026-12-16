@@ -10,6 +10,7 @@
   "exclude": [
     "QeematTemplate",
     "app",
+    "web",
     "node_modules"
   ]
 }

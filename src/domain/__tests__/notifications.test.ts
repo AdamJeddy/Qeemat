@@ -3,7 +3,10 @@ jest.mock('react-native', () => ({
   NativeModules: {
     QeematNotifications: {
       areEnabled: jest.fn().mockResolvedValue(true),
-      notifyPriceAlert: jest.fn().mockResolvedValue(true)
+      notifyPriceAlert: jest.fn().mockResolvedValue(true),
+      notifyWatchedListAlert: jest.fn().mockResolvedValue(true),
+      getInitialWatchedListTarget: jest.fn().mockResolvedValue(null),
+      consumeWatchedListTarget: jest.fn().mockResolvedValue(null)
     }
   },
   Platform: { OS: 'android', Version: 34 },
@@ -17,7 +20,7 @@ jest.mock('react-native', () => ({
 
 import { NativeModules } from 'react-native';
 
-import { maybeNotifyForCheck } from '../notifications';
+import { consumeWatchedListTarget, getInitialWatchedListTarget, maybeNotifyForCheck, notifyLocalAlert, notifyWatchedListAlert } from '../notifications';
 import { ParsedProduct, TrackedProduct } from '../types';
 
 const product: TrackedProduct = {
@@ -53,6 +56,35 @@ describe('variant notifications', () => {
     jest.mocked(NativeModules.QeematNotifications.notifyPriceAlert).mockClear();
   });
 
+  it('sends a generic local alert for watched-link new products', async () => {
+    await expect(notifyLocalAlert('New BFL product', 'New Arrivals: Shoe 2', -3001)).resolves.toBe(true);
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).toHaveBeenCalledWith(
+      'New BFL product',
+      'New Arrivals: Shoe 2',
+      -3001
+    );
+  });
+
+  it('sends watched-list alerts with the target list id and reads notification taps', async () => {
+    await expect(notifyWatchedListAlert('New Zara product', 'Women — Dresses: Satin Midi Dress', -3001, 'zara_uae-demo')).resolves.toBe(true);
+    expect(NativeModules.QeematNotifications.notifyWatchedListAlert).toHaveBeenCalledWith(
+      'New Zara product',
+      'Women — Dresses: Satin Midi Dress',
+      -3001,
+      'zara_uae-demo'
+    );
+
+    jest.mocked(NativeModules.QeematNotifications.getInitialWatchedListTarget).mockResolvedValueOnce('zara_uae-demo');
+    await expect(getInitialWatchedListTarget()).resolves.toBe('zara_uae-demo');
+    jest.mocked(NativeModules.QeematNotifications.getInitialWatchedListTarget).mockResolvedValueOnce(null);
+    await expect(getInitialWatchedListTarget()).resolves.toBeUndefined();
+
+    jest.mocked(NativeModules.QeematNotifications.consumeWatchedListTarget).mockResolvedValueOnce('noon-demo');
+    await expect(consumeWatchedListTarget()).resolves.toBe('noon-demo');
+    jest.mocked(NativeModules.QeematNotifications.consumeWatchedListTarget).mockResolvedValueOnce(null);
+    await expect(consumeWatchedListTarget()).resolves.toBeUndefined();
+  });
+
   it('includes the saved option in an out-of-stock notification', async () => {
     await maybeNotifyForCheck(product, outOfStock, product.currentPriceMinor, undefined, 'in_stock');
 
@@ -85,6 +117,21 @@ describe('variant notifications', () => {
     await maybeNotifyForCheck({ ...product, restockAlertEnabled: false }, restocked, product.currentPriceMinor, restocked.priceMinor, 'out_of_stock');
 
     expect(NativeModules.QeematNotifications.notifyPriceAlert).not.toHaveBeenCalled();
+  });
+
+  it('sends one restock alert for a Salomon size first tracked without a price', async () => {
+    const tracker = { ...product, siteKey: 'salomon_gcc' as const, currentPriceMinor: undefined, restockAlertEnabled: true };
+    const unavailable = { ...outOfStock, siteKey: 'salomon_gcc' as const };
+    const restocked = { ...unavailable, availability: 'in_stock' as const, priceMinor: 45000 };
+    await maybeNotifyForCheck(tracker, unavailable, undefined, undefined, 'out_of_stock');
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).not.toHaveBeenCalled();
+
+    await maybeNotifyForCheck(tracker, restocked, undefined, restocked.priceMinor, 'out_of_stock');
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).toHaveBeenCalledWith(
+      'Back in stock', 'Example sneaker (Size: EU 43) is available again.', 7
+    );
+    await maybeNotifyForCheck(tracker, restocked, restocked.priceMinor, restocked.priceMinor, 'in_stock');
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).toHaveBeenCalledTimes(1);
   });
 
   it('does not repeat a target-price alert while a product remains out of stock', async () => {

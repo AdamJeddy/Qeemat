@@ -1,5 +1,7 @@
 import { SiteKey, SupportedSite } from './types';
 
+export const AMAZON_SHORT_LINK_HOSTNAMES = ['amzn.eu', 'www.amzn.eu'];
+
 export const SUPPORTED_SITES: SupportedSite[] = [
   {
     key: 'noon',
@@ -49,7 +51,7 @@ export const SUPPORTED_SITES: SupportedSite[] = [
   {
     key: 'ay_accessories',
     displayName: 'Al Yousuf Accessories',
-    shortName: 'Al Yousuf',
+    shortName: 'AYM',
     hostnames: ['ay-accessories.com', 'www.ay-accessories.com'],
     status: 'supported',
     notes: 'WooCommerce product pages expose variation JSON, images, and AED pricing for supported product pages.',
@@ -90,6 +92,7 @@ export const SUPPORTED_SITES: SupportedSite[] = [
       'amazon.pl',
       'amazon.se',
       'amazon.sg',
+      ...AMAZON_SHORT_LINK_HOSTNAMES,
       'www.amazon.ae',
       'www.amazon.ca',
       'www.amazon.com',
@@ -112,7 +115,7 @@ export const SUPPORTED_SITES: SupportedSite[] = [
       'www.amazon.sg'
     ],
     status: 'supported',
-    notes: 'Product pages can be parsed across selected Amazon regional domains when Amazon serves a normal product page without a challenge.',
+    notes: 'Product pages can be parsed across selected Amazon regional domains when Amazon serves a normal product page without a challenge. amzn.eu share links are resolved to a supported Amazon product URL before parsing.',
     iconAsset: require('../../assets/site-icons/amazon_ae.png')
   },
   {
@@ -244,7 +247,10 @@ export function detectSupportedSite(urlValue: string): SupportedSite | undefined
   if (match?.[1]) {
     const hostname = match[1].toLowerCase().replace(/^m\./, '').replace(/^en-ae\./, 'en-ae.');
     return SUPPORTED_SITES.find((site) =>
-      site.hostnames.some((candidate) => hostname === candidate || hostname.endsWith(`.${candidate}`))
+      site.hostnames.some((candidate) =>
+        hostname === candidate ||
+        (!AMAZON_SHORT_LINK_HOSTNAMES.includes(candidate) && hostname.endsWith(`.${candidate}`))
+      )
     );
   }
 

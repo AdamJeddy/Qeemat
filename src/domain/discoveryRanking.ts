@@ -50,6 +50,10 @@ export type DiscoveryTasteProfile = {
   trackedProducts: TrackedProduct[];
 };
 
+type TrackedKeywordEntry = { title: string; keywords: string[] };
+/** Cache each tracker's keyword list for explanations; manually built profiles fall back below. */
+const trackedKeywordCache = new WeakMap<DiscoveryTasteProfile, TrackedKeywordEntry[]>();
+
 function isActiveWatchlistProduct(product: TrackedProduct): boolean {
   return product.isActive !== false && product.isArchived !== true;
 }
@@ -102,6 +106,7 @@ export function buildDiscoveryTasteProfile(tracked: TrackedProduct[]): Discovery
   const brandCounts = new Map<string, { key: string; label: string; count: number }>();
   const keywordCounts = new Map<string, number>();
   const pricesByCategory = new Map<ShoppingCategory, number[]>();
+  const trackedKeywords: TrackedKeywordEntry[] = [];
 
   for (const product of trackedProducts) {
     const category = inferWatchlistCategory(product);
@@ -120,7 +125,9 @@ export function buildDiscoveryTasteProfile(tracked: TrackedProduct[]): Discovery
       }
     }
 
-    for (const keyword of relevanceKeywords(product.title, brand)) {
+    const keywords = relevanceKeywords(product.title, brand);
+    trackedKeywords.push({ title: product.title, keywords });
+    for (const keyword of keywords) {
       keywordCounts.set(keyword, (keywordCounts.get(keyword) ?? 0) + 1);
     }
 
@@ -147,7 +154,9 @@ export function buildDiscoveryTasteProfile(tracked: TrackedProduct[]): Discovery
     };
   }
 
-  return { categoryCounts, brands, keywords, priceBands, trackedProducts };
+  const profile: DiscoveryTasteProfile = { categoryCounts, brands, keywords, priceBands, trackedProducts };
+  trackedKeywordCache.set(profile, trackedKeywords);
+  return profile;
 }
 
 /** True as soon as the profile can honestly support at least one explanation. */
@@ -162,10 +171,14 @@ export function hasDiscoveryTasteProfile(profile: DiscoveryTasteProfile): boolea
 function keywordExplanation(profile: DiscoveryTasteProfile, matchedKeywords: string[]): string | undefined {
   const wanted = new Set(matchedKeywords);
   let best: { shared: number; title: string } | undefined;
-  for (const product of profile.trackedProducts) {
-    const shared = relevanceKeywords(product.title, resolvedBrand(product)).filter((keyword) => wanted.has(keyword)).length;
+  const trackedKeywords = trackedKeywordCache.get(profile) ?? profile.trackedProducts.map((product) => ({
+    title: product.title,
+    keywords: relevanceKeywords(product.title, resolvedBrand(product))
+  }));
+  for (const entry of trackedKeywords) {
+    const shared = entry.keywords.filter((keyword) => wanted.has(keyword)).length;
     if (shared > 0 && (!best || shared > best.shared)) {
-      best = { shared, title: product.title };
+      best = { shared, title: entry.title };
     }
   }
   if (best) {

@@ -16,11 +16,12 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 private const val PERIODIC_WORK_NAME = "qeemat-price-check-periodic"
 private const val ONE_TIME_WORK_NAME = "qeemat-price-check-now"
+private const val WATCHED_LISTS_PERIODIC_WORK_NAME = "qeemat-watched-lists-periodic"
+private const val WATCHED_LISTS_ONE_TIME_WORK_NAME = "qeemat-watched-lists-now"
 
 class QeematBackgroundCheckModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -30,14 +31,19 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   override fun getConstants(): Map<String, Any> = mapOf("appVersion" to BuildConfig.VERSION_NAME)
 
   @ReactMethod
-  fun schedule(preferredHour: Double, promise: Promise) {
+  fun schedule(promise: Promise) {
     try {
-      val hour = preferredHour.toInt().coerceIn(0, 23)
-      val initialDelayMillis = calculateInitialDelayMillis(hour)
+      // There is no preferred check hour: run due-only batches every 3 hours
+      // (8 runs/day) so Daily trackers get first priority in each batch even
+      // if WorkManager delays or skips an individual run. The first periodic
+      // fallback starts 15 minutes after scheduling; opening the app already
+      // catches up anything due immediately. CONNECTED avoids burning due
+      // checks as failed fetches while the device is offline.
       val request =
-          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(24, TimeUnit.HOURS)
+          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(3, TimeUnit.HOURS)
               .setInputData(Data.Builder().putBoolean("force", false).build())
-              .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+              .setInitialDelay(15, TimeUnit.MINUTES)
+              .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
               .addTag(PERIODIC_WORK_NAME)
               .build()
 
@@ -54,21 +60,6 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
     }
   }
 
-  private fun calculateInitialDelayMillis(hour: Int): Long {
-    val now = Calendar.getInstance()
-    val nextRun = Calendar.getInstance().apply {
-      set(Calendar.MINUTE, 0)
-      set(Calendar.SECOND, 0)
-      set(Calendar.MILLISECOND, 0)
-      set(Calendar.HOUR_OF_DAY, hour)
-      if (!after(now)) {
-        add(Calendar.DAY_OF_YEAR, 1)
-      }
-    }
-
-    return nextRun.timeInMillis - now.timeInMillis
-  }
-
   @ReactMethod
   fun scheduleUpdates(promise: Promise) {
     try {
@@ -82,6 +73,56 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
       promise.resolve(true)
     } catch (error: Exception) {
       promise.reject("QBG_UPDATE_SCHEDULE_FAILED", error)
+    }
+  }
+
+  /**
+   * Dedicated watched-list refresh every 3 hours (independent of discovery).
+   * JS checks due lists oldest-first, at most 2 per run with a 180s start
+   * budget, so all 8 lists are covered at least once a day. The first fallback
+   * starts 15 minutes after scheduling; opening the app queues a due-only
+   * one-off catch-up.
+   */
+  @ReactMethod
+  fun scheduleWatchedLists(promise: Promise) {
+    try {
+      val request =
+          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(3, TimeUnit.HOURS)
+              .setInputData(Data.Builder().putString("task", "watched-lists").build())
+              .setInitialDelay(15, TimeUnit.MINUTES)
+              .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+              .addTag(WATCHED_LISTS_PERIODIC_WORK_NAME)
+              .build()
+      WorkManager.getInstance(reactContext)
+          .enqueueUniquePeriodicWork(
+              WATCHED_LISTS_PERIODIC_WORK_NAME,
+              ExistingPeriodicWorkPolicy.UPDATE,
+              request,
+          )
+      promise.resolve(true)
+    } catch (error: Exception) {
+      promise.reject("QBG_WATCHED_LISTS_SCHEDULE_FAILED", error)
+    }
+  }
+
+  @ReactMethod
+  fun runWatchedListsOnce(promise: Promise) {
+    try {
+      val request =
+          OneTimeWorkRequestBuilder<QeematBackgroundWorker>()
+              .setInputData(Data.Builder().putString("task", "watched-lists").build())
+              .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+              .addTag(WATCHED_LISTS_ONE_TIME_WORK_NAME)
+              .build()
+      WorkManager.getInstance(reactContext)
+          .enqueueUniqueWork(
+              WATCHED_LISTS_ONE_TIME_WORK_NAME,
+              ExistingWorkPolicy.REPLACE,
+              request,
+          )
+      promise.resolve(true)
+    } catch (error: Exception) {
+      promise.reject("QBG_WATCHED_LISTS_RUN_ONCE_FAILED", error)
     }
   }
 
@@ -118,9 +159,13 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   @ReactMethod
   fun runOnce(promise: Promise) {
     try {
+      // Due-only: "Queue background check once" and the app-open catch-up run
+      // the bounded, Daily-prioritized checkDueProducts() path. Forced
+      // full-batch diagnostics stay in runTestOnce.
       val request =
           OneTimeWorkRequestBuilder<QeematBackgroundWorker>()
-              .setInputData(Data.Builder().putBoolean("force", true).build())
+              .setInputData(Data.Builder().putBoolean("force", false).build())
+              .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
               .addTag(ONE_TIME_WORK_NAME)
               .build()
 
@@ -141,6 +186,7 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   fun runTestOnce(delayMinutes: Double, promise: Promise) {
     try {
       val minutes = delayMinutes.toLong().coerceIn(1, 60)
+      // Diagnostics only: force=true checks active trackers even when not due.
       val request =
           OneTimeWorkRequestBuilder<QeematBackgroundWorker>()
               .setInitialDelay(minutes, TimeUnit.MINUTES)
@@ -166,6 +212,8 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
     try {
       WorkManager.getInstance(reactContext).cancelUniqueWork(PERIODIC_WORK_NAME)
       WorkManager.getInstance(reactContext).cancelUniqueWork(ONE_TIME_WORK_NAME)
+      WorkManager.getInstance(reactContext).cancelUniqueWork(WATCHED_LISTS_PERIODIC_WORK_NAME)
+      WorkManager.getInstance(reactContext).cancelUniqueWork(WATCHED_LISTS_ONE_TIME_WORK_NAME)
       promise.resolve(true)
     } catch (error: Exception) {
       promise.reject("QBG_CANCEL_FAILED", error)

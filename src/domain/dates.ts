@@ -1,6 +1,11 @@
 import { CheckPreference, SiteKey } from './types';
 import { getSiteByKey } from './sites';
 
+/** Background runs are hours apart, so Daily trackers that are only a few
+ *  minutes short of 24h are treated as due by the current background run
+ *  instead of slipping to a later one. Strict UI due checks do not use this. */
+export const BACKGROUND_DUE_GRACE_MINUTES = 10;
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -122,4 +127,33 @@ export function isDueForCheck(lastCheckedAt: string | undefined, preference: str
 
   const elapsedHours = (Date.now() - new Date(lastCheckedAt).getTime()) / 3600000;
   return elapsedHours >= minimumCheckIntervalHours(preference, siteKey);
+}
+
+/**
+ * Background due check: strict scheduling plus a small grace window for Daily
+ * trackers whose effective interval is the 24h preference. Site-clamped
+ * intervals (e.g. AYM at 72h) and slower preferences stay strict. `now` is
+ * injectable so due decisions can be tested deterministically.
+ */
+export function isDueForBackgroundCheck(
+  lastCheckedAt: string | undefined,
+  preference: string,
+  siteKey?: SiteKey,
+  now: number = Date.now()
+): boolean {
+  if (!lastCheckedAt) {
+    return true;
+  }
+
+  const intervalHours = minimumCheckIntervalHours(preference, siteKey);
+  const elapsedMs = now - new Date(lastCheckedAt).getTime();
+  if (elapsedMs >= intervalHours * 3600000) {
+    return true;
+  }
+
+  if (normalizeCheckPreference(preference) !== 'daily' || intervalHours !== 24) {
+    return false;
+  }
+
+  return elapsedMs + BACKGROUND_DUE_GRACE_MINUTES * 60000 >= 24 * 3600000;
 }

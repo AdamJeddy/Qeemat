@@ -1,6 +1,6 @@
 # In-app updates
 
-Qeemat can download and install a newer GitHub release without leaving the app. This document records the shipped flow, its constraints and the device verification for issue #83.
+Qeemat can download and install a newer GitHub release without leaving the app. The flow shipped in [v0.6.5-alpha](https://github.com/AdamJeddy/Qeemat/releases/tag/v0.6.5-alpha); this document records the shipped flow, its constraints and the device verification for issue #83, plus the background notification copy.
 
 ## Flow
 
@@ -31,7 +31,7 @@ Both the background update notification and the in-app popup refer to the same i
 
 ## Verification (14 November 2026)
 
-Samsung SM-S928B, Android 17 / API 37, 1440 × 3120, connected via wireless debugging. Verification builds use `versionName` `0.5.5-alpha` and `versionCode` 4 so a real `0.6.0-alpha` release is offered while the signing key and version code stay compatible:
+The verification below used temporary test builds with `versionName` `0.5.5-alpha` and `versionCode` 4 so a real `0.6.0-alpha` release was offered while the signing key and version code stayed compatible. It was run on the Samsung SM-S928B (Android 17 / API 37, 1440 × 3120). The flow itself shipped to users in v0.6.5-alpha; the notification copy was later refreshed to the wording above.
 
 - The update popup appeared over the Watchlist for `0.6.0-alpha` with **Download and install** and **Release notes**. [screenshot](assets/app-update-2026-11-14/update-available.png)
 - Closing the popup added red badges to the bell and the Activity tab. [Watchlist](assets/app-update-2026-11-14/update-bell-badge.png)
@@ -43,6 +43,18 @@ Samsung SM-S928B, Android 17 / API 37, 1440 × 3120, connected via wireless debu
 - After the install, `dumpsys package com.qeemat` reported `versionName=0.6.0-alpha` and a fresh `lastUpdateTime`; Qeemat relaunched on the new version with no popup, no bell or Activity badges and no pinned Activity item. [screenshot](assets/app-update-2026-11-14/badges-after-update.png)
 
 The download's SHA-256 digest matched GitHub's published `sha256:ff8f90db…`, and the same debug signing certificate as the installed build let Android apply the update. The device is arm64; the ABI selection and the installer-dismissal recovery are covered by automated tests in addition to the arm64 device pass. Automated coverage: `src/domain/__tests__/updates.test.ts`, `src/domain/__tests__/appUpdate.test.ts`, `src/domain/__tests__/updatePrompt.test.ts`, `src/components/UpdateNotice.test.tsx`.
+
+## Re-verification (16 December 2026)
+
+The live updater was exercised again on the SM-S928B after the all-store watched-list rollout. The latest public release was still `v0.6.5-alpha` (the installed version), so a **temporary QA prerelease** `v0.6.6-alpha` was published with an arm64-only QA APK (`versionCode 6`, built from the same `dev` tree) and deleted, with its tag, immediately after the test.
+
+- A cold launch showed the **Update available** popup: “Qeemat 0.6.6-alpha is ready to install.” with **Download and install** and **Release notes**.
+- Tapping **Download and install** downloaded the ~26.9 MB APK, verified its byte size and GitHub's published SHA-256 digest (matched the local APK's SHA-256 `0a5f1e57…`), and automatically opened Android's **“Update this app?”** installer prompt; the popup behind it showed **Installing update**.
+- Tapping **Update** completed the install; Android reported **App updated**. `dumpsys package com.qeemat` showed `versionCode=6`, `versionName=0.6.6-alpha`. Tapping **Open** launched the updated app on the same Watchlist (`4 lists · 38 items`, all four watched lists intact) with no update popup.
+- The temporary release and tag were removed; `gh release list` shows `v0.6.5-alpha` as the latest public release again. The final dev build was reinstalled over the QA build with the same app data intact (phone now reports `0.6.5-alpha`, `versionCode 6`; the QA update required bumping the installed version code to reinstall final code over it).
+- Local evidence (not committed): `.tmp/update-1-available.png`, `.tmp/update-2-progress.png` (Android installer over “Installing update”), `.tmp/update-3-installed.png`, `.tmp/update-4-app-open.png`, `.tmp/update-final-restored.xml`.
+
+No code changes were needed: the current in-app update download, digest verification, automatic installer hand-off and post-install relaunch all work end to end.
 
 ## Limitations
 
