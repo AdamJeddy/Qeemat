@@ -178,6 +178,7 @@ import {
   visibleWatchedLinkProducts,
   WatchedLink,
   WatchedLinkProduct,
+  WatchedListExampleKind,
   WatchedProductSort,
   WATCHED_LIST_SOURCES
 } from './src/domain/watchedLinks';
@@ -1225,7 +1226,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
             </AppText>
             <AppText muted style={styles.emptyCopy}>
               {watchingListOnly && watchedLinks.length === 0
-                ? 'Track a category or new-arrivals page as a watched list. New products will appear as a preview on its card.'
+                ? 'Track a category, brand, sale, search or filtered listing page as a watched list. New products will appear as a preview on its card.'
                 : searchQuery.trim()
                   ? `Nothing matches “${searchQuery.trim()}”. Try a product name, list name, store or folder.`
                   : 'Change or clear the show, store, folder and sort controls to see your items.'}
@@ -1469,7 +1470,7 @@ function TrackChooserSheet({
             <View style={styles.trackChooserIcon}><Bookmark size={20} color={colors.primary} /></View>
             <View style={styles.flex}>
               <AppText weight="semibold" style={styles.trackChooserTitle}>Track a list</AppText>
-              <AppText muted style={styles.trackChooserCopy}>A category or new-arrivals page — new products appear at the top.</AppText>
+              <AppText muted style={styles.trackChooserCopy}>A category, brand, sale, search or filtered listing page — new products appear at the top.</AppText>
             </View>
             <ChevronRight size={18} color={colors.textMuted} />
           </Pressable>
@@ -1492,7 +1493,7 @@ function EmptyWatchlist({ onAddProduct, onAddList }: { onAddProduct: () => void;
         Track a product or a list
       </AppText>
       <AppText muted style={styles.emptyCopy}>
-        Track a single product for price history, or a category/new-arrivals page for new-product alerts.
+        Track a single product for price history, or a store listing or search page for new-product alerts.
       </AppText>
       <View style={styles.emptyActions}>
         <PrimaryButton label="Track a product" onPress={onAddProduct} style={styles.emptyButton} />
@@ -2638,13 +2639,31 @@ function EmptyActivity() {
 
 type WatchedLinksNotice = { tone: 'success' | 'error' | 'info'; message: string };
 
+const WATCHED_LIST_KIND_LABELS: Record<WatchedListExampleKind, string> = {
+  category: 'Category',
+  brand: 'Brand',
+  sale: 'Sale',
+  new_arrivals: 'New arrivals',
+  filtered: 'Filtered',
+  search: 'Search',
+  collection: 'Collection'
+};
+
+function sourceForListUrl(rawUrl: string | undefined) {
+  if (!rawUrl?.trim()) { return undefined; }
+  const validation = normalizeWatchedLinkUrl(rawUrl);
+  return validation.ok ? getWatchedListSource(validation.siteKey) : undefined;
+}
+
 export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; navigate: (route: Route) => void }) {
   const [urlInput, setUrlInput] = useState(initialUrl ?? '');
   const [inputError, setInputError] = useState<string>();
   const [existingId, setExistingId] = useState<string>();
   const [adding, setAdding] = useState(false);
+  const [selectedSiteKey, setSelectedSiteKey] = useState<SiteKey>(() => sourceForListUrl(initialUrl)?.siteKey ?? WATCHED_LIST_SOURCES[0].siteKey);
   const mounted = useRef(true);
-  const source = WATCHED_LIST_SOURCES[0];
+  const detectedSource = useMemo(() => sourceForListUrl(urlInput), [urlInput]);
+  const source = detectedSource ?? getWatchedListSource(selectedSiteKey) ?? WATCHED_LIST_SOURCES[0];
 
   useEffect(() => {
     mounted.current = true;
@@ -2696,24 +2715,39 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
         showsVerticalScrollIndicator={false}
       >
         <AppText muted style={styles.watchedLinksIntro}>
-          Watch a store category, new-arrivals or filtered listing page. Qeemat remembers the products from the previous check and flags anything new. The first page of products is used.
+          Watch a store category, brand, sale, new-arrivals, filtered listing or search page. Qeemat remembers the products from the previous check and flags anything new. The first page of products is used.
         </AppText>
         <Surface padding="md" style={styles.watchedLinksForm}>
           <AppText weight="semibold" style={styles.watchedLinksFormTitle}>List details</AppText>
           <AppText muted style={styles.watchedLinksFormHint}>
-            A watched list is a category, new-arrivals or filtered listing page — not a single product.
+            A watched list is a category, brand, sale, new-arrivals, filtered listing or search — not a single product.
           </AppText>
           <View style={styles.fieldGroup}>
             <AppText weight="semibold">Store</AppText>
-            <View style={styles.watchedListStoreRow}>
-              {WATCHED_LIST_SOURCES.map((item) => (
-                <View key={item.siteKey} style={[styles.collectionPickerChip, styles.collectionPickerChipSelected]}>
-                  <SiteIcon siteKey={item.siteKey} size={16} />
-                  <AppText weight="semibold" style={styles.collectionPickerChipTextSelected}>{item.displayName}</AppText>
-                </View>
-              ))}
+            <View style={styles.watchedListStoreRow} testID="add-list-stores">
+              {WATCHED_LIST_SOURCES.map((item) => {
+                const active = source.siteKey === item.siteKey;
+                return (
+                  <Pressable
+                    key={item.siteKey}
+                    testID={`add-list-source-${item.siteKey}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Select ${item.displayName}`}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      setSelectedSiteKey(item.siteKey);
+                      setInputError(undefined);
+                      setExistingId(undefined);
+                    }}
+                    style={({ pressed }) => [styles.watchedListSourceChip, active && styles.watchedListSourceChipSelected, pressed && styles.watchedListSourceChipPressed]}
+                  >
+                    <SiteIcon siteKey={item.siteKey} size={16} />
+                    <AppText weight="semibold" style={[styles.watchedListSourceChipText, active && styles.watchedListSourceChipTextSelected]}>{item.shortName}</AppText>
+                  </Pressable>
+                );
+              })}
             </View>
-            <AppText muted style={styles.fieldHint}>More stores will be added as their listing pages are verified.</AppText>
+            <AppText muted style={styles.fieldHint}>Pick a store, or paste any supported store link — Qeemat detects the store from the link.</AppText>
           </View>
           <AppTextInput
             accessibilityLabel="List link"
@@ -2741,10 +2775,37 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
               <AppText weight="semibold" style={styles.watchedLinksInlineActionText}>Open list</AppText>
             </Pressable>
           ) : null}
+          <View testID="add-list-examples" style={styles.watchedListExamples}>
+            <AppText weight="semibold" style={styles.watchedListExamplesTitle}>Examples from {source.displayName}</AppText>
+            <AppText muted style={styles.fieldHint}>Tap an example to fill it in. Different kinds of listing can each be watched as a list.</AppText>
+            {source.examples.map((example, index) => (
+              <Pressable
+                key={`${source.siteKey}-${example.kind}-${index}`}
+                testID={`add-list-example-${source.siteKey}-${index}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Use ${example.kind} example: ${example.label}`}
+                onPress={() => {
+                  setSelectedSiteKey(source.siteKey);
+                  setUrlInput(example.url);
+                  setInputError(undefined);
+                  setExistingId(undefined);
+                }}
+                style={({ pressed }) => [styles.watchedListExample, pressed && styles.watchedListSourceChipPressed]}
+              >
+                <View style={styles.watchedListExampleHeader}>
+                  <View style={styles.watchedListExampleKind}>
+                    <AppText weight="bold" style={styles.watchedListExampleKindText}>{WATCHED_LIST_KIND_LABELS[example.kind]}</AppText>
+                  </View>
+                  <AppText weight="semibold" style={styles.watchedListExampleLabel} numberOfLines={2}>{example.label}</AppText>
+                </View>
+                <AppText muted style={styles.watchedListExampleUrl} numberOfLines={2}>{example.url}</AppText>
+              </Pressable>
+            ))}
+          </View>
           <PrimaryButton label="Track list" onPress={handleTrack} loading={adding} disabled={adding || !urlInput.trim()} />
         </Surface>
         <AppText muted style={styles.watchedLinksHelp}>
-          Checks run when you tap Check now and during scheduled background refreshes (roughly every 6 hours on Android, rotating through your lists). New items trigger a local Android notification and a red dot on the Watchlist tab. BFL uses Cloudflare protection, so a check can occasionally fail while keeping the last snapshot.
+          Checks run when you tap Check now and during scheduled background refreshes (roughly every 6 hours on Android, rotating through your lists). New items trigger a local Android notification and a red dot on the Watchlist tab. Protected or JavaScript-heavy storefronts may use the Android browser fallback, so a check can occasionally fail while keeping the last snapshot.
         </AppText>
       </ScrollView>
     </View>
@@ -3096,7 +3157,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
         ) : null}
 
         <AppText muted style={styles.watchedLinksHelp}>
-          {source?.displayName ?? 'This store'} loads more items after scrolling; Qeemat reads the products returned on the first page. Opening this list acknowledges the unread dot; NEW badges stay visible until the next successful check.
+          {source?.displayName ?? 'This store'} returns a first page of results; Qeemat reads the products on that page and does not follow pagination. Opening this list acknowledges the unread dot; NEW badges stay visible until the next successful check.
         </AppText>
       </ScrollView>
       <View testID="watched-list-actions" style={styles.watchedListActions}>
@@ -6151,6 +6212,71 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8
+  },
+  watchedListSourceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: layoutMetrics.touchTarget,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface
+  },
+  watchedListSourceChipSelected: {
+    borderColor: colors.primary,
+    backgroundColor: colors.blueSoft
+  },
+  watchedListSourceChipPressed: {
+    opacity: 0.72
+  },
+  watchedListSourceChipText: {
+    fontSize: 13
+  },
+  watchedListSourceChipTextSelected: {
+    color: colors.primary
+  },
+  watchedListExamples: {
+    gap: 8
+  },
+  watchedListExamplesTitle: {
+    fontSize: 14
+  },
+  watchedListExample: {
+    gap: 4,
+    padding: 10,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface
+  },
+  watchedListExampleHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8
+  },
+  watchedListExampleKind: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: colors.surfaceMuted
+  },
+  watchedListExampleKindText: {
+    fontSize: 10,
+    lineHeight: 14,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase'
+  },
+  watchedListExampleLabel: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18
+  },
+  watchedListExampleUrl: {
+    fontSize: 11,
+    lineHeight: 15
   },
   watchedListDetailContent: {
     paddingTop: 16,
