@@ -1833,7 +1833,7 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
         </Surface>
 
         <View style={[styles.flex, wideLayout ? styles.detailColumns : styles.detailStack]}>
-          <View style={[styles.flex, wideLayout && styles.detailPrimaryColumn]}>
+          <View testID="detail-primary-column" style={[styles.flex, styles.detailColumnGap, wideLayout && styles.detailPrimaryColumn]}>
             <Surface padding="none" style={styles.detailCard}>
               <View style={styles.detailCardHeader}>
                 <AppText weight="bold" style={styles.detailCardTitle}>Price insights</AppText>
@@ -1853,7 +1853,7 @@ export function DetailScreen({ productId, navigate }: { productId: number; navig
             <SectionTitle title="Price Snapshots" />
             <SnapshotList snapshots={snapshots} currency={product.currency} />
           </View>
-          <View style={[styles.flex, wideLayout && styles.detailSideColumn]}>
+          <View testID="detail-side-column" style={[styles.flex, styles.detailColumnGap, wideLayout && styles.detailSideColumn]}>
             <OtherStoresSection
               product={product}
               onOpenOffer={openOtherStoreOffer}
@@ -4724,7 +4724,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28
   },
   detailStack: {
-    gap: 12
+    gap: 16
   },
   detailColumns: {
     flexDirection: 'row',
@@ -4733,12 +4733,13 @@ const styles = StyleSheet.create({
   },
   detailPrimaryColumn: {
     flex: 1.12,
-    minWidth: 0,
-    gap: 16
+    minWidth: 0
   },
   detailSideColumn: {
     flex: 0.88,
-    minWidth: 0,
+    minWidth: 0
+  },
+  detailColumnGap: {
     gap: 16
   },
   detailBanner: {
