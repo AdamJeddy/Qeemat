@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, AppState, Image, Linking, Share, ScrollView, TextInput } from 'react-native';
+import { Alert, AppState, Image, Linking, Share, ScrollView, StyleSheet, TextInput } from 'react-native';
 import renderer, { act } from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -2971,6 +2971,41 @@ describe('WatchedLinksScreen', () => {
       expect(textOf(tree!)).toContain('Shoe three');
       expect(textOf(tree!)).toContain('NEW');
       expect((await listWatchedLinks())[0].newProductIds).toEqual([]);
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+});
+
+describe('Detail layout spacing', () => {
+  it('keeps a gap between the mobile detail sections and between the detail columns', async () => {
+    mockGetTrackedAlternativesSnapshot.mockResolvedValue(undefined);
+    mockGetProductWithSnapshots.mockResolvedValueOnce({
+      product: {
+        id: 53,
+        url: 'https://www.noon.com/uae-en/example/N1/p/',
+        canonicalUrl: 'https://www.noon.com/uae-en/example/N1/p/',
+        siteKey: 'noon',
+        title: 'Example phone',
+        currency: 'AED',
+        currentPriceMinor: 100000,
+        alertMode: 'price_drop',
+        checkPreference: 'daily',
+        isActive: true,
+        lastCheckedAt: '2026-12-16T10:00:00.000Z',
+        lastAvailability: 'in_stock',
+        createdAt: '2026-12-16T09:00:00.000Z',
+        updatedAt: '2026-12-16T10:00:00.000Z'
+      },
+      snapshots: []
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<DetailScreen productId={53} navigate={jest.fn()} />); });
+      const primary = tree!.root.findAllByProps({ testID: 'detail-primary-column' })[0];
+      const side = tree!.root.findAllByProps({ testID: 'detail-side-column' })[0];
+      expect(StyleSheet.flatten(primary.props.style).gap).toBe(16);
+      expect(StyleSheet.flatten(side.props.style).gap).toBe(16);
     } finally {
       await act(async () => tree?.unmount());
     }
