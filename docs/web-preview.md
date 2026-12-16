@@ -57,6 +57,11 @@ preview URL with `QEEMAT_WEB_URL`.
   bottom sheets and the browser Alert stay inside the app frame.
 - `web/vite.config.mjs` transforms the app's `require('...png')` asset calls
   and serves a local fetch proxy at `/__qeemat/proxy`.
+- `web/public/` contains the installable PWA shell: manifest, generated
+  icons and the production service worker. See
+  [PWA shell, hosting and retailer-fetch plan](web-pwa.md) for what works
+  offline and the decision needed before a hosted build can fetch live
+  retailer pages.
 
 ## Why the fetch proxy exists
 

@@ -66,6 +66,7 @@ Current behavior and limits:
 - [Accessibility audit](docs/accessibility-audit.md)
 - [Product metadata audit](docs/product-metadata-audit.md)
 - [Adding a new source](docs/adding-a-source.md) and [source onboarding template](docs/source-onboarding-template.md)
+- [Web preview](docs/web-preview.md) and [PWA hosting/fetch plan](docs/web-pwa.md)
 
 Discovery and tracking references:
 

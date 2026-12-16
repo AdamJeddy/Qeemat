@@ -266,7 +266,7 @@ function qeematProxyPlugin() {
 export default defineConfig({
   root: webDir,
   cacheDir: path.join(projectRoot, 'node_modules', '.vite-web'),
-  publicDir: false,
+  publicDir: path.join(webDir, 'public'),
   server: {
     host: '127.0.0.1',
     port: 5173,
