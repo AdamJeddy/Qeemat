@@ -71,6 +71,13 @@ describe('tracked-product search query', () => {
     expect(buildTrackedSearchQuery({ title: 'Sony WH-1000XM5 Wireless Headphones', brand: 'Sony' })).toBe('Sony wh 1000xm5 wireless');
   });
 
+  it('keeps a leading model word when several words precede the first hard token', () => {
+    expect(buildTrackedSearchQuery({
+      title: 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black',
+      brand: 'Puma'
+    })).toBe('Puma fade nitro ls y2k');
+  });
+
   it('builds queries for concise official titles instead of treating them as missing detail', () => {
     expect(buildTrackedSearchQuery({ title: 'Apple Pencil Pro', brand: 'Apple' })).toBe('Apple pencil pro');
     expect(buildTrackedSearchQuery({ title: 'Beats Studio Pro', brand: 'Beats' })).toBe('Beats studio pro');
@@ -500,6 +507,30 @@ describe('tracked-product matching', () => {
       listing('amazon_ae', { id: 'socks', title: 'Nike Pegasus 41 Running Socks' }),
       listing('amazon_ae', { id: 'hat', title: 'Nike Pegasus 41 Running Hat' })
     ]).map((product) => product.id)).toEqual(['pegasus']);
+  });
+
+  it('matches a lace-up shoe tracker against listings that omit the closure wording', () => {
+    const puma = tracked({
+      siteKey: 'brands_for_less',
+      title: 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black',
+      brand: 'Puma',
+      currentPriceMinor: 28900,
+      url: 'https://www.brandsforless.com/en-ae/men-fade-nitro-ls-y2k-lace-up-outdoor-shoes-black/2094948/p/',
+      canonicalUrl: 'https://www.brandsforless.com/en-ae/men-fade-nitro-ls-y2k-lace-up-outdoor-shoes-black/2094948/p/'
+    });
+    const products = [
+      listing('namshi', { id: 'namshi', title: 'Fade Nitro Ls Y2K', brand: 'Puma', priceMinor: 29900 }),
+      listing('puma_uae', { id: 'puma', title: 'Fade LS Y2K Sneakers Unisex', brand: 'Puma', priceMinor: 29900 }),
+      listing('amazon_ae', { id: 'amazon', title: 'Fade Nitro™ Y2K Shoes', brand: 'PUMA', priceMinor: 56476 }),
+      listing('amazon_ae', { id: 'other', title: 'Puma Velocity Nitro 3 Running Shoes', brand: 'Puma', priceMinor: 34900 })
+    ];
+    expect(matchTrackedAlternatives(puma, products).map((product) => product.id)).toEqual(['namshi', 'puma', 'amazon']);
+  });
+
+  it('matches a plain shoe tracker against a listing that adds Lace Up', () => {
+    expect(matchTrackedAlternatives(tracked(), [
+      listing('amazon_ae', { id: 'lace-up', title: 'Nike Air Zoom Pegasus 41 Lace Up Running Shoes' })
+    ]).map((product) => product.id)).toEqual(['lace-up']);
   });
 
   it('does not match an accessory tracker against the main device and still matches the accessory itself', () => {

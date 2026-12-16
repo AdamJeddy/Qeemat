@@ -99,6 +99,8 @@ describe('product title tokens', () => {
       'Nike Pegasus 41 Running Hat',
       'Apple Pencil Pro',
       'Apple Pencil Pro Case',
+      'Shoe Laces',
+      'Replacement Shoelaces',
       'Elago Clear designed for AirPods Pro 2 case cover with Strap - Transparent'
     ];
     for (const title of accessories) {
@@ -113,11 +115,19 @@ describe('product title tokens', () => {
       'Apple AirPods Pro 2nd Generation With USB-C MagSafe Case',
       'Samsung 55 inch Crystal UHD 4K Smart TV',
       'Nike Air Zoom Pegasus 41 Running Shoes',
+      'Nike Air Zoom Pegasus 41 Lace Up Running Shoes',
+      'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black',
+      'Men Flyer Lite 3 Lace Up Training Shoes, Black',
+      'Lace Trim Blouse',
       'Sony WH-1000XM5'
     ];
     for (const title of mainProducts) {
       expect(isAccessoryListingTitle(title)).toBe(false);
     }
+  });
+
+  it('strips trademark marks attached to model words', () => {
+    expect(normalizeProductTokens('Fade Nitro™ Y2K Shoes')).toEqual(['fade', 'nitro', 'y2k', 'shoes']);
   });
 
   it('keeps accessory kinds compatible while separating different add-ons', () => {
@@ -131,10 +141,14 @@ describe('product title tokens', () => {
     expect(accessoryKinds('Nike Pegasus 41 Running Socks')).toEqual(['socks']);
     expect(accessoryKinds('Nike Pegasus 41 Running Hat')).toEqual(['hat']);
     expect(accessoryKinds('Replacement Ear Tips for AirPods Pro 2')).toEqual(['tips']);
+    expect(accessoryKinds('Shoe Laces')).toEqual(['laces']);
     expect(sameAccessoryIntent('Apple Pencil Pro', 'Apple Pencil Pro Stylus')).toBe(true);
     expect(sameAccessoryIntent('Apple Pencil Pro', 'Apple Pencil Pro Case')).toBe(false);
     expect(sameAccessoryIntent('Apple Watch Series 10 with Sport Band', 'Apple Watch Series 10')).toBe(true);
     expect(sameAccessoryIntent('Apple Watch Series 10', 'Apple Watch Series 10 Sport Band')).toBe(false);
+    expect(sameAccessoryIntent('Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black', 'Fade Nitro Ls Y2K')).toBe(true);
+    expect(sameAccessoryIntent('Nike Pegasus 41 Running Shoes', 'Nike Pegasus 41 Lace Up Running Shoes')).toBe(true);
+    expect(sameAccessoryIntent('Shoe Laces', 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black')).toBe(false);
   });
 
   it('extracts explicit colour and gender constraints for claim caution', () => {

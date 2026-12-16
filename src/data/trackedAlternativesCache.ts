@@ -5,7 +5,7 @@ import type { DiscoveryProduct } from '../domain/types';
 
 export const TRACKED_ALTERNATIVES_CACHE_KEY = 'qeemat.tracked.alternatives.v1';
 /** Bump when matcher/claim semantics change so old snapshots are ignored. */
-export const TRACKED_ALTERNATIVES_CACHE_VERSION = 2;
+export const TRACKED_ALTERNATIVES_CACHE_VERSION = 3;
 /** Snapshots older than this are ignored completely. */
 export const TRACKED_ALTERNATIVES_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Saved snapshots older than this stay visible but cannot support claims. */

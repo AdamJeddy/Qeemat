@@ -33,7 +33,7 @@ jest.mock('./src/data/trackedAlternativesCache', () => ({
   ...jest.requireActual('./src/data/trackedAlternativesCache'),
   getTrackedAlternativesSnapshot: jest.fn(),
   saveTrackedAlternativesSnapshot: jest.fn(),
-  TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
+  TRACKED_ALTERNATIVES_CACHE_VERSION: 3,
   TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS: 24 * 60 * 60 * 1000,
   TRACKED_ALTERNATIVES_CACHE_KEY: 'qeemat.tracked.alternatives.v1'
 }));
@@ -736,7 +736,7 @@ describe('DetailScreen', () => {
     };
     mockGetProductWithSnapshots.mockResolvedValueOnce({ product, snapshots: [] });
     mockGetTrackedAlternativesSnapshot.mockResolvedValueOnce({
-      version: 2,
+      version: 3,
       query: 'Nike air zoom pegasus 41',
       title: product.title,
       brand: 'Nike',

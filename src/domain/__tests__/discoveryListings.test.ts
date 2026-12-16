@@ -25,6 +25,15 @@ describe('retailer listing extraction', () => {
     const html = '<div id="acsProductBlockV1-0" data-asin="B0DN6Q5MWG"><a href="/dp/B0DN6Q5MWG"><img alt="Diapers Size 4" src="https://images.example/diapers.jpg"></a><span class="a-price" data-a-size="l"><span class="a-offscreen">AED 21.93</span></span></div><div data-asin="B0DN6Q5MWH"><img alt="No price" src="https://images.example/other.jpg"></div>';
     expect(parseDiscoveryListing(html, source('amazon_ae'), observedAt)).toEqual([expect.objectContaining({ title: 'Diapers Size 4', priceMinor: 2193, imageUrl: 'https://images.example/diapers.jpg', url: 'https://www.amazon.ae/dp/B0DN6Q5MWG' })]);
   });
+  it('reads the brand h2 and title h2 from an Amazon search card instead of returning only the brand', () => {
+    const html = '<div data-asin="B0GP1Y3BPW"><a href="/dp/B0GP1Y3BPW"><img class="s-image" alt="PUMA Fade Nitro™ Y2K Shoes" src="https://images.example/fade.jpg"></a><h2 class="a-size-mini s-line-clamp-1"><span>PUMA</span></h2><h2 aria-label="Fade Nitro™ Y2K Shoes" class="a-size-small s-line-clamp-2"><span>Fade Nitro™ Y2K Shoes</span></h2><span class="a-price"><span class="a-offscreen">AED 564.76</span></span></div>';
+    expect(parseDiscoveryListing(html, source('amazon_ae'), observedAt)).toEqual([expect.objectContaining({
+      title: 'Fade Nitro™ Y2K Shoes',
+      brand: 'PUMA',
+      priceMinor: 56476,
+      url: 'https://www.amazon.ae/dp/B0GP1Y3BPW'
+    })]);
+  });
   it('reads a department carousel selling price without substituting its old list price', () => {
     const html = '<li class="a-carousel-card dcl-carousel-element"><div data-csa-c-item-type="asin"><a href="/book/dp/1915381061?ref=example"><img alt="" src="https://images.example/book.jpg"><span class="dcl-product-label"><span>Example book</span></span><span class="a-price dcl-product-price-new"><span class="a-offscreen">AED 112.03</span></span><span class="a-price a-text-price dcl-product-price-old"><span class="a-offscreen">AED 146.94</span></span></a></div></li>';
     expect(parseDiscoveryListing(html, source('amazon_ae'), observedAt)).toEqual([expect.objectContaining({ title: 'Example book', priceMinor: 11203 })]);
