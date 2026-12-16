@@ -13,7 +13,8 @@ export { WATCHED_LIST_SOURCES } from './watchedListSources';
 export type { WatchedListExample, WatchedListExampleKind, WatchedListSource } from './watchedListSources';
 
 export const MAX_WATCHED_LINKS = 8;
-export const MAX_WATCHED_LINK_PRODUCTS = 120;
+/** Up to two provider-feed pages (2 × 100) can be merged for watched lists. */
+export const MAX_WATCHED_LINK_PRODUCTS = 240;
 export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
 export const DEFAULT_WATCHED_LIST_SITE_KEY: SiteKey = 'brands_for_less';
 
@@ -59,6 +60,12 @@ export type WatchedLink = {
    * acknowledging the unread dot.
    */
   newAcknowledgedAt?: string;
+  /**
+   * Per-list notification preference for newly found products. Undefined or
+   * true sends Android notifications; false keeps NEW badges/unread state and
+   * Activity events but skips the local system notification.
+   */
+  notifyNewProducts?: boolean;
 };
 
 export type WatchedLinkValidation =
@@ -69,6 +76,8 @@ export type WatchedLinkNotification = {
   title: string;
   message: string;
   notificationId: number;
+  /** Watched list the notification is about; used for the notification tap deep link. */
+  watchedListId?: string;
 };
 
 export class WatchedLinkCheckError extends Error {
@@ -473,19 +482,26 @@ export function watchedListSearchQueryForUrl(normalizedUrl: string, siteKey?: Si
  * endpoint; searches stay on the storefront HTML except AY, whose storefront
  * search is resolved to its WooCommerce Store API search feed.
  */
-export function watchedListRequestUrl(normalizedUrl: string, siteKey: SiteKey): string {
+export function watchedListRequestUrl(normalizedUrl: string, siteKey: SiteKey, page = 1): string {
   const source = getWatchedListSource(siteKey);
   if (!source) {
     return normalizedUrl;
   }
   const parsed = parseLink(normalizedUrl);
   const searchQuery = parsed ? watchedSearchQuery(parsed, source) : undefined;
-  if (searchQuery) {
-    return source.siteKey === 'ay_accessories'
+  const base = searchQuery
+    ? (source.siteKey === 'ay_accessories'
       ? `https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=20&search=${encodeURIComponent(searchQuery)}`
-      : normalizedUrl;
+      : normalizedUrl)
+    : source.fetchMode === 'api' && source.fetchUrl ? source.fetchUrl(normalizedUrl) : normalizedUrl;
+  // Provider feeds (Shopify products.json, Woo Store API) accept `page=N`.
+  // Storefront HTML searches are not paginated here; their parser reads the
+  // returned page only.
+  const paginatedApi = source.fetchMode === 'api' && base !== normalizedUrl && !(searchQuery && source.siteKey !== 'ay_accessories');
+  if (page <= 1 || !paginatedApi) {
+    return base;
   }
-  return source.fetchMode === 'api' && source.fetchUrl ? source.fetchUrl(normalizedUrl) : normalizedUrl;
+  return `${base}${base.includes('?') ? '&' : '?'}page=${Math.floor(page)}`;
 }
 
 function isBlockedPage(html: string): boolean {
@@ -502,6 +518,27 @@ function isBlockedPage(html: string): boolean {
 function isChallengePage(html: string): boolean {
   return isBlockedPage(html) ||
     /reference&#|access denied|robot check|id=["']captchacharacters["']|\/errors\/validateCaptcha|verify (?:that )?you are (?:a )?human|request blocked|datadome/i.test(html);
+}
+
+/**
+ * Android WebView renders JSON responses as `<pre>{...}</pre>`. Provider feeds
+ * that fall back to the WebView must be unwrapped back to JSON before parsing.
+ */
+function unwrapProviderJsonHtml(html: string): string {
+  const trimmed = html.trim();
+  if (!/^<(?:html|pre)[\s>]/i.test(trimmed)) {
+    return html;
+  }
+  const match = /<pre\b[^>]*>([\s\S]*?)<\/pre>/i.exec(trimmed);
+  if (!match) {
+    return html;
+  }
+  return match[1]
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 function isExplicitEmptyListing(html: string): boolean {
@@ -571,8 +608,9 @@ export function parseWatchedLinkHtml(
   const searchQuery = parsedLink && sourceConfig.siteKey !== 'brands_for_less'
     ? watchedSearchQuery(parsedLink, sourceConfig)
     : undefined;
+  const payload = sourceConfig.provider === 'html' ? html : unwrapProviderJsonHtml(html);
   if (searchQuery) {
-    return parseWatchedSearchHtml(html, link, sourceConfig, searchQuery, observedAt);
+    return parseWatchedSearchHtml(payload, link, sourceConfig, searchQuery, observedAt);
   }
 
   if (sourceConfig.siteKey !== 'brands_for_less') {
@@ -586,7 +624,7 @@ export function parseWatchedLinkHtml(
     };
     let products: ReturnType<typeof parseDiscoveryListing>;
     try {
-      products = parseDiscoveryListing(html, source, observedAt);
+      products = parseDiscoveryListing(payload, source, observedAt);
     } catch {
       throw new WatchedLinkCheckError(`Qeemat could not read products from this ${sourceConfig.shortName} link. Try again later.`);
     }
@@ -595,7 +633,7 @@ export function parseWatchedLinkHtml(
     // parser's legacy formats. Reuse the rendered-markup reader before giving up.
     if (!products.length) {
       try {
-        products = parseRenderedSearch(html, sourceConfig.siteKey, observedAt) ?? [];
+        products = parseRenderedSearch(payload, sourceConfig.siteKey, observedAt) ?? [];
       } catch {
         products = [];
       }
@@ -609,10 +647,10 @@ export function parseWatchedLinkHtml(
         // listing (e.g. a WooCommerce category that currently has no products).
         return [];
       }
-      if (isChallengePage(html)) {
+      if (isChallengePage(payload)) {
         throw new WatchedLinkCheckError(`${sourceConfig.displayName} showed a security challenge instead of the listing. Try again later.`);
       }
-      if (isExplicitEmptyListing(html)) {
+      if (isExplicitEmptyListing(payload)) {
         return [];
       }
       throw new WatchedLinkCheckError(`Qeemat could not read products from this ${sourceConfig.shortName} link. Try again later.`);
@@ -712,8 +750,14 @@ export function notificationForWatchedLink(
   return {
     title: count === 1 ? `New ${source.notificationLabel} product` : `${count} new ${source.notificationLabel} products`,
     message: `${link.label}: ${detail}`.slice(0, 180),
-    notificationId: watchedLinkNotificationId(link.id)
+    notificationId: watchedLinkNotificationId(link.id),
+    watchedListId: link.id
   };
+}
+
+/** Per-list new-product notifications default to on; only an explicit false mutes them. */
+export function areWatchedLinkNotificationsEnabled(link: Pick<WatchedLink, 'notifyNewProducts'>): boolean {
+  return link.notifyNewProducts !== false;
 }
 
 type WatchedLinkNewInput = Pick<WatchedLink, 'newProductIds'> & { ignoredProductIds?: string[] };

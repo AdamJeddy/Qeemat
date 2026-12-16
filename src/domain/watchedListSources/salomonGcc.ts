@@ -36,6 +36,7 @@ const source: WatchedListSource = {
     }
     return `https://salomongcc.com/collections/${match[2].toLowerCase()}/products.json?limit=100`;
   },
+  pagination: { maxPages: 2 },
   examples: [
     { kind: 'category', label: 'Shoes', url: 'https://salomongcc.com/collections/salomon-shoes' },
     { kind: 'sale', label: 'Sale', url: 'https://salomongcc.com/collections/sale' },

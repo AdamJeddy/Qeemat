@@ -21,6 +21,7 @@ import { normalizeFolderName, uniqueOrganizationNames } from '../domain/organiza
 import { activityForCheck } from '../domain/checkActivity';
 import { clearTrackedAlternativesCache, deleteTrackedAlternativesSnapshots } from './trackedAlternativesCache';
 import { clearWatchedLinks } from './watchedLinks';
+import { clearWatchedListActivity } from './watchedActivity';
 
 const STORE_KEY = 'qeemat.local-store.v1';
 
@@ -306,6 +307,7 @@ export async function deleteAllLocalData(): Promise<void> {
     await writeStore(EMPTY_STORE);
     await clearTrackedAlternativesCache().catch(() => undefined);
     await clearWatchedLinks().catch(() => undefined);
+    await clearWatchedListActivity().catch(() => undefined);
   });
 }
 

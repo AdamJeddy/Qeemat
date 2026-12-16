@@ -16,7 +16,8 @@ import {
   markWatchedLinksSeen,
   removeWatchedLink,
   restoreWatchedLinkProduct,
-  saveWatchedLink
+  saveWatchedLink,
+  setWatchedLinkNotifications
 } from '../watchedLinks';
 import {
   MAX_IGNORED_WATCHED_PRODUCTS,
@@ -520,4 +521,22 @@ test('recovers from corrupt storage and drops malformed entries', async () => {
     newProductIds: ['brands_for_less:1']
   }));
   expect(stored[0].newAcknowledgedAt).toBeUndefined();
+});
+
+test('persists the per-list new-product notification preference and defaults old records to on', async () => {
+  const link = await addExample(125);
+  expect(link.notifyNewProducts).toBeUndefined();
+
+  expect((await setWatchedLinkNotifications(link.id, false))?.notifyNewProducts).toBe(false);
+  expect((await getWatchedLink(link.id))?.notifyNewProducts).toBe(false);
+  expect((await listWatchedLinks())[0].notifyNewProducts).toBe(false);
+
+  expect((await setWatchedLinkNotifications(link.id, true))?.notifyNewProducts).toBe(true);
+  expect((await getWatchedLink(link.id))?.notifyNewProducts).toBe(true);
+  expect(await setWatchedLinkNotifications('missing-list', false)).toBeUndefined();
+
+  // Legacy records with no preference stay on (undefined is treated as enabled).
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([{ url: exampleUrl, createdAt: t09 }]));
+  const [legacy] = await listWatchedLinks();
+  expect(legacy.notifyNewProducts).toBeUndefined();
 });

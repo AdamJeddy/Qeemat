@@ -1,11 +1,14 @@
 import { listWatchedLinks, saveWatchedLink } from '../data/watchedLinks';
+import { recordWatchedListActivity } from '../data/watchedActivity';
 import { fetchDiscoveryHtmlViaWebView } from './discoveryCatalog';
-import { notifyLocalAlert } from './notifications';
+import { notifyWatchedListAlert } from './notifications';
 import {
   WatchedLink,
   WatchedLinkNotification,
   WatchedLinkProduct,
+  MAX_WATCHED_LINK_PRODUCTS,
   applyWatchedLinkCheck,
+  areWatchedLinkNotificationsEnabled,
   getWatchedListSource,
   markWatchedLinkFailed,
   notificationForWatchedLink,
@@ -13,11 +16,20 @@ import {
   watchedListRequestUrl,
   watchedListSearchQueryForUrl
 } from './watchedLinks';
-import type { SiteKey } from './types';
+import type { WatchedListActivityEvent } from './watchedActivity';
+import type { SiteKey, SnapshotSource } from './types';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
-/** One link per scheduled refresh keeps the check inside the Android headless budget. */
-export const WATCHED_LINK_BACKGROUND_LIMIT = 1;
+/**
+ * Dedicated watched-list refresh: two due lists per 3-hourly run. With the
+ * maximum 8 lists and a 6-hour due interval, every list is checked at least
+ * once a day (usually every 6–12 hours) while staying inside the headless
+ * 300-second budget.
+ */
+export const WATCHED_LINK_BACKGROUND_LIMIT = 2;
+export const WATCHED_LINK_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** Stop starting new list checks after this much wall clock; an in-flight one may finish. */
+export const WATCHED_LINK_BACKGROUND_BUDGET_MS = 180_000;
 
 type FetchResponse = {
   ok: boolean;
@@ -36,6 +48,10 @@ export type WatchedLinkCheckDependencies = {
   notifier?: (notification: WatchedLinkNotification) => Promise<boolean>;
   saveLink?: (link: WatchedLink) => Promise<void>;
   listLinks?: () => Promise<WatchedLink[]>;
+  recordActivity?: (event: Omit<WatchedListActivityEvent, 'id'>) => Promise<unknown>;
+  activitySource?: SnapshotSource;
+  /** Optional page fetcher for API pagination tests; receives the storefront URL and 1-based page. */
+  fetchPageHtml?: (url: string, page: number) => Promise<string | null>;
 };
 
 export type WatchedLinkCheckResult =
@@ -69,10 +85,12 @@ export async function fetchWatchedLinkHtml(
     fetcher?: WatchedLinkFetcher;
     timeoutMs?: number;
     mode?: 'webview' | 'http';
+    /** Use `url` verbatim (already resolved provider page URL) instead of mapping it again. */
+    rawUrl?: boolean;
   } = {}
 ): Promise<string | null> {
   const source = getWatchedListSource(options.siteKey);
-  const requestUrl = options.siteKey ? watchedListRequestUrl(url, options.siteKey) : url;
+  const requestUrl = options.siteKey && !options.rawUrl ? watchedListRequestUrl(url, options.siteKey) : url;
   const webViewFirst = options.mode === 'webview' || (options.mode !== 'http' && (!options.siteKey || source?.fetchMode === 'webview_first'));
   if (webViewFirst) {
     const webView = options.webView ?? fetchDiscoveryHtmlViaWebView;
@@ -119,7 +137,9 @@ export async function checkWatchedLink(
   const now = dependencies.now ?? (() => new Date().toISOString());
   const saveLink = dependencies.saveLink ?? saveWatchedLink;
   const notify = dependencies.notifier ?? ((notification: WatchedLinkNotification) =>
-    notifyLocalAlert(notification.title, notification.message, notification.notificationId));
+    notification.watchedListId
+      ? notifyWatchedListAlert(notification.title, notification.message, notification.notificationId, notification.watchedListId)
+      : Promise.resolve(false));
   const checkedAt = now();
 
   let products: WatchedLinkProduct[] | undefined;
@@ -140,15 +160,15 @@ export async function checkWatchedLink(
     }
   } else {
     const source = getWatchedListSource(link.siteKey);
-    const searchQuery = watchedListSearchQueryForUrl(link.url, link.siteKey);
     // webview_first: one adaptive attempt (native browser, then HTTP).
-    // api listing: JSON endpoint only. Everything else: HTTP, then a native
-    // WebView retry when the HTTP body could not be parsed (challenge/JS page).
+    // api listings: HTTP JSON endpoint first, then the native WebView when the
+    // host rejects/limits HTTP (Cloudflare 429 on Decathlon/Salomon); WebView
+    // JSON responses arrive wrapped in <pre> and are unwrapped by the parser.
+    // Everything else: HTTP, then a native WebView retry when the HTTP body
+    // could not be parsed (challenge/JS page).
     const strategies: Array<'http' | 'webview' | undefined> = source?.fetchMode === 'webview_first'
       ? [undefined]
-      : source?.fetchMode === 'api' && (!searchQuery || source.siteKey === 'ay_accessories')
-        ? ['http']
-        : ['http', 'webview'];
+      : ['http', 'webview'];
     for (const strategy of strategies) {
       let html: string | null = null;
       try {
@@ -167,6 +187,64 @@ export async function checkWatchedLink(
       }
     }
   }
+  if (products) {
+    const source = getWatchedListSource(link.siteKey);
+    const searchQuery = watchedListSearchQueryForUrl(link.url, link.siteKey);
+    // Provider feeds expose deterministic `page=N` pages. Storefront HTML
+    // listings/searches remain first-page only; pagination is skipped there.
+    const maxPages = source?.fetchMode === 'api' && source.pagination && (!searchQuery || source.siteKey === 'ay_accessories')
+      ? Math.max(1, Math.min(source.pagination.maxPages, 4))
+      : 1;
+    for (let page = 2; page <= maxPages; page += 1) {
+      let pageHtml: string | null = null;
+      const pageUrl = watchedListRequestUrl(link.url, link.siteKey, page);
+      try {
+        if (dependencies.fetchPageHtml) {
+          pageHtml = await dependencies.fetchPageHtml(link.url, page);
+        } else {
+          pageHtml = await fetchWatchedLinkHtml(pageUrl, {
+            siteKey: link.siteKey,
+            mode: 'http',
+            rawUrl: true
+          });
+          if (pageHtml === null && source?.fetchMode === 'api') {
+            pageHtml = await fetchWatchedLinkHtml(pageUrl, {
+              siteKey: link.siteKey,
+              mode: 'webview',
+              rawUrl: true
+            });
+          }
+        }
+      } catch {
+        pageHtml = null;
+      }
+      if (pageHtml === null) {
+        products = undefined;
+        failureMessage = `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
+        break;
+      }
+      let pageProducts: WatchedLinkProduct[];
+      try {
+        pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
+      } catch (error) {
+        products = undefined;
+        failureMessage = messageFor(error, `Could not read page ${page} of this listing. Try again later.`);
+        break;
+      }
+      if (!pageProducts.length) {
+        break;
+      }
+      const seen: Set<string> = new Set(products.map((product) => product.id));
+      const additions: WatchedLinkProduct[] = pageProducts.filter((product) => !seen.has(product.id));
+      if (!additions.length) {
+        break;
+      }
+      products = [...products, ...additions].slice(0, MAX_WATCHED_LINK_PRODUCTS);
+      if (products.length >= MAX_WATCHED_LINK_PRODUCTS) {
+        break;
+      }
+    }
+  }
   if (!products) {
     const message = failureMessage;
     const failed = markWatchedLinkFailed(link, checkedAt, message);
@@ -177,8 +255,31 @@ export async function checkWatchedLink(
   const outcome = applyWatchedLinkCheck(link, products, checkedAt);
   await saveLink(outcome.link);
 
+  // Activity records each new-product discovery (never baseline or no-new
+  // checks) independently of whether the per-list notification is muted.
+  if (!outcome.firstCheck && outcome.newProducts.length) {
+    const first = outcome.newProducts[0];
+    const recordActivity = dependencies.recordActivity ?? recordWatchedListActivity;
+    try {
+      await recordActivity({
+        watchedLinkId: outcome.link.id,
+        listLabel: outcome.link.label,
+        siteKey: outcome.link.siteKey,
+        newProductCount: outcome.newProducts.length,
+        firstNewProductTitle: first.title,
+        firstNewProductImageUrl: first.imageUrl,
+        firstNewProductPriceMinor: first.priceMinor,
+        firstNewProductCurrency: first.currency,
+        source: dependencies.activitySource ?? 'background',
+        checkedAt: outcome.link.lastCheckedAt ?? checkedAt
+      });
+    } catch {
+      // Activity is best-effort; a storage failure must never fail the check.
+    }
+  }
+
   let notified = false;
-  if (outcome.newProducts.length) {
+  if (outcome.newProducts.length && areWatchedLinkNotificationsEnabled(outcome.link)) {
     const notification = notificationForWatchedLink(outcome.link, outcome.newProducts);
     if (notification) {
       notified = await notify(notification).catch(() => false);
@@ -212,24 +313,105 @@ export async function checkWatchedLinkNow(
   }
   return checkWatchedLink(link, {
     ...dependencies,
-    notifier: async () => false
+    notifier: async () => false,
+    activitySource: dependencies.activitySource ?? 'manual_single'
   });
 }
 
 /**
- * Background refresh: check the oldest link first, bounded to one link by
- * default so the discovery headless task stays inside its native budget.
+ * Foreground "Check all lists": sequentially checks every saved watched list,
+ * suppresses OS notifications (the user is already in the app), records new
+ * items/flags and reports honest per-list failures. New-product Activity events
+ * are source `manual_batch`.
+ */
+export type WatchedLinksBatchResult = {
+  total: number;
+  checked: number;
+  failed: number;
+  newProducts: number;
+  results: WatchedLinkCheckResult[];
+};
+
+export async function checkAllWatchedLinksInForeground(
+  options: WatchedLinkCheckDependencies & { onProgress?: (done: number, total: number) => void } = {}
+): Promise<WatchedLinksBatchResult> {
+  const { onProgress, ...dependencies } = options;
+  const listLinks = dependencies.listLinks ?? listWatchedLinks;
+  const links = await listLinks().catch(() => []);
+  const results: WatchedLinkCheckResult[] = [];
+  let newProducts = 0;
+  onProgress?.(0, links.length);
+  for (let index = 0; index < links.length; index += 1) {
+    onProgress?.(index, links.length);
+    try {
+      const result = await checkWatchedLink(links[index], {
+        ...dependencies,
+        notifier: async () => false,
+        activitySource: dependencies.activitySource ?? 'manual_batch'
+      });
+      results.push(result);
+      if (result.ok) {
+        newProducts += result.newProducts.length;
+      }
+    } catch (error) {
+      results.push({ ok: false, link: links[index], message: messageFor(error, 'Watched link check failed.') });
+    }
+  }
+  onProgress?.(links.length, links.length);
+  return {
+    total: links.length,
+    checked: results.length,
+    failed: results.filter((result) => !result.ok).length,
+    newProducts,
+    results
+  };
+}
+
+function isWatchedLinkDue(link: WatchedLink, nowMs: number, minAgeMs = WATCHED_LINK_REFRESH_INTERVAL_MS): boolean {
+  if (!link.lastCheckedAt) {
+    return true;
+  }
+  const checkedAt = Date.parse(link.lastCheckedAt);
+  return !Number.isFinite(checkedAt) || nowMs - checkedAt >= minAgeMs;
+}
+
+/** Whether a dedicated background run would check any list right now. */
+export async function hasDueWatchedListChecks(
+  nowMs: number = Date.now(),
+  options: { listLinks?: () => Promise<WatchedLink[]>; minAgeMs?: number } = {}
+): Promise<boolean> {
+  const links = await (options.listLinks ?? listWatchedLinks)().catch(() => [] as WatchedLink[]);
+  return links.some((link) => isWatchedLinkDue(link, nowMs, options.minAgeMs));
+}
+
+/**
+ * Dedicated background refresh: due lists only, oldest/never-checked first,
+ * at most `limit` (default 2) per run and no new starts after `budgetMs`.
+ * Discovery no longer piggybacks a watched-list check.
  */
 export async function checkWatchedLinksInBackground(
-  options: WatchedLinkCheckDependencies & { limit?: number } = {}
+  options: WatchedLinkCheckDependencies & {
+    limit?: number;
+    dueOnly?: boolean;
+    minAgeMs?: number;
+    nowMs?: number;
+    budgetMs?: number;
+    clock?: () => number;
+  } = {}
 ): Promise<WatchedLinkCheckResult[]> {
   const listLinks = options.listLinks ?? listWatchedLinks;
   const links = await listLinks().catch(() => []);
   if (!links.length) {
     return [];
   }
-  const limit = Math.max(1, Math.min(options.limit ?? WATCHED_LINK_BACKGROUND_LIMIT, links.length));
-  const picked = [...links]
+  const nowMs = options.nowMs ?? Date.now();
+  const minAgeMs = options.minAgeMs ?? WATCHED_LINK_REFRESH_INTERVAL_MS;
+  const eligible = options.dueOnly ? links.filter((link) => isWatchedLinkDue(link, nowMs, minAgeMs)) : links;
+  if (!eligible.length) {
+    return [];
+  }
+  const limit = Math.max(1, Math.min(options.limit ?? WATCHED_LINK_BACKGROUND_LIMIT, eligible.length));
+  const picked = [...eligible]
     .sort((left, right) => {
       const leftChecked = left.lastCheckedAt ?? '';
       const rightChecked = right.lastCheckedAt ?? '';
@@ -240,8 +422,16 @@ export async function checkWatchedLinksInBackground(
     })
     .slice(0, limit);
 
+  const clock = options.clock ?? Date.now;
+  const budgetMs = options.budgetMs ?? WATCHED_LINK_BACKGROUND_BUDGET_MS;
+  const startedAt = clock();
   const results: WatchedLinkCheckResult[] = [];
   for (const link of picked) {
+    // Always finish an in-flight check, but do not start another once the
+    // budget is spent; the next scheduled run picks remaining due lists.
+    if (results.length > 0 && clock() - startedAt >= budgetMs) {
+      break;
+    }
     try {
       results.push(await checkWatchedLink(link, options));
     } catch (error) {

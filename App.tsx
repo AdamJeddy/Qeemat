@@ -115,13 +115,15 @@ import {
   isDiscoveryFeedSnapshotUsable,
   saveDiscoveryFeedSnapshot
 } from './src/data/discoveryFeedSnapshot';
-import { addWatchedLink, ignoreWatchedLinkProduct, listWatchedLinks, markWatchedLinkSeen, removeWatchedLink, restoreWatchedLinkProduct } from './src/data/watchedLinks';
+import { addWatchedLink, ignoreWatchedLinkProduct, listWatchedLinks, markWatchedLinkSeen, removeWatchedLink, restoreWatchedLinkProduct, setWatchedLinkNotifications } from './src/data/watchedLinks';
+import { listWatchedListActivity } from './src/data/watchedActivity';
+import type { WatchedListActivityEvent } from './src/domain/watchedActivity';
 import { recordDefaultExploreSources, recordSeenExploreSources } from './src/data/discoveryWatch';
-import { runBackgroundCheckOnce, scheduleBackgroundChecks, scheduleUpdateChecks, scheduleDiscoveryChecks, checkBatteryOptimizationExempt, requestBatteryOptimizationExemption, openAppSystemSettings } from './src/domain/backgroundScheduler';
+import { runBackgroundCheckOnce, runWatchedListCheckOnce, scheduleBackgroundChecks, scheduleWatchedListChecks, scheduleUpdateChecks, scheduleDiscoveryChecks, checkBatteryOptimizationExempt, requestBatteryOptimizationExemption, openAppSystemSettings } from './src/domain/backgroundScheduler';
 import { checkAllActiveProducts, checkProductById, hasDueBackgroundChecks } from './src/domain/checker';
 import { availableCheckPreferences, formatRelativeTime, formatSnapshotTime } from './src/domain/dates';
 import { getOnboardingState, markOnboardingCompleted } from './src/domain/onboarding';
-import { ensureNotificationPermission, openNotificationSettings } from './src/domain/notifications';
+import { addWatchedListTargetListener, consumeWatchedListTarget, ensureNotificationPermission, getInitialWatchedListTarget, openNotificationSettings } from './src/domain/notifications';
 import { fetchAndParseProduct } from './src/domain/parser';
 import { calculatePriceInsights } from './src/domain/priceInsights';
 import { formatPrice, parseTargetPriceInput } from './src/domain/price';
@@ -181,8 +183,9 @@ import {
   WatchedProductSort,
   WATCHED_LIST_SOURCES
 } from './src/domain/watchedLinks';
-import { checkWatchedLinkNow } from './src/domain/watchedLinksChecker';
+import { checkAllWatchedLinksInForeground, checkWatchedLinkNow, hasDueWatchedListChecks } from './src/domain/watchedLinksChecker';
 import { productImageSource } from './src/domain/imageRequests';
+import { getWatchedListBackgroundStatus, markWatchedListSchedule, WatchedListBackgroundStatus } from './src/domain/watchedListBackgroundStatus';
 
 type TabKey = 'watchlist' | 'opportunities' | 'activity' | 'settings';
 type Route =
@@ -270,6 +273,9 @@ export default function App() {
 
       await scheduleUpdateChecks().catch(() => false);
       await scheduleDiscoveryChecks().catch(() => false);
+      if (await scheduleWatchedListChecks().catch(() => false)) {
+        await markWatchedListSchedule().catch(() => undefined);
+      }
       const scheduled = await scheduleBackgroundChecks().catch(() => false);
       if (scheduled) {
         await markBackgroundSchedule();
@@ -278,6 +284,11 @@ export default function App() {
       // opened so a delayed or skipped background run does not lose a day.
       if (await hasDueBackgroundChecks().catch(() => false)) {
         await runBackgroundCheckOnce().catch(() => false);
+      }
+      // Dedicated watched-list task is separate from discovery; catch up any
+      // due lists immediately when the app opens.
+      if (await hasDueWatchedListChecks().catch(() => false)) {
+        await runWatchedListCheckOnce().catch(() => false);
       }
     })().finally(() => {
       if (active) {
@@ -298,6 +309,10 @@ export default function App() {
       const due = await hasDueBackgroundChecks().catch(() => false);
       if (active && due) {
         await runBackgroundCheckOnce().catch(() => false);
+      }
+      const listsDue = await hasDueWatchedListChecks().catch(() => false);
+      if (active && listsDue) {
+        await runWatchedListCheckOnce().catch(() => false);
       }
     };
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -392,6 +407,36 @@ export default function App() {
     const subscription = new NativeEventEmitter(shareModule).addListener('qeematShareReceived', openSharedProduct);
 
     return () => subscription.remove();
+  }, []);
+
+  // Watched-list notifications open that exact list. Cold starts read the
+  // launch-intent extra; warm taps arrive as an event (or are consumed when
+  // the app returns to the foreground if the event was missed).
+  useEffect(() => {
+    const openWatchedListTarget = (watchedListId: string) => {
+      setRoute({ name: 'watchedList', id: watchedListId });
+    };
+    getInitialWatchedListTarget()
+      .then((watchedListId) => { if (watchedListId) { openWatchedListTarget(watchedListId); } })
+      .catch(() => undefined);
+    const subscription = addWatchedListTargetListener((watchedListId) => {
+      openWatchedListTarget(watchedListId);
+      consumeWatchedListTarget().catch(() => undefined);
+    });
+    let appState = AppState.currentState;
+    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+      const returningToForeground = appState !== 'active' && nextState === 'active';
+      appState = nextState;
+      if (returningToForeground) {
+        consumeWatchedListTarget()
+          .then((watchedListId) => { if (watchedListId) { openWatchedListTarget(watchedListId); } })
+          .catch(() => undefined);
+      }
+    });
+    return () => {
+      subscription.remove();
+      appStateSubscription.remove();
+    };
   }, []);
 
   if (!ready) {
@@ -865,6 +910,9 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [checkingAll, setCheckingAll] = useState(false);
+  const [checkingLists, setCheckingLists] = useState(false);
+  const [listProgress, setListProgress] = useState<{ done: number; total: number }>();
+  const [watchedCheckNotice, setWatchedCheckNotice] = useState<string>();
   const [storeFilters, setStoreFilters] = useState<SiteKey[]>([]);
   const [folderFilter, setFolderFilter] = useState<string | undefined>();
   const [sort, setSort] = useState<WatchlistSort>('recently_updated');
@@ -876,6 +924,12 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddChooser, setShowAddChooser] = useState(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const loadProducts = useCallback(async () => {
     const [items, links] = await Promise.all([
@@ -898,7 +952,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   }
 
   async function recheckAllPrices() {
-    if (!products.length) {
+    if (!products.length || checkingLists) {
       return;
     }
 
@@ -910,6 +964,43 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
       Alert.alert('Recheck failed', 'Qeemat could not recheck all prices right now.');
     } finally {
       setCheckingAll(false);
+    }
+  }
+
+  async function checkAllWatchedLists() {
+    if (checkingLists || checkingAll || !watchedLinks.length) {
+      return;
+    }
+    setCheckingLists(true);
+    setWatchedCheckNotice(undefined);
+    setListProgress({ done: 0, total: watchedLinks.length });
+    try {
+      const result = await checkAllWatchedLinksInForeground({
+        onProgress: (done, total) => {
+          if (mounted.current) { setListProgress({ done, total }); }
+        }
+      });
+      await loadProducts();
+      if (!mounted.current) { return; }
+      const newLabel = result.newProducts
+        ? ` ${result.newProducts} new ${result.newProducts === 1 ? 'product' : 'products'} found.`
+        : '';
+      if (!result.total) {
+        setWatchedCheckNotice('No watched lists to check.');
+      } else if (result.failed) {
+        setWatchedCheckNotice(`Checked ${result.total} ${result.total === 1 ? 'list' : 'lists'}; ${result.failed} could not be read.${newLabel}`);
+      } else {
+        setWatchedCheckNotice(`Checked ${result.checked} ${result.checked === 1 ? 'list' : 'lists'} with no errors.${newLabel}`);
+      }
+    } catch {
+      if (mounted.current) {
+        setWatchedCheckNotice('Qeemat could not check all watched lists right now.');
+      }
+    } finally {
+      if (mounted.current) {
+        setCheckingLists(false);
+        setListProgress(undefined);
+      }
     }
   }
 
@@ -1161,11 +1252,34 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           <Archive size={18} color={showArchived ? colors.surface : colors.primary} />
         </Pressable>
         <View style={styles.flex} />
-        {selectedProductIds.size === 0 ? <Pressable accessibilityRole="button" accessibilityLabel="Recheck all prices" accessibilityState={{ disabled: !products.length || loading || checkingAll }} disabled={!products.length || loading || checkingAll} onPress={recheckAllPrices} style={({ pressed }) => [styles.watchlistRecheck, (!products.length || loading || checkingAll) && styles.watchlistRecheckDisabled, pressed && styles.storeFilterButtonPressed]}>
+        {selectedProductIds.size === 0 ? <Pressable accessibilityRole="button" accessibilityLabel="Recheck all prices" accessibilityState={{ disabled: !products.length || loading || checkingAll || checkingLists }} disabled={!products.length || loading || checkingAll || checkingLists} onPress={recheckAllPrices} style={({ pressed }) => [styles.watchlistRecheck, (!products.length || loading || checkingAll || checkingLists) && styles.watchlistRecheckDisabled, pressed && styles.storeFilterButtonPressed]}>
           {checkingAll ? <ActivityIndicator size="small" color={colors.primary} /> : <RefreshCcw size={18} color={colors.primary} />}
           <AppText weight="semibold" style={styles.controlsButtonText}>{checkingAll ? 'Checking…' : 'Recheck all'}</AppText>
         </Pressable> : null}
         </View>
+        {watchedLinks.length > 0 && !showArchived && selectedProductIds.size === 0 ? (
+          <View style={styles.watchedListsCheckRow}>
+            <Pressable
+              testID="check-all-watched-lists"
+              accessibilityRole="button"
+              accessibilityLabel={checkingLists && listProgress ? `Checking watched lists, ${listProgress.done} of ${listProgress.total}` : 'Check all watched lists'}
+              accessibilityState={{ disabled: checkingLists || checkingAll || loading || !watchedLinks.length }}
+              disabled={checkingLists || checkingAll || loading || !watchedLinks.length}
+              onPress={checkAllWatchedLists}
+              style={({ pressed }) => [styles.watchlistRecheck, styles.watchedListsCheckButton, (checkingLists || checkingAll || loading) && styles.watchlistRecheckDisabled, pressed && styles.storeFilterButtonPressed]}
+            >
+              {checkingLists ? <ActivityIndicator size="small" color={colors.primary} /> : <RefreshCcw size={17} color={colors.primary} />}
+              <AppText weight="semibold" style={styles.controlsButtonText}>
+                {checkingLists && listProgress ? `Checking lists ${listProgress.done}/${listProgress.total}…` : 'Check all lists'}
+              </AppText>
+            </Pressable>
+          </View>
+        ) : null}
+        {watchedCheckNotice ? (
+          <Surface variant="accent" padding="sm" style={styles.watchedLinksNotice}>
+            <AppText testID="watchlist-watched-check-notice" accessibilityLiveRegion="polite">{watchedCheckNotice}</AppText>
+          </Surface>
+        ) : null}
         {activeControlSummary ? (
           <View style={styles.activeControlsRow}>
             <AppText muted numberOfLines={1} style={styles.activeControlsSummary}>{activeControlSummary}</AppText>
@@ -2548,20 +2662,23 @@ function ActivityScreen({
   onOpenUpdate?: () => void;
 }) {
   const [events, setEvents] = useState<ActivityEvent[]>([]);
+  const [watchedEvents, setWatchedEvents] = useState<WatchedListActivityEvent[]>([]);
   const [products, setProducts] = useState<TrackedProduct[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     (async () => {
-      const [loadedEvents, loadedProducts] = await Promise.all([
+      const [loadedEvents, loadedProducts, loadedWatchedEvents] = await Promise.all([
         listActivityEvents(),
-        listTrackedProducts()
+        listTrackedProducts(),
+        listWatchedListActivity().catch(() => [])
       ]);
       if (!active) {
         return;
       }
       setEvents(loadedEvents);
+      setWatchedEvents(loadedWatchedEvents);
       setProducts(loadedProducts);
       setLoading(false);
     })();
@@ -2583,7 +2700,7 @@ function ActivityScreen({
       <AppText weight="bold" accessibilityRole="header" style={styles.heading}>
         Activity
       </AppText>
-      <AppText muted>Price and stock changes from your watchlist.</AppText>
+      <AppText muted>Price, stock and watched-list updates.</AppText>
       {availableUpdate && onOpenUpdate ? (
         <Pressable
           accessibilityRole="button"
@@ -2601,11 +2718,13 @@ function ActivityScreen({
           <ChevronRight size={18} color={colors.textSoft} />
         </Pressable>
       ) : null}
-      {events.length === 0 ? <EmptyActivity /> : (
+      {events.length === 0 && watchedEvents.length === 0 ? <EmptyActivity /> : (
         <ActivityList
           events={events}
+          watchedEvents={watchedEvents}
           productsById={productsById}
           onOpenProduct={(productId) => navigate({ name: 'detail', id: productId })}
+          onOpenWatchedList={(watchedListId) => navigate({ name: 'watchedList', id: watchedListId })}
         />
       )}
     </ScrollView>
@@ -2913,7 +3032,7 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   );
 }
 
-function WatchedListProductRow({ product, isNew, index, onRemove, siteKey }: { product: WatchedLinkProduct; isNew: boolean; index: number; onRemove: () => void; siteKey?: SiteKey }) {
+function WatchedListProductRow({ product, isNew, index, onRemove, onTrack, siteKey }: { product: WatchedLinkProduct; isNew: boolean; index: number; onRemove: () => void; onTrack?: () => void; siteKey?: SiteKey }) {
   const priceLabel = product.priceMinor !== undefined ? formatPrice(product.priceMinor, product.currency) : 'Price unavailable';
   return (
     <View style={[styles.watchedProductRowWrap, index > 0 && styles.watchedProductDivider]}>
@@ -2941,6 +3060,18 @@ function WatchedListProductRow({ product, isNew, index, onRemove, siteKey }: { p
         </View>
         <ChevronRight size={18} color={colors.textMuted} />
       </Pressable>
+      {isNew && onTrack ? (
+        <Pressable
+          testID={`watched-track-${product.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={`Track ${product.title} as a product`}
+          onPress={onTrack}
+          style={styles.watchedProductTrackButton}
+        >
+          <Plus size={14} color={colors.primary} />
+          <AppText weight="semibold" style={styles.watchedProductTrackText}>Track</AppText>
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Remove ${product.title} from this watched list`}
@@ -2960,6 +3091,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
   const [notice, setNotice] = useState<WatchedLinksNotice>();
   const [productSort, setProductSort] = useState<WatchedProductSort>('new_first');
   const [restoring, setRestoring] = useState(false);
+  const [savingNotifications, setSavingNotifications] = useState(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -3067,6 +3199,26 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
     }
   }
 
+  async function toggleNotifications(enabled: boolean) {
+    if (savingNotifications) { return; }
+    setSavingNotifications(true);
+    const updated = await setWatchedLinkNotifications(linkId, enabled).catch(() => undefined);
+    if (mounted.current) {
+      if (updated) {
+        setLink(updated);
+        setNotice({
+          tone: 'info',
+          message: enabled
+            ? 'New-product notifications are on for this list.'
+            : 'New-product notifications are off for this list. NEW badges and Activity still update.'
+        });
+      } else {
+        setNotice({ tone: 'error', message: 'Could not save the notification setting. Try again.' });
+      }
+      setSavingNotifications(false);
+    }
+  }
+
   if (loading) {
     return (
       <View style={styles.app}>
@@ -3153,6 +3305,20 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
           {link.lastError && link.lastSuccessAt ? (
             <AppText muted style={styles.detailSummaryCaption}>Last successful check: {formatRelativeTime(link.lastSuccessAt)}</AppText>
           ) : null}
+          <View style={styles.watchedListNotifyRow}>
+            <View style={styles.flex}>
+              <AppText weight="semibold">Notify me about new products</AppText>
+              <AppText muted style={styles.fieldHint}>Off keeps NEW badges and Activity updates, but skips the Android notification.</AppText>
+            </View>
+            <Switch
+              testID="watched-notify-switch"
+              accessibilityLabel={`Notify about new products in ${link.label}`}
+              value={link.notifyNewProducts !== false}
+              disabled={savingNotifications}
+              onValueChange={toggleNotifications}
+              trackColor={{ true: colors.primary }}
+            />
+          </View>
         </Surface>
 
         {notice ? (
@@ -3211,7 +3377,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
                 </View>
                 <Surface padding="none" style={[styles.watchedListProductsCard, styles.watchedListNewCard]}>
                   {newProducts.map((product, index) => (
-                    <WatchedListProductRow key={product.id} product={product} isNew index={index} onRemove={() => removeProduct(product)} siteKey={link.siteKey} />
+                    <WatchedListProductRow key={product.id} product={product} isNew index={index} onRemove={() => removeProduct(product)} onTrack={() => navigate({ name: 'add', initialUrl: product.url, autoParse: true, returnTab: 'watchlist' })} siteKey={link.siteKey} />
                   ))}
                 </Surface>
               </View>
@@ -3223,7 +3389,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
               {earlierProducts.length ? (
                 <Surface padding="none" style={styles.watchedListProductsCard}>
                   {earlierProducts.map((product, index) => (
-                    <WatchedListProductRow key={product.id} product={product} isNew={false} index={index} onRemove={() => removeProduct(product)} siteKey={link.siteKey} />
+                    <WatchedListProductRow key={product.id} product={product} isNew={false} index={index} onRemove={() => removeProduct(product)} onTrack={() => navigate({ name: 'add', initialUrl: product.url, autoParse: true, returnTab: 'watchlist' })} siteKey={link.siteKey} />
                   ))}
                 </Surface>
               ) : (
@@ -3236,7 +3402,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
             <AppText weight="bold" accessibilityRole="header" style={styles.watchedListSectionTitle}>Products ({ordered.length})</AppText>
             <Surface padding="none" style={styles.watchedListProductsCard}>
               {ordered.map((product, index) => (
-                <WatchedListProductRow key={product.id} product={product} isNew={newIds.has(product.id)} index={index} onRemove={() => removeProduct(product)} siteKey={link.siteKey} />
+                <WatchedListProductRow key={product.id} product={product} isNew={newIds.has(product.id)} index={index} onRemove={() => removeProduct(product)} onTrack={() => navigate({ name: 'add', initialUrl: product.url, autoParse: true, returnTab: 'watchlist' })} siteKey={link.siteKey} />
               ))}
             </Surface>
           </View>
@@ -3258,7 +3424,9 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
         ) : null}
 
         <AppText muted style={styles.watchedLinksHelp}>
-          {source?.displayName ?? 'This store'} returns a first page of results; Qeemat reads the products on that page and does not follow pagination. Opening this list acknowledges the unread dot; NEW badges stay visible until the next successful check.
+          {source?.pagination
+            ? `${source.displayName} exposes a paginated product feed; Qeemat follows up to ${source.pagination.maxPages} pages.`
+            : `${source?.displayName ?? 'This store'} returns a first page of results; Qeemat reads the products on that page and does not follow pagination.`} Opening this list acknowledges the unread dot; NEW badges stay visible until the next successful check.
         </AppText>
       </ScrollView>
       <View testID="watched-list-actions" style={styles.watchedListActions}>
@@ -4347,6 +4515,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 
 function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundStatus>();
+  const [watchedBackgroundStatus, setWatchedBackgroundStatus] = useState<WatchedListBackgroundStatus>();
   const [notificationEnabled, setNotificationEnabled] = useState<boolean>();
   const [queueingCheck, setQueueingCheck] = useState(false);
   const [requestingNotifications, setRequestingNotifications] = useState(false);
@@ -4356,13 +4525,15 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [showStores, setShowStores] = useState(false);
 
   const loadStatus = useCallback(async () => {
-    const [status, notificationsAllowed, batteryOptExempt] = await Promise.all([
+    const [status, notificationsAllowed, batteryOptExempt, watchedStatus] = await Promise.all([
       getBackgroundStatus(),
       ensureNotificationPermission(false),
       checkBatteryOptimizationExempt().catch(() => false),
+      getWatchedListBackgroundStatus().catch(() => undefined),
     ]);
 
     setBackgroundStatus(status);
+    setWatchedBackgroundStatus(watchedStatus);
     setNotificationEnabled(notificationsAllowed);
     setBatteryExempt(batteryOptExempt);
   }, []);
@@ -4499,7 +4670,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
             <View style={styles.flex}>
               <AppText weight="bold">Background checks</AppText>
               <AppText muted style={styles.settingsBodyText}>
-                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Android may delay runs; opening the app catches up anything that is due.
+                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Watched lists have their own 3-hourly refresh (up to 2 due lists per run, oldest first). Android may delay runs; opening the app catches up anything that is due.
               </AppText>
             </View>
             <View style={[styles.settingsBadge, styles.settingsBadgeSuccess]}>
@@ -4533,7 +4704,16 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
                   label="Source"
                   value={backgroundStatus?.lastSource ? formatRunSource(backgroundStatus.lastSource, backgroundStatus.lastForceRun) : 'No background run yet'}
                 />
+                <InfoRow label="Watched lists" value="Every 3 hours · up to 2 due lists" />
+                <InfoRow label="List refresh" value={watchedBackgroundStatus?.lastCompletedAt ? formatStatusTime(watchedBackgroundStatus.lastCompletedAt) : 'Never'} />
+                <InfoRow
+                  label="Last list result"
+                  value={watchedBackgroundStatus?.lastCompletedAt
+                    ? `${watchedBackgroundStatus.lastCheckedCount ?? 0} checked · ${watchedBackgroundStatus.lastNewProductCount ?? 0} new · ${watchedBackgroundStatus.lastFailureCount ?? 0} failed`
+                    : 'No list refresh yet'}
+                />
                 {backgroundStatus?.lastRunError ? <AppText style={styles.errorText}>Last run error: {backgroundStatus.lastRunError}</AppText> : null}
+                {watchedBackgroundStatus?.lastError ? <AppText style={styles.errorText}>Last list run error: {watchedBackgroundStatus.lastError}</AppText> : null}
               </View>
               <AppText muted style={styles.settingsHint}>
                 Best-effort — enable battery exemption above for reliability.
@@ -5836,6 +6016,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border
   },
+  watchedListsCheckRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginTop: 2
+  },
+  watchedListsCheckButton: {
+    minHeight: 42
+  },
   watchedLinksErrorText: {
     color: colors.red
   },
@@ -5949,6 +6137,19 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center'
+  },
+  watchedProductTrackButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    height: 36,
+    borderRadius: radius.md,
+    backgroundColor: colors.blueSoft
+  },
+  watchedProductTrackText: {
+    fontSize: 12,
+    color: colors.primary
   },
   watchedProductDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -6331,6 +6532,15 @@ const styles = StyleSheet.create({
   },
   watchedListSummaryCard: {
     gap: 8
+  },
+  watchedListNotifyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 6,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border
   },
   watchedListSummaryHead: {
     flexDirection: 'row',

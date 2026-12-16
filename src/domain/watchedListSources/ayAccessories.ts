@@ -88,6 +88,7 @@ const source: WatchedListSource = {
     }
     throw new Error('Unsupported Al Yousuf Accessories listing link');
   },
+  pagination: { maxPages: 2 },
   examples: [
     { kind: 'category', label: 'Helmets', url: 'https://ay-accessories.com/product-category/on-road/helmets/' },
     { kind: 'sale', label: 'Big Deals', url: 'https://ay-accessories.com/product-category/big-deals/' },

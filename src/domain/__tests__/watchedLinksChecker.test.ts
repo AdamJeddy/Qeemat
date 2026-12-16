@@ -202,7 +202,8 @@ describe('watched link checks', () => {
     expect(notifier).toHaveBeenCalledWith({
       title: 'New BFL product',
       message: expect.stringContaining('Shoe 2'),
-      notificationId: expect.any(Number)
+      notificationId: expect.any(Number),
+      watchedListId: expect.any(String)
     } satisfies WatchedLinkNotification);
   });
 
@@ -274,7 +275,8 @@ describe('watched link checks', () => {
       fetchHtml,
       saveLink: async (link) => { saves.push(link); },
       now: () => t12,
-      notifier
+      notifier,
+      limit: 1
     });
     expect(results).toHaveLength(1);
     expect(results[0]).toEqual(expect.objectContaining({ ok: true, link: expect.objectContaining({ id: 'bfl-older' }) }));

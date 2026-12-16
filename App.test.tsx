@@ -38,7 +38,12 @@ jest.mock('./src/data/trackedAlternativesCache', () => ({
   TRACKED_ALTERNATIVES_CACHE_KEY: 'qeemat.tracked.alternatives.v1'
 }));
 jest.mock('./src/domain/trackedAlternativesSearch', () => ({ loadTrackedAlternativesSearch: jest.fn() }));
-jest.mock('./src/domain/watchedLinksChecker', () => ({ checkWatchedLinkNow: jest.fn(), checkWatchedLinksInBackground: jest.fn() }));
+jest.mock('./src/domain/watchedLinksChecker', () => ({
+  checkWatchedLinkNow: jest.fn(),
+  checkWatchedLinksInBackground: jest.fn(),
+  checkAllWatchedLinksInForeground: jest.fn(),
+  hasDueWatchedListChecks: jest.fn()
+}));
 
 import { AddListScreen, AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen, WatchedListDetailScreen } from './App';
 import { AppText } from './src/components/AppText';
@@ -75,6 +80,7 @@ const mockGetTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedA
 const mockSaveTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').saveTrackedAlternativesSnapshot as jest.Mock;
 const mockLoadTrackedAlternativesSearch = jest.requireMock('./src/domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
 const mockCheckWatchedLinkNow = jest.requireMock('./src/domain/watchedLinksChecker').checkWatchedLinkNow as jest.Mock;
+const mockCheckAllWatchedLinksInForeground = jest.requireMock('./src/domain/watchedLinksChecker').checkAllWatchedLinksInForeground as jest.Mock;
 const FRESH_OBSERVED_AT = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
 describe('AddScreen', () => {
@@ -2849,6 +2855,7 @@ describe('Watchlist watched lists', () => {
   beforeEach(async () => {
     await AsyncStorage.clear();
     mockCheckWatchedLinkNow.mockReset();
+    mockCheckAllWatchedLinksInForeground.mockReset();
   });
 
   it('shows watched-list tiles with a new-product preview, opens the list and uses the plus chooser', async () => {
@@ -3360,6 +3367,105 @@ describe('Watchlist watched lists', () => {
       expect(textOf(tree!)).not.toContain('Restore 1 removed product');
     } finally {
       alertSpy.mockRestore();
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('toggles per-list new-product notifications and persists the preference', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const oldProduct = watchedProduct('101', 'Shoe old', { firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    const newProduct = watchedProduct('102', 'Shoe new', { firstSeenAt: '2026-12-16T10:00:00.000Z' });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [oldProduct.id, newProduct.id],
+      products: [oldProduct, newProduct],
+      newProductIds: [newProduct.id],
+      newDetectedAt: '2026-12-16T10:00:00.000Z'
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const switchNode = () => tree!.root.findAllByProps({ testID: 'watched-notify-switch' })[0];
+      expect(switchNode().props.value).toBe(true);
+      expect(textOf(tree!)).toContain('Notify me about new products');
+
+      await act(async () => {
+        switchNode().props.onValueChange(false);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      expect((await listWatchedLinks())[0].notifyNewProducts).toBe(false);
+      expect(switchNode().props.value).toBe(false);
+      expect(textOf(tree!)).toContain('New-product notifications are off for this list');
+
+      await act(async () => {
+        switchNode().props.onValueChange(true);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      expect((await listWatchedLinks())[0].notifyNewProducts).toBe(true);
+      expect(switchNode().props.value).toBe(true);
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('offers Track from a NEW row with the product URL for Add verification', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const oldProduct = watchedProduct('101', 'Shoe old', { firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    const newProduct = watchedProduct('102', 'Shoe new', { firstSeenAt: '2026-12-16T10:00:00.000Z' });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [oldProduct.id, newProduct.id],
+      products: [oldProduct, newProduct],
+      newProductIds: [newProduct.id],
+      newDetectedAt: '2026-12-16T10:00:00.000Z'
+    });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const trackNew = tree!.root.findAll((node) => node.props.accessibilityLabel === 'Track Shoe new as a product' && typeof node.props.onPress === 'function')[0];
+      expect(trackNew).toBeDefined();
+      // Earlier products do not offer the NEW-row Track shortcut.
+      expect(tree!.root.findAll((node) => node.props.accessibilityLabel === 'Track Shoe old as a product')).toHaveLength(0);
+      act(() => trackNew.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: newProduct.url, autoParse: true, returnTab: 'watchlist' });
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('checks all watched lists from Watchlist with progress and an honest summary', async () => {
+    await addWatchedLink(watchedUrl);
+    mockCheckAllWatchedLinksInForeground.mockImplementation(async (options: { onProgress?: (done: number, total: number) => void }) => {
+      options.onProgress?.(0, 1);
+      options.onProgress?.(1, 1);
+      return { total: 1, checked: 1, failed: 0, newProducts: 2, results: [] };
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const checkAll = tree!.root.findAll((node) => node.props.testID === 'check-all-watched-lists' && typeof node.props.onPress === 'function')[0];
+      expect(checkAll).toBeDefined();
+      await act(async () => {
+        await checkAll.props.onPress();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      expect(mockCheckAllWatchedLinksInForeground).toHaveBeenCalledTimes(1);
+      expect(textOf(tree!)).toContain('Checked 1 list with no errors. 2 new products found.');
+      expect(tree!.root.findAllByProps({ testID: 'watchlist-watched-check-notice' }).length).toBeGreaterThan(0);
+    } finally {
       await act(async () => tree?.unmount());
     }
   });
