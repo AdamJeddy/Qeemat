@@ -116,7 +116,7 @@ import {
   isDiscoveryFeedSnapshotUsable,
   saveDiscoveryFeedSnapshot
 } from './src/data/discoveryFeedSnapshot';
-import { addWatchedLink, listWatchedLinks, markWatchedLinkSeen, removeWatchedLink } from './src/data/watchedLinks';
+import { addWatchedLink, ignoreWatchedLinkProduct, listWatchedLinks, markWatchedLinkSeen, removeWatchedLink, restoreWatchedLinkProduct } from './src/data/watchedLinks';
 import { recordDefaultExploreSources, recordSeenExploreSources } from './src/data/discoveryWatch';
 import { runBackgroundCheckOnce, scheduleBackgroundChecks, scheduleUpdateChecks, scheduleDiscoveryChecks, checkBatteryOptimizationExempt, requestBatteryOptimizationExemption, openAppSystemSettings } from './src/domain/backgroundScheduler';
 import { checkAllActiveProducts, checkProductById, hasDueBackgroundChecks } from './src/domain/checker';
@@ -172,11 +172,13 @@ import {
   getWatchedListSource,
   isWatchedLinkUnread,
   normalizeWatchedLinkUrl,
-  orderedWatchedLinkProducts,
+  sortWatchedLinkProducts,
   sortWatchedListsForDisplay,
   totalUnreadWatchedProducts,
+  visibleWatchedLinkProducts,
   WatchedLink,
   WatchedLinkProduct,
+  WatchedProductSort,
   WATCHED_LIST_SOURCES
 } from './src/domain/watchedLinks';
 import { checkWatchedLinkNow } from './src/domain/watchedLinksChecker';
@@ -208,6 +210,22 @@ const WATCHLIST_SORT_OPTIONS: { value: WatchlistSort; label: string }[] = [
   { value: 'largest_drop', label: 'Biggest drop' },
   { value: 'closest_to_target', label: 'Closest target' },
   { value: 'name', label: 'Name' }
+];
+
+type WatchlistItemType = 'all' | 'products' | 'watched_lists';
+
+const WATCHLIST_ITEM_TYPE_OPTIONS: { value: WatchlistItemType; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'products', label: 'Products' },
+  { value: 'watched_lists', label: 'Watched lists' }
+];
+
+const WATCHED_PRODUCT_SORT_OPTIONS: { value: WatchedProductSort; label: string }[] = [
+  { value: 'new_first', label: 'New first' },
+  { value: 'price_asc', label: 'Price: low to high' },
+  { value: 'price_desc', label: 'Price: high to low' },
+  { value: 'added_newest', label: 'Newest added' },
+  { value: 'added_oldest', label: 'Oldest added' }
 ];
 
 const BACKGROUND_TIME_PRESETS = [
@@ -626,13 +644,14 @@ function WatchlistFilterRail({
   return (
     <View style={styles.filterSection}>
       <AppText weight="semibold" style={styles.filterLabel}>{label}</AppText>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.textFilterRail}>
+      <View style={styles.textFilterRail}>
         {options.map((option) => {
           const active = selected === option.value;
           return (
             <Pressable
               key={option.value ?? 'all'}
               accessibilityRole="button"
+              accessibilityLabel={`${label} ${option.label}`}
               accessibilityState={{ selected: active }}
               onPress={() => onSelect(option.value)}
               style={({ pressed }) => [styles.textFilterButton, active && styles.textFilterButtonSelected, pressed && styles.storeFilterButtonPressed]}
@@ -641,7 +660,7 @@ function WatchlistFilterRail({
             </Pressable>
           );
         })}
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -654,9 +673,12 @@ function WatchlistControlsSheet({
   storeFilters,
   folderFilter,
   sort,
+  itemTypeFilter,
+  allowWatchedLists,
   onStoreFilters,
   onFolderFilter,
   onSort,
+  onItemTypeFilter,
   onClear
 }: {
   visible: boolean;
@@ -666,9 +688,12 @@ function WatchlistControlsSheet({
   storeFilters: SiteKey[];
   folderFilter?: string;
   sort: WatchlistSort;
+  itemTypeFilter: WatchlistItemType;
+  allowWatchedLists: boolean;
   onStoreFilters: (value: SiteKey[]) => void;
   onFolderFilter: (value?: string) => void;
   onSort: (value: WatchlistSort) => void;
+  onItemTypeFilter: (value: WatchlistItemType) => void;
   onClear: () => void;
 }) {
   const { height } = useWindowDimensions();
@@ -713,7 +738,7 @@ function WatchlistControlsSheet({
       <View style={styles.controlSheetOverlay}>
         <Animated.View pointerEvents="none" style={[styles.controlSheetScrim, { opacity: backdropOpacity }]} />
         <Pressable accessible={false} importantForAccessibility="no" style={styles.controlSheetBackdrop} onPress={onClose} />
-        <Animated.View testID="watchlist-controls-sheet" style={[styles.controlSheet, { transform: [{ translateY: sheetTranslateY }] }]}>
+        <Animated.View testID="watchlist-controls-sheet" style={[styles.controlSheet, styles.watchlistControlsSheet, { transform: [{ translateY: sheetTranslateY }] }]}>
           <View style={styles.controlSheetHeader}>
             <View>
               <AppText weight="bold" accessibilityRole="header" style={styles.controlSheetTitle}>Filter & sort</AppText>
@@ -723,7 +748,28 @@ function WatchlistControlsSheet({
               <X size={20} color={colors.text} />
             </Pressable>
           </View>
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.controlSheetContent}>
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[styles.controlSheetContent, styles.watchlistControlsContent]}>
+            <View style={styles.filterSection}>
+              <AppText weight="semibold" style={styles.filterLabel}>Show</AppText>
+              <View style={styles.textFilterRail}>
+                {(allowWatchedLists ? WATCHLIST_ITEM_TYPE_OPTIONS : WATCHLIST_ITEM_TYPE_OPTIONS.filter((option) => option.value !== 'watched_lists')).map((option) => {
+                  const active = itemTypeFilter === option.value;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      testID={`watchlist-type-${option.value}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Show ${option.label}`}
+                      accessibilityState={{ selected: active }}
+                      onPress={() => onItemTypeFilter(option.value)}
+                      style={({ pressed }) => [styles.textFilterButton, active && styles.textFilterButtonSelected, pressed && styles.storeFilterButtonPressed]}
+                    >
+                      <AppText weight="semibold" style={[styles.textFilterText, active && styles.textFilterTextSelected]}>{option.label}</AppText>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
             <WatchlistFilterRail
               label="Sort by"
               options={WATCHLIST_SORT_OPTIONS}
@@ -733,13 +779,13 @@ function WatchlistControlsSheet({
             {sites.length > 1 ? (
               <View style={styles.filterSection}>
                 <AppText weight="semibold" style={styles.filterLabel}>Stores</AppText>
-                <AppText muted style={styles.fieldHint}>Select any number of stores.</AppText>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.textFilterRail}>
+                <AppText muted style={styles.fieldHint}>Select any number of stores; watched lists match by their store.</AppText>
+                <View style={styles.textFilterRail}>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityState={{ selected: storeFilters.length === 0 }}
                     onPress={() => onStoreFilters([])}
-                    style={[styles.textFilterButton, storeFilters.length === 0 && styles.textFilterButtonSelected]}
+                    style={({ pressed }) => [styles.textFilterButton, storeFilters.length === 0 && styles.textFilterButtonSelected, pressed && styles.storeFilterButtonPressed]}
                   >
                     <AppText weight="semibold" style={[styles.textFilterText, storeFilters.length === 0 && styles.textFilterTextSelected]}>All stores</AppText>
                   </Pressable>
@@ -752,13 +798,14 @@ function WatchlistControlsSheet({
                         accessibilityLabel={`Filter by ${getSiteByKey(site).shortName}`}
                         accessibilityState={{ selected: active }}
                         onPress={() => onStoreFilters(active ? storeFilters.filter((value) => value !== site) : [...storeFilters, site])}
-                        style={[styles.textFilterButton, active && styles.textFilterButtonSelected]}
+                        style={({ pressed }) => [styles.textFilterButton, active && styles.textFilterButtonSelected, pressed && styles.storeFilterButtonPressed]}
                       >
+                        <SiteIcon siteKey={site} size={16} />
                         <AppText weight="semibold" style={[styles.textFilterText, active && styles.textFilterTextSelected]}>{getSiteByKey(site).shortName}</AppText>
                       </Pressable>
                     );
                   })}
-                </ScrollView>
+                </View>
               </View>
             ) : null}
             {folders.length > 0 ? (
@@ -810,6 +857,16 @@ function BulkEditSheet({ visible, folders, selectedCount, onClose, onApply }: {
   );
 }
 
+type WatchlistDisplayItem =
+  | { kind: 'product'; product: TrackedProduct }
+  | { kind: 'watched_list'; link: WatchedLink };
+
+function watchedLinkActivityTime(link: WatchedLink): number {
+  const value = link.newDetectedAt ?? link.lastCheckedAt ?? link.createdAt;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { navigate: (route: Route) => void; refreshKey?: number; showUpdateDot?: boolean }) {
   const [products, setProducts] = useState<TrackedProduct[]>([]);
   const [watchedLinks, setWatchedLinks] = useState<WatchedLink[]>([]);
@@ -819,6 +876,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const [storeFilters, setStoreFilters] = useState<SiteKey[]>([]);
   const [folderFilter, setFolderFilter] = useState<string | undefined>();
   const [sort, setSort] = useState<WatchlistSort>('recently_updated');
+  const [itemTypeFilter, setItemTypeFilter] = useState<WatchlistItemType>('all');
   const [showControls, setShowControls] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [selectedProductIds, setSelectedProductIds] = useState<Set<number>>(new Set());
@@ -880,16 +938,44 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const [oosExpanded, setOosExpanded] = useState(false);
 
   const visibleProducts = useMemo(() => products.filter((product) => Boolean(product.isArchived) === showArchived), [products, showArchived]);
-  const trackedSites = useMemo(() => getWatchlistSites(visibleProducts), [visibleProducts]);
+  const trackedSites = useMemo(() => {
+    const sites = new Set<SiteKey>(getWatchlistSites(visibleProducts));
+    if (!showArchived) {
+      for (const link of watchedLinks) { sites.add(link.siteKey); }
+    }
+    return [...sites];
+  }, [visibleProducts, watchedLinks, showArchived]);
   const folders = useMemo(() => getWatchlistFolders(products), [products]);
-  const filteredProducts = useMemo(
-    () =>
-      searchWatchlistProducts(
-        sortWatchlistProducts(filterWatchlistProducts(visibleProducts, storeFilters, { folder: folderFilter }), sort),
-        searchQuery
-      ),
-    [visibleProducts, storeFilters, folderFilter, sort, searchQuery]
-  );
+  const filteredProducts = useMemo(() => {
+    if (itemTypeFilter === 'watched_lists') { return []; }
+    return searchWatchlistProducts(
+      sortWatchlistProducts(filterWatchlistProducts(visibleProducts, storeFilters, { folder: folderFilter }), sort),
+      searchQuery
+    );
+  }, [visibleProducts, storeFilters, folderFilter, sort, searchQuery, itemTypeFilter]);
+  const filteredWatchedLinks = useMemo(() => {
+    if (showArchived || selectedProductIds.size > 0 || itemTypeFilter === 'products' || folderFilter) {
+      return [] as WatchedLink[];
+    }
+    const query = searchQuery.trim().toLowerCase();
+    const matching = watchedLinks.filter((link) => {
+      if (storeFilters.length > 0 && !storeFilters.includes(link.siteKey)) { return false; }
+      if (!query) { return true; }
+      const source = getWatchedListSource(link.siteKey);
+      return [link.label, source?.displayName, source?.shortName]
+        .filter((value): value is string => Boolean(value))
+        .some((value) => value.toLowerCase().includes(query));
+    });
+    if (sort === 'recently_updated') {
+      return [...matching].sort((left, right) => watchedLinkActivityTime(right) - watchedLinkActivityTime(left) || right.createdAt.localeCompare(left.createdAt));
+    }
+    if (sort === 'name') {
+      return [...matching].sort((left, right) => left.label.localeCompare(right.label));
+    }
+    // Watched lists have no single price/drop/target; keep them grouped in a
+    // stable unread/new/recent order while products use the chosen sort.
+    return sortWatchedListsForDisplay(matching);
+  }, [watchedLinks, showArchived, selectedProductIds, itemTypeFilter, folderFilter, storeFilters, searchQuery, sort]);
   const selectedProducts = useMemo(
     () => products.filter((product) => selectedProductIds.has(product.id)),
     [products, selectedProductIds]
@@ -897,15 +983,55 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const shouldPauseSelected = selectedProducts.length > 0 && selectedProducts.every((product) => product.isActive);
   const inStock = filteredProducts.filter((p) => p.lastAvailability !== 'out_of_stock');
   const oos = filteredProducts.filter((p) => p.lastAvailability === 'out_of_stock');
-  const activeControlCount = (storeFilters.length > 0 ? 1 : 0) + (folderFilter ? 1 : 0) + (sort !== 'recently_updated' ? 1 : 0) + (searchQuery.trim() ? 1 : 0);
+  const displayItems = useMemo<WatchlistDisplayItem[]>(() => {
+    const listItems = filteredWatchedLinks.map((link) => ({
+      kind: 'watched_list' as const,
+      link,
+      title: link.label,
+      time: watchedLinkActivityTime(link)
+    }));
+    const productItems = inStock.map((product) => ({
+      kind: 'product' as const,
+      product,
+      title: product.title,
+      time: Date.parse(product.updatedAt) || 0
+    }));
+    if (!listItems.length) { return productItems; }
+    if (!productItems.length) { return listItems; }
+    if (sort === 'recently_updated' || sort === 'name') {
+      return [...listItems, ...productItems].sort((left, right) => (
+        sort === 'name'
+          ? left.title.localeCompare(right.title)
+          : (right.time - left.time) || left.title.localeCompare(right.title)
+      ));
+    }
+    return [...listItems, ...productItems];
+  }, [filteredWatchedLinks, inStock, sort]);
+  const activeControlCount = (itemTypeFilter !== 'all' ? 1 : 0) + (storeFilters.length > 0 ? 1 : 0) + (folderFilter ? 1 : 0) + (sort !== 'recently_updated' ? 1 : 0) + (searchQuery.trim() ? 1 : 0);
   const activeControlSummary = [
+    itemTypeFilter === 'all' ? undefined : WATCHLIST_ITEM_TYPE_OPTIONS.find((option) => option.value === itemTypeFilter)?.label,
     storeFilters.length > 0 ? storeFilters.map((site) => getSiteByKey(site).shortName).join(', ') : undefined,
     folderFilter,
     sort === 'recently_updated' ? undefined : WATCHLIST_SORT_OPTIONS.find((option) => option.value === sort)?.label,
     searchQuery.trim() ? `“${searchQuery.trim()}”` : undefined
   ].filter(Boolean).join(' · ');
+  const visibleListCount = filteredWatchedLinks.length;
+  const visibleProductCount = filteredProducts.length;
+  const countLabel = showArchived
+    ? 'Archived'
+    : itemTypeFilter === 'watched_lists'
+      ? `${visibleListCount} ${visibleListCount === 1 ? 'list' : 'lists'}`
+      : itemTypeFilter === 'products'
+        ? `${visibleProductCount} ${visibleProductCount === 1 ? 'item' : 'items'}`
+        : visibleListCount
+          ? `${visibleListCount} ${visibleListCount === 1 ? 'list' : 'lists'} · ${visibleProductCount} ${visibleProductCount === 1 ? 'item' : 'items'}`
+          : `${visibleProductCount} ${visibleProductCount === 1 ? 'item' : 'items'}`;
+  const hasAnyItems = products.length > 0 || watchedLinks.length > 0;
+  const hasVisibleItems = filteredProducts.length > 0 || filteredWatchedLinks.length > 0;
+  const watchingListOnly = itemTypeFilter === 'watched_lists';
 
   function clearControls() {
+    setItemTypeFilter('all');
     setStoreFilters([]);
     setFolderFilter(undefined);
     setSort('recently_updated');
@@ -1001,11 +1127,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           <View style={styles.watchlistBannerCount}>
             <Bookmark size={14} color={colors.surface} />
             <AppText weight="semibold" style={styles.watchlistBannerCountText}>
-            {showArchived
-              ? 'Archived'
-              : watchedLinks.length
-                ? `${watchedLinks.length} ${watchedLinks.length === 1 ? 'list' : 'lists'} · ${filteredProducts.length} ${filteredProducts.length === 1 ? 'item' : 'items'}`
-                : `${filteredProducts.length} ${filteredProducts.length === 1 ? 'item' : 'items'}`}
+            {countLabel}
             </AppText>
           </View>
         </View>
@@ -1016,10 +1138,10 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
               bare
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Search watchlist by product, store or folder"
+              placeholder="Search watchlist by product, list, store or folder"
               autoFocus
               autoCorrect={false}
-              accessibilityLabel="Search watchlist products"
+              accessibilityLabel="Search watchlist items"
               returnKeyType="search"
               inputStyle={styles.watchlistSearchInput}
             />
@@ -1031,33 +1153,6 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           </View>
         ) : null}
         </View>
-        {!showArchived && selectedProductIds.size === 0 && (watchedLinks.length > 0 || (!loading && products.length > 0)) ? (
-          <View testID="watched-lists-section" style={styles.watchedListsSection}>
-            <View style={styles.watchedListsHeader}>
-              <AppText weight="bold" accessibilityRole="header" style={styles.watchedListsTitle}>
-                Watched lists{watchedLinks.length ? ` (${watchedLinks.length})` : ''}
-              </AppText>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Track a list"
-                onPress={() => navigate({ name: 'addList' })}
-                style={styles.watchedListsAddButton}
-              >
-                <Plus size={16} color={colors.primary} />
-                <AppText weight="semibold" style={styles.watchedListsAddText}>Add list</AppText>
-              </Pressable>
-            </View>
-            {watchedLinks.length === 0 ? (
-              <Surface variant="muted" padding="md" style={styles.watchedListsEmpty}>
-                <AppText muted style={styles.watchedListsEmptyText}>
-                  Track a category or new-arrivals page as a list. New products will appear here with a preview.
-                </AppText>
-              </Surface>
-            ) : watchedLinks.map((link) => (
-              <WatchedListTile key={link.id} link={link} onOpen={() => navigate({ name: 'watchedList', id: link.id })} />
-            ))}
-          </View>
-        ) : null}
         <View style={styles.watchlistToolbar}>
         <Pressable accessibilityRole="button" accessibilityLabel={activeControlCount > 0 ? `Filter and sort, ${activeControlCount} active` : 'Filter and sort'} onPress={() => setShowControls(true)} style={({ pressed }) => [styles.controlsButton, pressed && styles.storeFilterButtonPressed]}>
           <SlidersHorizontal size={18} color={colors.surface} />
@@ -1068,7 +1163,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           accessibilityRole="button"
           accessibilityLabel={showArchived ? 'Show active products' : 'Show archived products'}
           accessibilityState={{ selected: showArchived }}
-          onPress={() => { setShowArchived((value) => !value); setSelectedProductIds(new Set()); }}
+          onPress={() => { setShowArchived((value) => { if (!value) { setItemTypeFilter('all'); } return !value; }); setSelectedProductIds(new Set()); }}
           style={[styles.toolbarIconButton, showArchived && styles.toolbarIconButtonActive]}
         >
           <Archive size={18} color={showArchived ? colors.surface : colors.primary} />
@@ -1095,15 +1190,18 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           storeFilters={storeFilters}
           folderFilter={folderFilter}
           sort={sort}
+          itemTypeFilter={itemTypeFilter}
+          allowWatchedLists={!showArchived}
           onStoreFilters={setStoreFilters}
           onFolderFilter={setFolderFilter}
           onSort={setSort}
+          onItemTypeFilter={setItemTypeFilter}
           onClear={clearControls}
         />
 
         {loading ? <ActivityIndicator color={colors.primary} /> : null}
-        {!loading && products.length === 0 ? <EmptyWatchlist onAddProduct={() => navigate({ name: 'add' })} onAddList={() => navigate({ name: 'addList' })} /> : null}
-        {!loading && products.length > 0 && showArchived && visibleProducts.length === 0 ? (
+        {!loading && !hasAnyItems ? <EmptyWatchlist onAddProduct={() => navigate({ name: 'add' })} onAddList={() => navigate({ name: 'addList' })} /> : null}
+        {!loading && showArchived && visibleProducts.length === 0 ? (
           <Surface padding="lg" style={styles.emptyCard}>
             <View style={styles.emptyIcon}>
               <Archive size={24} color={colors.primary} />
@@ -1113,29 +1211,39 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
             <PrimaryButton label="Show active products" variant="outline" onPress={() => setShowArchived(false)} style={styles.emptyButton} />
           </Surface>
         ) : null}
-        {!loading && visibleProducts.length > 0 && filteredProducts.length === 0 ? (
+        {!loading && hasAnyItems && !hasVisibleItems && !(showArchived && visibleProducts.length === 0) ? (
           <Surface padding="lg" style={styles.emptyCard}>
             <View style={styles.emptyIcon}>
-              {searchQuery.trim() ? <Search size={24} color={colors.primary} /> : <SlidersHorizontal size={24} color={colors.primary} />}
+              {watchingListOnly && watchedLinks.length === 0
+                ? <Bookmark size={24} color={colors.primary} />
+                : searchQuery.trim() ? <Search size={24} color={colors.primary} /> : <SlidersHorizontal size={24} color={colors.primary} />}
             </View>
             <AppText weight="bold" style={styles.emptyTitle}>
-              {searchQuery.trim() ? 'No products match your search' : 'No products match these filters'}
+              {watchingListOnly && watchedLinks.length === 0
+                ? 'No watched lists yet'
+                : searchQuery.trim() ? 'No items match your search' : 'No items match these filters'}
             </AppText>
             <AppText muted style={styles.emptyCopy}>
-              {searchQuery.trim()
-                ? `No tracked product matches “${searchQuery.trim()}”. Try a product name, store or folder.`
-                : 'Change or clear the store, folder and sort controls to see your products.'}
+              {watchingListOnly && watchedLinks.length === 0
+                ? 'Track a category or new-arrivals page as a watched list. New products will appear as a preview on its card.'
+                : searchQuery.trim()
+                  ? `Nothing matches “${searchQuery.trim()}”. Try a product name, list name, store or folder.`
+                  : 'Change or clear the show, store, folder and sort controls to see your items.'}
             </AppText>
-            <PrimaryButton
-              label={searchQuery.trim() ? 'Clear search' : 'Clear filters'}
-              variant="outline"
-              onPress={searchQuery.trim() ? () => setSearchQuery('') : clearControls}
-              style={styles.emptyButton}
-            />
+            {watchingListOnly && watchedLinks.length === 0 ? (
+              <PrimaryButton label="Track a list" variant="outline" onPress={() => navigate({ name: 'addList' })} style={styles.emptyButton} />
+            ) : (
+              <PrimaryButton
+                label={searchQuery.trim() ? 'Clear search' : 'Clear filters'}
+                variant="outline"
+                onPress={searchQuery.trim() ? () => setSearchQuery('') : clearControls}
+                style={styles.emptyButton}
+              />
+            )}
           </Surface>
         ) : null}
 
-        {oos.length > 0 ? (
+        {!watchingListOnly && oos.length > 0 ? (
           <Pressable accessibilityRole="button" accessibilityState={{ expanded: oosExpanded }} style={styles.oosSection} onPress={() => setOosExpanded((v) => !v)}>
             <View style={styles.oosHeader}>
               <View style={styles.oosDot} />
@@ -1166,7 +1274,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           </Pressable>
         ) : null}
 
-        {oos.length > 0 && oosExpanded ? (
+        {!watchingListOnly && oos.length > 0 && oosExpanded ? (
           <View testID="watchlist-list" style={styles.watchlistCardList}>
             {oos.map((product) => (
               <ProductCard
@@ -1181,8 +1289,10 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
         ) : null}
 
         <View testID="watchlist-list" style={styles.watchlistCardList}>
-          {inStock.map((product) => (
-            <ProductCard key={product.id} product={product} onPress={() => selectedProductIds.size ? toggleSelection(product.id) : navigate({ name: 'detail', id: product.id })} onLongPress={() => startSelection(product.id)} selected={selectedProductIds.has(product.id)} />
+          {displayItems.map((item) => (
+            item.kind === 'watched_list'
+              ? <WatchedListTile key={`list-${item.link.id}`} link={item.link} onOpen={() => navigate({ name: 'watchedList', id: item.link.id })} />
+              : <ProductCard key={`product-${item.product.id}`} product={item.product} onPress={() => selectedProductIds.size ? toggleSelection(item.product.id) : navigate({ name: 'detail', id: item.product.id })} onLongPress={() => startSelection(item.product.id)} selected={selectedProductIds.has(item.product.id)} />
           ))}
         </View>
       </ScrollView>
@@ -1215,70 +1325,91 @@ function BulkActionButton({ label, icon, destructive, onPress }: { label: string
 }
 
 function WatchedListTile({ link, onOpen }: { link: WatchedLink; onOpen: () => void }) {
+  const { width, fontScale } = useWindowDimensions();
+  const compact = isCompactLayout(width, fontScale);
   const source = getWatchedListSource(link.siteKey);
   const unread = isWatchedLinkUnread(link);
   const newIds = new Set(link.newProductIds);
-  const ordered = orderedWatchedLinkProducts(link);
+  const ordered = sortWatchedLinkProducts(link, 'new_first');
   const newProducts = ordered.filter((product) => newIds.has(product.id));
   const previewProducts = newProducts.slice(0, 3);
   const firstNew = newProducts[0];
-  const lastChecked = link.lastCheckedAt
+  const visibleCount = visibleWatchedLinkProducts(link).length;
+  const checkedLabel = link.lastCheckedAt
     ? link.lastSuccessAt
-      ? `Checked ${formatRelativeTime(link.lastCheckedAt)}`
-      : `Last attempt ${formatRelativeTime(link.lastCheckedAt)}`
+      ? `Last checked: ${formatRelativeTime(link.lastCheckedAt)}`
+      : `Last attempt: ${formatRelativeTime(link.lastCheckedAt)}`
     : 'Not checked yet';
-  const countLabel = `${link.products.length} ${link.products.length === 1 ? 'product' : 'products'}`;
-  const accessibilityLabel = `Watched list ${link.label}, ${source?.shortName ?? 'Store'}, ${countLabel}${unread ? `, ${link.newProductIds.length} new` : ''}`;
+  const countLabel = `${visibleCount} ${visibleCount === 1 ? 'product' : 'products'}`;
+  const accessibilityLabel = [
+    `Watched list ${link.label}`,
+    source?.shortName ?? 'Store',
+    countLabel,
+    unread ? `${link.newProductIds.length} new` : undefined,
+    checkedLabel
+  ].filter(Boolean).join(', ');
   return (
     <Pressable
       testID={`watched-list-tile-${link.id}`}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onOpen}
-      style={({ pressed }) => [styles.watchedListTile, pressed && styles.watchedListTilePressed]}
+      style={({ pressed }) => [styles.watchedListCard, compact && styles.watchedListCardCompact, pressed && styles.watchedListCardPressed]}
     >
-      <View style={styles.watchedListTileHeader}>
-        <SiteIcon siteKey={link.siteKey} size={28} />
-        <View style={styles.flex}>
-          <AppText weight="bold" style={styles.watchedListTileLabel} numberOfLines={2}>{link.label}</AppText>
-          <AppText muted style={styles.watchedListTileMeta} numberOfLines={1}>{source?.shortName ?? 'List'} · {countLabel} · {lastChecked}</AppText>
+      <View style={[styles.watchedListCardVisual, compact && styles.watchedListCardVisualCompact]}>
+        {previewProducts.length > 0 ? (
+          <>
+            <View style={styles.watchedListCollage}>
+              {previewProducts.map((product) => (
+                product.imageUrl ? (
+                  <Image key={product.id} source={{ uri: product.imageUrl }} style={[styles.watchedListCollageImage, previewProducts.length === 1 && styles.watchedListCollageImageSingle]} resizeMode="cover" accessibilityLabel="" />
+                ) : (
+                  <View key={product.id} style={[styles.watchedListCollageImage, styles.watchedProductImageFallback]}>
+                    <ImageOff size={14} color={colors.textMuted} />
+                  </View>
+                )
+              ))}
+            </View>
+            <View style={styles.watchedListVisualBadge}>
+              <SiteIcon siteKey={link.siteKey} size={16} />
+            </View>
+          </>
+        ) : (
+          <SiteIcon siteKey={link.siteKey} size={compact ? 32 : 40} />
+        )}
+      </View>
+      <View style={styles.watchedListCardContent}>
+        <View style={styles.watchedListCardTitleRow}>
+          <AppText weight="semibold" numberOfLines={2} style={styles.watchedListCardTitle}>{link.label}</AppText>
+          {link.newProductIds.length ? (
+            <View style={[styles.watchedLinkNewBadge, !unread && styles.watchedListTileBadgeRead]}>
+              {unread ? <View testID={`watched-list-tile-dot-${link.id}`} style={styles.watchedListUnreadDot} /> : null}
+              <AppText weight="bold" style={styles.watchedLinkNewBadgeText}>{link.newProductIds.length} new</AppText>
+            </View>
+          ) : null}
         </View>
-        {link.newProductIds.length ? (
-          <View style={[styles.watchedLinkNewBadge, !unread && styles.watchedListTileBadgeRead]}>
-            {unread ? <View testID={`watched-list-tile-dot-${link.id}`} style={styles.watchedListUnreadDot} /> : null}
-            <AppText weight="bold" style={styles.watchedLinkNewBadgeText}>{link.newProductIds.length} new</AppText>
+        <View style={styles.watchedListCardMetaRow}>
+          <Bookmark size={13} color={colors.primary} />
+          <AppText muted style={styles.watchedListCardMeta}>{source?.shortName ?? 'List'} · {countLabel}</AppText>
+        </View>
+        {firstNew ? (
+          <AppText muted numberOfLines={1} style={styles.watchedListCardPreview}>
+            New: {firstNew.title}{firstNew.priceMinor !== undefined ? ` · ${formatPrice(firstNew.priceMinor, firstNew.currency)}` : ''}
+          </AppText>
+        ) : (
+          <AppText muted numberOfLines={1} style={styles.watchedListCardPreview}>{checkedLabel}</AppText>
+        )}
+        {link.lastError ? (
+          <View style={styles.watchedLinkErrorRow}>
+            <CircleAlert size={14} color={colors.red} />
+            <AppText style={styles.watchedLinkErrorText} numberOfLines={2}>{link.lastError}</AppText>
           </View>
         ) : null}
-        <ChevronRight size={18} color={colors.textMuted} />
+        <View style={styles.watchedListCardFooter}>
+          <AppText muted style={styles.watchedListCardMeta}>{checkedLabel}</AppText>
+          <ChevronRight size={16} color={colors.textMuted} />
+        </View>
       </View>
-      {previewProducts.length > 0 && firstNew ? (
-        <View style={styles.watchedListPreviewRow}>
-          <View style={styles.watchedListPreviewThumbs}>
-            {previewProducts.map((product) => (
-              product.imageUrl ? (
-                <Image key={product.id} source={{ uri: product.imageUrl }} style={styles.watchedListPreviewThumb} accessibilityLabel="" />
-              ) : (
-                <View key={product.id} style={[styles.watchedListPreviewThumb, styles.watchedProductImageFallback]}>
-                  <ImageOff size={14} color={colors.textMuted} />
-                </View>
-              )
-            ))}
-          </View>
-          <View style={styles.flex}>
-            <AppText weight="semibold" style={styles.watchedListPreviewTitle} numberOfLines={2}>{firstNew.title}</AppText>
-            <AppText muted style={styles.watchedListPreviewMeta} numberOfLines={1}>
-              {firstNew.brand ? `${firstNew.brand} · ` : ''}
-              {firstNew.priceMinor !== undefined ? formatPrice(firstNew.priceMinor, firstNew.currency) : 'Price unavailable'}
-            </AppText>
-          </View>
-        </View>
-      ) : null}
-      {link.lastError ? (
-        <View style={styles.watchedLinkErrorRow}>
-          <CircleAlert size={15} color={colors.red} />
-          <AppText style={styles.watchedLinkErrorText} numberOfLines={2}>{link.lastError}</AppText>
-        </View>
-      ) : null}
     </Pressable>
   );
 }
@@ -2612,33 +2743,43 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   );
 }
 
-function WatchedListProductRow({ product, isNew, index }: { product: WatchedLinkProduct; isNew: boolean; index: number }) {
+function WatchedListProductRow({ product, isNew, index, onRemove }: { product: WatchedLinkProduct; isNew: boolean; index: number; onRemove: () => void }) {
   const priceLabel = product.priceMinor !== undefined ? formatPrice(product.priceMinor, product.currency) : 'Price unavailable';
   return (
-    <Pressable
-      accessibilityRole="link"
-      accessibilityLabel={`${isNew ? 'New: ' : ''}${product.title}, ${priceLabel}`}
-      onPress={() => { Linking.openURL(product.url).catch(() => undefined); }}
-      style={({ pressed }) => [styles.watchedProductRow, index > 0 && styles.watchedProductDivider, pressed && styles.watchedProductRowPressed]}
-    >
-      {product.imageUrl ? (
-        <Image source={{ uri: product.imageUrl }} style={styles.watchedProductImage} accessibilityLabel="" />
-      ) : (
-        <View style={[styles.watchedProductImage, styles.watchedProductImageFallback]}>
-          <ImageOff size={16} color={colors.textMuted} />
+    <View style={[styles.watchedProductRowWrap, index > 0 && styles.watchedProductDivider]}>
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={`${isNew ? 'New: ' : ''}${product.title}, ${priceLabel}`}
+        onPress={() => { Linking.openURL(product.url).catch(() => undefined); }}
+        style={({ pressed }) => [styles.watchedProductRowMain, pressed && styles.watchedProductRowPressed]}
+      >
+        {product.imageUrl ? (
+          <Image source={{ uri: product.imageUrl }} style={styles.watchedProductImage} accessibilityLabel="" />
+        ) : (
+          <View style={[styles.watchedProductImage, styles.watchedProductImageFallback]}>
+            <ImageOff size={16} color={colors.textMuted} />
+          </View>
+        )}
+        <View style={styles.flex}>
+          <View style={styles.watchedProductTitleRow}>
+            {isNew ? <View testID="watched-new-pill" style={styles.watchedProductNewPill}><AppText weight="bold" style={styles.watchedProductNewPillText}>NEW</AppText></View> : null}
+            <AppText weight="semibold" style={styles.watchedProductTitle} numberOfLines={2}>{product.title}</AppText>
+          </View>
+          <AppText muted style={styles.watchedProductMeta}>
+            {product.brand ? `${product.brand} · ` : ''}{priceLabel}
+          </AppText>
         </View>
-      )}
-      <View style={styles.flex}>
-        <View style={styles.watchedProductTitleRow}>
-          {isNew ? <View testID="watched-new-pill" style={styles.watchedProductNewPill}><AppText weight="bold" style={styles.watchedProductNewPillText}>NEW</AppText></View> : null}
-          <AppText weight="semibold" style={styles.watchedProductTitle} numberOfLines={2}>{product.title}</AppText>
-        </View>
-        <AppText muted style={styles.watchedProductMeta}>
-          {product.brand ? `${product.brand} · ` : ''}{priceLabel}
-        </AppText>
-      </View>
-      <ChevronRight size={18} color={colors.textMuted} />
-    </Pressable>
+        <ChevronRight size={18} color={colors.textMuted} />
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Remove ${product.title} from this watched list`}
+        onPress={onRemove}
+        style={styles.watchedProductRemoveButton}
+      >
+        <X size={16} color={colors.textMuted} />
+      </Pressable>
+    </View>
   );
 }
 
@@ -2647,6 +2788,8 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState<WatchedLinksNotice>();
+  const [productSort, setProductSort] = useState<WatchedProductSort>('new_first');
+  const [restoring, setRestoring] = useState(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -2691,7 +2834,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
       await load();
       return;
     }
-    const count = result.link.products.length;
+    const count = visibleWatchedLinkProducts(result.link).length;
     if (result.firstCheck) {
       setNotice({ tone: 'success', message: `Baseline saved: ${count} ${count === 1 ? 'product' : 'products'}. Future checks will flag new arrivals.` });
     } else if (result.newProducts.length) {
@@ -2720,6 +2863,40 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
     );
   }
 
+  function removeProduct(product: WatchedLinkProduct) {
+    Alert.alert(
+      'Remove from this list?',
+      `Qeemat will stop showing "${product.title}" in this watched list. Future checks will not flag it as new.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            await ignoreWatchedLinkProduct(linkId, product.id).catch(() => undefined);
+            if (mounted.current) {
+              setNotice({ tone: 'info', message: 'Removed from this list. You can restore it below.' });
+              await load();
+            }
+          }
+        }
+      ]
+    );
+  }
+
+  async function restoreRemoved() {
+    if (!link || restoring) { return; }
+    setRestoring(true);
+    for (const productId of link.ignoredProductIds) {
+      await restoreWatchedLinkProduct(linkId, productId).catch(() => undefined);
+    }
+    if (mounted.current) {
+      setNotice({ tone: 'info', message: 'Restored removed products to this list.' });
+      await load();
+      setRestoring(false);
+    }
+  }
+
   if (loading) {
     return (
       <View style={styles.app}>
@@ -2743,7 +2920,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
   }
 
   const source = getWatchedListSource(link.siteKey);
-  const ordered = orderedWatchedLinkProducts(link);
+  const ordered = sortWatchedLinkProducts(link, productSort);
   const newIds = new Set(link.newProductIds);
   const newProducts = ordered.filter((product) => newIds.has(product.id));
   const earlierProducts = ordered.filter((product) => !newIds.has(product.id));
@@ -2753,7 +2930,9 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
       ? `Checked ${formatRelativeTime(link.lastCheckedAt)}`
       : `Last attempt ${formatRelativeTime(link.lastCheckedAt)}`
     : 'Not checked yet';
-  const countLabel = `${link.products.length} ${link.products.length === 1 ? 'product' : 'products'}`;
+  const countLabel = `${ordered.length} ${ordered.length === 1 ? 'product' : 'products'}`;
+  const ignoredCount = link.ignoredProductIds.length;
+  const groupedNewFirst = productSort === 'new_first';
 
   return (
     <View testID="watched-list-screen" style={styles.app}>
@@ -2814,17 +2993,43 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
           </Surface>
         ) : null}
 
-        {link.products.length === 0 ? (
+        {ordered.length > 0 ? (
+          <View style={styles.watchedListSortSection}>
+            <AppText weight="semibold" style={styles.filterLabel}>Sort</AppText>
+            <View style={styles.textFilterRail}>
+              {WATCHED_PRODUCT_SORT_OPTIONS.map((option) => {
+                const active = productSort === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    testID={`watched-list-sort-${option.value}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sort by ${option.label}`}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setProductSort(option.value)}
+                    style={({ pressed }) => [styles.textFilterButton, active && styles.textFilterButtonSelected, pressed && styles.storeFilterButtonPressed]}
+                  >
+                    <AppText weight="semibold" style={[styles.textFilterText, active && styles.textFilterTextSelected]}>{option.label}</AppText>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {ordered.length === 0 ? (
           <Surface variant="muted" padding="md" style={styles.watchedLinksEmpty}>
             <AppText muted>
-              {link.lastError
-                ? 'This list has not been read successfully yet. Tap Check now to try again.'
-                : link.lastSuccessAt
-                  ? 'No products are listed for this link right now.'
-                  : 'Tap Check now to load the baseline products for this list.'}
+              {ignoredCount > 0
+                ? 'All products in this snapshot are removed from this list. Restore them below or run a new check.'
+                : link.lastError
+                  ? 'This list has not been read successfully yet. Tap Check now to try again.'
+                  : link.lastSuccessAt
+                    ? 'No products are listed for this link right now.'
+                    : 'Tap Check now to load the baseline products for this list.'}
             </AppText>
           </Surface>
-        ) : (
+        ) : groupedNewFirst ? (
           <>
             {newProducts.length ? (
               <View testID="watched-list-new-section" style={styles.watchedListSection}>
@@ -2836,7 +3041,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
                 </View>
                 <Surface padding="none" style={[styles.watchedListProductsCard, styles.watchedListNewCard]}>
                   {newProducts.map((product, index) => (
-                    <WatchedListProductRow key={product.id} product={product} isNew index={index} />
+                    <WatchedListProductRow key={product.id} product={product} isNew index={index} onRemove={() => removeProduct(product)} />
                   ))}
                 </Surface>
               </View>
@@ -2848,7 +3053,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
               {earlierProducts.length ? (
                 <Surface padding="none" style={styles.watchedListProductsCard}>
                   {earlierProducts.map((product, index) => (
-                    <WatchedListProductRow key={product.id} product={product} isNew={false} index={index} />
+                    <WatchedListProductRow key={product.id} product={product} isNew={false} index={index} onRemove={() => removeProduct(product)} />
                   ))}
                 </Surface>
               ) : (
@@ -2856,7 +3061,31 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
               )}
             </View>
           </>
+        ) : (
+          <View style={styles.watchedListSection}>
+            <AppText weight="bold" accessibilityRole="header" style={styles.watchedListSectionTitle}>Products ({ordered.length})</AppText>
+            <Surface padding="none" style={styles.watchedListProductsCard}>
+              {ordered.map((product, index) => (
+                <WatchedListProductRow key={product.id} product={product} isNew={newIds.has(product.id)} index={index} onRemove={() => removeProduct(product)} />
+              ))}
+            </Surface>
+          </View>
         )}
+
+        {ignoredCount > 0 ? (
+          <Pressable
+            testID="watched-restore-removed"
+            accessibilityRole="button"
+            accessibilityLabel={`Restore ${ignoredCount} removed ${ignoredCount === 1 ? 'product' : 'products'}`}
+            disabled={restoring}
+            onPress={restoreRemoved}
+            style={styles.watchedRestoreRow}
+          >
+            <AppText weight="semibold" style={styles.watchedLinksInlineActionText}>
+              {restoring ? 'Restoring…' : `Restore ${ignoredCount} removed ${ignoredCount === 1 ? 'product' : 'products'}`}
+            </AppText>
+          </Pressable>
+        ) : null}
 
         <AppText muted style={styles.watchedLinksHelp}>
           {source?.displayName ?? 'This store'} loads more items after scrolling; Qeemat reads the products returned on the first page. Opening this list acknowledges the unread dot; NEW badges stay visible until the next successful check.
@@ -4502,6 +4731,13 @@ const styles = StyleSheet.create({
   controlSheetContent: {
     gap: 20
   },
+  watchlistControlsSheet: {
+    maxHeight: '96%'
+  },
+  watchlistControlsContent: {
+    gap: 12,
+    paddingBottom: 8
+  },
   watchlistToolbar: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -4593,10 +4829,15 @@ const styles = StyleSheet.create({
     fontSize: 14
   },
   textFilterRail: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     paddingVertical: 2
   },
   textFilterButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     minHeight: layoutMetrics.touchTarget,
     justifyContent: 'center',
     borderRadius: radius.sm,
@@ -5575,6 +5816,25 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 10
   },
+  watchedProductRowWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2
+  },
+  watchedProductRowMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10
+  },
+  watchedProductRemoveButton: {
+    width: 36,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
   watchedProductDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border
@@ -5625,6 +5885,13 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontSize: 14
   },
+  watchedListSortSection: {
+    gap: 8
+  },
+  watchedRestoreRow: {
+    alignItems: 'center',
+    paddingVertical: 10
+  },
   emptyActions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -5663,6 +5930,97 @@ const styles = StyleSheet.create({
   watchedListsEmptyText: {
     fontSize: 13,
     lineHeight: 18
+  },
+  watchedListCard: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.borderStrong,
+    paddingVertical: 12,
+    gap: 12
+  },
+  watchedListCardCompact: {
+    flexDirection: 'column'
+  },
+  watchedListCardPressed: {
+    opacity: 0.84
+  },
+  watchedListCardVisual: {
+    width: 88,
+    height: 100,
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden'
+  },
+  watchedListCardVisualCompact: {
+    width: 72,
+    height: 72
+  },
+  watchedListCollage: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    width: '100%',
+    height: '100%',
+    gap: 2
+  },
+  watchedListCollageImage: {
+    width: '49%',
+    height: '49%',
+    backgroundColor: colors.surface
+  },
+  watchedListCollageImageSingle: {
+    width: '100%',
+    height: '100%'
+  },
+  watchedListVisualBadge: {
+    position: 'absolute',
+    left: 4,
+    bottom: 4,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border
+  },
+  watchedListCardContent: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4
+  },
+  watchedListCardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6
+  },
+  watchedListCardTitle: {
+    flex: 1,
+    fontSize: 16,
+    lineHeight: 22
+  },
+  watchedListCardMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5
+  },
+  watchedListCardMeta: {
+    fontSize: 12,
+    lineHeight: 16
+  },
+  watchedListCardPreview: {
+    fontSize: 13,
+    lineHeight: 18
+  },
+  watchedListCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 2
   },
   watchedListTile: {
     backgroundColor: colors.surface,

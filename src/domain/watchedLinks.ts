@@ -5,7 +5,10 @@ import type { SiteKey } from './types';
 
 export const MAX_WATCHED_LINKS = 8;
 export const MAX_WATCHED_LINK_PRODUCTS = 120;
+export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
 export const DEFAULT_WATCHED_LIST_SITE_KEY: SiteKey = 'brands_for_less';
+
+export type WatchedProductSort = 'new_first' | 'price_asc' | 'price_desc' | 'added_newest' | 'added_oldest';
 
 export type WatchedListSource = {
   siteKey: SiteKey;
@@ -55,6 +58,8 @@ export type WatchedLink = {
   lastError?: string;
   /** IDs seen on the most recent successful check, used for the next diff. */
   knownProductIds: string[];
+  /** Product IDs hidden from this list until restored; never treated as new again. */
+  ignoredProductIds: string[];
   /** Current products from the most recent successful check. */
   products: WatchedLinkProduct[];
   /** IDs that appeared since the previous successful check. */
@@ -369,6 +374,8 @@ export function applyWatchedLinkCheck(
 ): { link: WatchedLink; newProducts: WatchedLinkProduct[]; firstCheck: boolean } {
   const firstCheck = !link.lastSuccessAt;
   const known = new Set(link.knownProductIds);
+  const ignoredProductIds = link.ignoredProductIds ?? [];
+  const ignored = new Set(ignoredProductIds);
   const previousById = new Map(link.products.map((product) => [product.id, product]));
   const legacyFirstSeenAt = link.lastSuccessAt ?? link.createdAt ?? checkedAt;
   const enrichedProducts = products.map((product) => {
@@ -381,7 +388,9 @@ export function applyWatchedLinkCheck(
     const existingFirstSeenAt = previousById.get(product.id)?.firstSeenAt;
     return { ...product, firstSeenAt: existingFirstSeenAt || legacyFirstSeenAt };
   });
-  const newProducts = firstCheck ? [] : enrichedProducts.filter((product) => !known.has(product.id));
+  const newProducts = firstCheck
+    ? []
+    : enrichedProducts.filter((product) => !known.has(product.id) && !ignored.has(product.id));
   return {
     firstCheck,
     newProducts,
@@ -392,6 +401,7 @@ export function applyWatchedLinkCheck(
       lastSuccessAt: checkedAt,
       lastError: undefined,
       knownProductIds: enrichedProducts.map((product) => product.id),
+      ignoredProductIds: [...ignoredProductIds],
       products: enrichedProducts,
       newProductIds: newProducts.map((product) => product.id),
       newDetectedAt: newProducts.length ? checkedAt : undefined,
@@ -427,19 +437,33 @@ export function notificationForWatchedLink(
   };
 }
 
-export function totalNewWatchedProducts(links: WatchedLink[]): number {
-  return links.reduce((total, link) => total + link.newProductIds.length, 0);
+type WatchedLinkNewInput = Pick<WatchedLink, 'newProductIds'> & { ignoredProductIds?: string[] };
+type WatchedLinkUnreadState = Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'> & { ignoredProductIds?: string[] };
+type WatchedLinkProductsInput = Pick<WatchedLink, 'products' | 'newProductIds'> & { ignoredProductIds?: string[] };
+
+function effectiveNewProductIds(link: WatchedLinkNewInput): string[] {
+  const ignored = link.ignoredProductIds;
+  if (!ignored?.length) {
+    return link.newProductIds;
+  }
+  const ignoredIds = new Set(ignored);
+  return link.newProductIds.filter((id) => !ignoredIds.has(id));
 }
 
-export function isWatchedLinkUnread(link: Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'>): boolean {
-  return link.newProductIds.length > 0 && !link.newAcknowledgedAt;
+export function totalNewWatchedProducts(links: WatchedLinkNewInput[]): number {
+  return links.reduce((total, link) => total + effectiveNewProductIds(link).length, 0);
 }
 
-export function watchedLinkUnreadCount(link: Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'>): number {
-  return isWatchedLinkUnread(link) ? link.newProductIds.length : 0;
+export function isWatchedLinkUnread(link: WatchedLinkUnreadState): boolean {
+  return watchedLinkUnreadCount(link) > 0;
 }
 
-export function totalUnreadWatchedProducts(links: Pick<WatchedLink, 'newProductIds' | 'newAcknowledgedAt'>[]): number {
+export function watchedLinkUnreadCount(link: WatchedLinkUnreadState): number {
+  const count = effectiveNewProductIds(link).length;
+  return count > 0 && !link.newAcknowledgedAt ? count : 0;
+}
+
+export function totalUnreadWatchedProducts(links: WatchedLinkUnreadState[]): number {
   return links.reduce((total, link) => total + watchedLinkUnreadCount(link), 0);
 }
 
@@ -485,6 +509,107 @@ export function orderedWatchedLinkProducts(link: Pick<WatchedLink, 'products' | 
   return [...newProducts, ...remaining.map(({ product }) => product)];
 }
 
+export function isWatchedProductIgnored(link: { ignoredProductIds?: string[] }, productId: string): boolean {
+  return (link.ignoredProductIds ?? []).includes(productId);
+}
+
+/** Ordered products with per-list ignored items hidden. */
+export function visibleWatchedLinkProducts(link: WatchedLinkProductsInput): WatchedLinkProduct[] {
+  const ordered = orderedWatchedLinkProducts(link);
+  const ignored = link.ignoredProductIds;
+  if (!ignored?.length) {
+    return ordered;
+  }
+  const ignoredIds = new Set(ignored);
+  return ordered.filter((product) => !ignoredIds.has(product.id));
+}
+
+/**
+ * Hides a product from this list. The snapshot and known IDs stay intact so it
+ * can be restored later, and its current new flag is pruned so it never counts
+ * as unread again.
+ */
+export function ignoreWatchedLinkProduct(link: WatchedLink, productId: string): WatchedLink {
+  const ignored = link.ignoredProductIds ?? [];
+  const ignoredProductIds = ignored.includes(productId)
+    ? [...ignored]
+    : [...ignored, productId].slice(-MAX_IGNORED_WATCHED_PRODUCTS);
+  const newProductIds = link.newProductIds.filter((id) => id !== productId);
+  return {
+    ...link,
+    ignoredProductIds,
+    newProductIds,
+    newDetectedAt: newProductIds.length ? link.newDetectedAt : undefined,
+    newAcknowledgedAt: newProductIds.length ? link.newAcknowledgedAt : undefined
+  };
+}
+
+/** Shows an ignored product again; restoring never marks it as new. */
+export function restoreWatchedLinkProduct(link: WatchedLink, productId: string): WatchedLink {
+  return {
+    ...link,
+    ignoredProductIds: (link.ignoredProductIds ?? []).filter((id) => id !== productId)
+  };
+}
+
+function priceValue(priceMinor: number | undefined): number | undefined {
+  return typeof priceMinor === 'number' && Number.isFinite(priceMinor) ? priceMinor : undefined;
+}
+
+/**
+ * Sort visible (non-ignored) products without mutating the stored snapshot.
+ * Ties keep original listing order. Products without a price sort last for
+ * both price directions; price ties break by firstSeenAt descending.
+ */
+export function sortWatchedLinkProducts(link: WatchedLinkProductsInput, sort: WatchedProductSort): WatchedLinkProduct[] {
+  if (sort === 'new_first') {
+    return visibleWatchedLinkProducts(link);
+  }
+  const ignoredIds = new Set(link.ignoredProductIds ?? []);
+  const entries = link.products
+    .map((product, index) => ({ product, index }))
+    .filter(({ product }) => !ignoredIds.has(product.id));
+
+  if (sort === 'added_newest' || sort === 'added_oldest') {
+    entries.sort((left, right) => {
+      const leftTime = timestampValue(left.product.firstSeenAt);
+      const rightTime = timestampValue(right.product.firstSeenAt);
+      if (leftTime !== rightTime) {
+        if (sort === 'added_newest') {
+          return rightTime > leftTime ? 1 : -1;
+        }
+        return leftTime < rightTime ? -1 : 1;
+      }
+      return left.index - right.index;
+    });
+    return entries.map(({ product }) => product);
+  }
+
+  entries.sort((left, right) => {
+    const leftPrice = priceValue(left.product.priceMinor);
+    const rightPrice = priceValue(right.product.priceMinor);
+    if (leftPrice !== undefined && rightPrice !== undefined) {
+      if (leftPrice !== rightPrice) {
+        if (sort === 'price_asc') {
+          return leftPrice < rightPrice ? -1 : 1;
+        }
+        return leftPrice > rightPrice ? -1 : 1;
+      }
+    } else if (leftPrice !== undefined) {
+      return -1;
+    } else if (rightPrice !== undefined) {
+      return 1;
+    }
+    const leftTime = timestampValue(left.product.firstSeenAt);
+    const rightTime = timestampValue(right.product.firstSeenAt);
+    if (leftTime !== rightTime) {
+      return rightTime > leftTime ? 1 : -1;
+    }
+    return left.index - right.index;
+  });
+  return entries.map(({ product }) => product);
+}
+
 function compareTimestampsDescending(left: string | undefined, right: string | undefined): number {
   const leftTime = timestampValue(left);
   const rightTime = timestampValue(right);
@@ -505,8 +630,8 @@ export function sortWatchedListsForDisplay(links: WatchedLink[]): WatchedLink[] 
     if (leftUnread !== rightUnread) {
       return leftUnread ? -1 : 1;
     }
-    const leftHasNew = left.newProductIds.length > 0;
-    const rightHasNew = right.newProductIds.length > 0;
+    const leftHasNew = effectiveNewProductIds(left).length > 0;
+    const rightHasNew = effectiveNewProductIds(right).length > 0;
     if (leftHasNew !== rightHasNew) {
       return leftHasNew ? -1 : 1;
     }

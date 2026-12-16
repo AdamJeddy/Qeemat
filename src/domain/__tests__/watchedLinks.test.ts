@@ -3,18 +3,24 @@ import {
   WATCHED_LIST_SOURCES,
   WatchedLink,
   WatchedLinkProduct,
+  WatchedProductSort,
   acknowledgeWatchedLink,
   applyWatchedLinkCheck,
   getWatchedListSource,
+  ignoreWatchedLinkProduct,
   isWatchedLinkUnread,
+  isWatchedProductIgnored,
   markWatchedLinkFailed,
   normalizeWatchedLinkUrl,
   notificationForWatchedLink,
   orderedWatchedLinkProducts,
   parseWatchedLinkHtml,
+  restoreWatchedLinkProduct,
+  sortWatchedLinkProducts,
   sortWatchedListsForDisplay,
   totalNewWatchedProducts,
   totalUnreadWatchedProducts,
+  visibleWatchedLinkProducts,
   watchedLinkId,
   watchedLinkNotificationId,
   watchedLinkUnreadCount
@@ -49,6 +55,7 @@ function makeWatchedLink(overrides: Partial<WatchedLink> = {}): WatchedLink {
     siteKey: 'brands_for_less',
     createdAt: t09,
     knownProductIds: [],
+    ignoredProductIds: [],
     products: [],
     newProductIds: [],
     ...overrides
@@ -381,6 +388,25 @@ describe('unread and acknowledgement helpers', () => {
     expect(totalNewWatchedProducts(links)).toBe(3);
   });
 
+  it('does not count ignored ids in unread or new totals', () => {
+    const partiallyIgnored = {
+      ...baseLink,
+      id: 'bfl-partially-ignored',
+      newProductIds: [p1.id, 'brands_for_less:2'],
+      ignoredProductIds: ['brands_for_less:2']
+    };
+    expect(isWatchedLinkUnread(partiallyIgnored)).toBe(true);
+    expect(watchedLinkUnreadCount(partiallyIgnored)).toBe(1);
+    expect(totalUnreadWatchedProducts([partiallyIgnored])).toBe(1);
+    expect(totalNewWatchedProducts([partiallyIgnored])).toBe(1);
+
+    const onlyIgnoredNew = { ...partiallyIgnored, newProductIds: ['brands_for_less:2'] };
+    expect(isWatchedLinkUnread(onlyIgnoredNew)).toBe(false);
+    expect(watchedLinkUnreadCount(onlyIgnoredNew)).toBe(0);
+    expect(totalUnreadWatchedProducts([onlyIgnoredNew])).toBe(0);
+    expect(totalNewWatchedProducts([onlyIgnoredNew])).toBe(0);
+  });
+
   it('acknowledges a copy without clearing new ids and leaves links without new ids unchanged', () => {
     const unread = { ...baseLink, newProductIds: [p1.id, 'brands_for_less:2'], newDetectedAt: t12 };
     const acknowledged = acknowledgeWatchedLink(unread, t13);
@@ -435,6 +461,230 @@ describe('ordered watched products', () => {
     const link = makeWatchedLink({ products: [old, mid], newProductIds: ['missing', old.id] });
 
     expect(orderedWatchedLinkProducts(link).map((entry) => entry.id)).toEqual(['old', 'mid']);
+  });
+});
+
+describe('ignored watched products', () => {
+  const p1 = product('brands_for_less:1', 'Shoe one');
+  const p2 = product('brands_for_less:2', 'Shoe two');
+  const p3 = product('brands_for_less:3', 'Shoe three');
+  const p4 = product('brands_for_less:4', 'Shoe four');
+
+  it('hides an ignored product, prunes its new flag and keeps the snapshot for restoring', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const checked = applyWatchedLinkCheck(baseline, [p1, p2, p3], t12).link;
+    expect(checked.newProductIds).toEqual([p2.id, p3.id]);
+
+    const ignored = ignoreWatchedLinkProduct(checked, p2.id);
+    expect(ignored).not.toBe(checked);
+    expect(ignored.ignoredProductIds).toEqual([p2.id]);
+    expect(ignored.newProductIds).toEqual([p3.id]);
+    expect(ignored.newDetectedAt).toBe(t12);
+    expect(ignored.newAcknowledgedAt).toBeUndefined();
+    expect(ignored.products).toEqual(checked.products);
+    expect(ignored.knownProductIds).toEqual(checked.knownProductIds);
+    expect(checked.ignoredProductIds).toEqual([]);
+    expect(checked.newProductIds).toEqual([p2.id, p3.id]);
+
+    expect(isWatchedProductIgnored(ignored, p2.id)).toBe(true);
+    expect(isWatchedProductIgnored(ignored, p3.id)).toBe(false);
+    expect(watchedLinkUnreadCount(ignored)).toBe(1);
+    expect(visibleWatchedLinkProducts(ignored).map((entry) => entry.id)).toEqual([p3.id, p1.id]);
+
+    const ignoredAll = ignoreWatchedLinkProduct(ignored, p3.id);
+    expect(ignoredAll.ignoredProductIds).toEqual([p2.id, p3.id]);
+    expect(ignoredAll.newProductIds).toEqual([]);
+    expect(ignoredAll.newDetectedAt).toBeUndefined();
+    expect(ignoredAll.newAcknowledgedAt).toBeUndefined();
+    expect(isWatchedLinkUnread(ignoredAll)).toBe(false);
+    expect(ignoredAll.products.map((entry) => entry.id)).toEqual([p1.id, p2.id, p3.id]);
+    expect(ignoredAll.knownProductIds).toEqual([p1.id, p2.id, p3.id]);
+  });
+
+  it('keeps acknowledgement while new items remain and clears it when the last new item is ignored', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const checked = applyWatchedLinkCheck(baseline, [p1, p2, p3], t12).link;
+    const acknowledged = acknowledgeWatchedLink(checked, t13);
+
+    const oneLeft = ignoreWatchedLinkProduct(acknowledged, p2.id);
+    expect(oneLeft.newProductIds).toEqual([p3.id]);
+    expect(oneLeft.newAcknowledgedAt).toBe(t13);
+    expect(oneLeft.newDetectedAt).toBe(t12);
+
+    const noneLeft = ignoreWatchedLinkProduct(oneLeft, p3.id);
+    expect(noneLeft.newProductIds).toEqual([]);
+    expect(noneLeft.newAcknowledgedAt).toBeUndefined();
+    expect(noneLeft.newDetectedAt).toBeUndefined();
+
+    const repeated = ignoreWatchedLinkProduct(noneLeft, p2.id);
+    expect(repeated.ignoredProductIds).toEqual([p2.id, p3.id]);
+    expect(noneLeft.ignoredProductIds).toEqual([p2.id, p3.id]);
+  });
+
+  it('never flags ignored products as new and keeps current ignored ids known', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const ignoredBeforeAppearing = { ...baseline, ignoredProductIds: [p2.id] };
+
+    const appeared = applyWatchedLinkCheck(ignoredBeforeAppearing, [p1, p2], t12);
+    expect(appeared.firstCheck).toBe(false);
+    expect(appeared.newProducts).toEqual([]);
+    expect(appeared.link.newProductIds).toEqual([]);
+    expect(appeared.link.newDetectedAt).toBeUndefined();
+    expect(appeared.link.newAcknowledgedAt).toBeUndefined();
+    expect(appeared.link.ignoredProductIds).toEqual([p2.id]);
+    expect(appeared.link.knownProductIds).toEqual([p1.id, p2.id]);
+    expect(appeared.link.products).toEqual([
+      { ...p1, firstSeenAt: t10 },
+      { ...p2, firstSeenAt: t12 }
+    ]);
+
+    const next = applyWatchedLinkCheck(appeared.link, [p1, p2], t14);
+    expect(next.newProducts).toEqual([]);
+    expect(next.link.newProductIds).toEqual([]);
+    expect(next.link.ignoredProductIds).toEqual([p2.id]);
+    expect(next.link.knownProductIds).toEqual([p1.id, p2.id]);
+    expect(next.link.products).toEqual([
+      { ...p1, firstSeenAt: t10 },
+      { ...p2, firstSeenAt: t12 }
+    ]);
+
+    const restored = restoreWatchedLinkProduct(next.link, p2.id);
+    expect(restored).not.toBe(next.link);
+    expect(restored.ignoredProductIds).toEqual([]);
+    expect(restored.newProductIds).toEqual([]);
+    expect(restored.newDetectedAt).toBeUndefined();
+    expect(restored.knownProductIds).toEqual([p1.id, p2.id]);
+    expect(isWatchedLinkUnread(restored)).toBe(false);
+    expect(visibleWatchedLinkProducts(restored).map((entry) => entry.id)).toEqual([p2.id, p1.id]);
+    expect(next.link.ignoredProductIds).toEqual([p2.id]);
+  });
+
+  it('flags only non-ignored new products and preserves ignored ids through a check', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1, p2], t10).link;
+    const ignored = ignoreWatchedLinkProduct(baseline, p2.id);
+
+    const next = applyWatchedLinkCheck(ignored, [p1, p2, p3, p4], t12);
+    expect(next.newProducts).toEqual([
+      { ...p3, firstSeenAt: t12 },
+      { ...p4, firstSeenAt: t12 }
+    ]);
+    expect(next.link.newProductIds).toEqual([p3.id, p4.id]);
+    expect(next.link.ignoredProductIds).toEqual([p2.id]);
+    expect(next.link.knownProductIds).toEqual([p1.id, p2.id, p3.id, p4.id]);
+    expect(next.link.products).toEqual([
+      { ...p1, firstSeenAt: t10 },
+      { ...p2, firstSeenAt: t10 },
+      { ...p3, firstSeenAt: t12 },
+      { ...p4, firstSeenAt: t12 }
+    ]);
+  });
+
+  it('restores an ignored product as an earlier item without marking it new', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const withNew = applyWatchedLinkCheck(baseline, [p1, p2], t12).link;
+    const ignored = ignoreWatchedLinkProduct(withNew, p2.id);
+    const next = applyWatchedLinkCheck(ignored, [p1, p2, p3], t14);
+
+    expect(next.newProducts).toEqual([{ ...p3, firstSeenAt: t14 }]);
+    expect(next.link.newProductIds).toEqual([p3.id]);
+
+    const restored = restoreWatchedLinkProduct(next.link, p2.id);
+    expect(restored.ignoredProductIds).toEqual([]);
+    expect(restored.newProductIds).toEqual([p3.id]);
+    expect(restored.newDetectedAt).toBe(t14);
+    expect(restored.newAcknowledgedAt).toBeUndefined();
+    expect(restored.knownProductIds).toEqual([p1.id, p2.id, p3.id]);
+    expect(orderedWatchedLinkProducts(restored).map((entry) => entry.id)).toEqual([p3.id, p2.id, p1.id]);
+    expect(restored.products.find((entry) => entry.id === p2.id)?.firstSeenAt).toBe(t12);
+  });
+});
+
+describe('visible and sorted watched products', () => {
+  const t15 = '2026-12-16T15:00:00.000Z';
+  const newA = product('new-a', 'New A', { priceMinor: 10000, firstSeenAt: t11 });
+  const newB = product('new-b', 'New B', { priceMinor: 30000, firstSeenAt: t16 });
+  const oldA = product('old-a', 'Old A', { priceMinor: 20000, firstSeenAt: t13 });
+  const oldB = product('old-b', 'Old B', { priceMinor: 10000, firstSeenAt: t15 });
+  const oldC = product('old-c', 'Old C', { priceMinor: undefined, firstSeenAt: t13 });
+  const oldD = product('old-d', 'Old D', { priceMinor: 10000, firstSeenAt: t14 });
+  const oldE = product('old-e', 'Old E', { priceMinor: undefined, firstSeenAt: t12 });
+  const ignored = product('ignored', 'Ignored', { priceMinor: 100, firstSeenAt: t16 });
+  const link = makeWatchedLink({
+    products: [newA, newB, oldA, oldB, oldC, oldD, oldE, ignored],
+    newProductIds: [newA.id, newB.id],
+    ignoredProductIds: [ignored.id]
+  });
+
+  it('keeps orderedWatchedLinkProducts unchanged and filters ignored ids through visibleWatchedLinkProducts', () => {
+    expect(orderedWatchedLinkProducts(link).map((entry) => entry.id)).toEqual([
+      'new-a', 'new-b', 'ignored', 'old-b', 'old-d', 'old-a', 'old-c', 'old-e'
+    ]);
+    expect(visibleWatchedLinkProducts(link).map((entry) => entry.id)).toEqual([
+      'new-a', 'new-b', 'old-b', 'old-d', 'old-a', 'old-c', 'old-e'
+    ]);
+    expect(link.products.map((entry) => entry.id)).toEqual([
+      'new-a', 'new-b', 'old-a', 'old-b', 'old-c', 'old-d', 'old-e', 'ignored'
+    ]);
+  });
+
+  it('supports new_first, added_newest and added_oldest over visible products', () => {
+    expect(sortWatchedLinkProducts(link, 'new_first')).toEqual(visibleWatchedLinkProducts(link));
+    expect(sortWatchedLinkProducts(link, 'new_first').map((entry) => entry.id)).toEqual([
+      'new-a', 'new-b', 'old-b', 'old-d', 'old-a', 'old-c', 'old-e'
+    ]);
+    expect(sortWatchedLinkProducts(link, 'added_newest').map((entry) => entry.id)).toEqual([
+      'new-b', 'old-b', 'old-d', 'old-a', 'old-c', 'old-e', 'new-a'
+    ]);
+    expect(sortWatchedLinkProducts(link, 'added_oldest').map((entry) => entry.id)).toEqual([
+      'new-a', 'old-e', 'old-a', 'old-c', 'old-d', 'old-b', 'new-b'
+    ]);
+  });
+
+  it('supports price_asc and price_desc with unpriced products last', () => {
+    expect(sortWatchedLinkProducts(link, 'price_asc').map((entry) => entry.id)).toEqual([
+      'old-b', 'old-d', 'new-a', 'old-a', 'new-b', 'old-c', 'old-e'
+    ]);
+    expect(sortWatchedLinkProducts(link, 'price_desc').map((entry) => entry.id)).toEqual([
+      'new-b', 'old-a', 'old-b', 'old-d', 'new-a', 'old-c', 'old-e'
+    ]);
+  });
+
+  it('breaks price ties by firstSeenAt descending and then listing order', () => {
+    const first = product('first', 'First', { priceMinor: 10000, firstSeenAt: t13 });
+    const second = product('second', 'Second', { priceMinor: 10000, firstSeenAt: t13 });
+    const newer = product('newer', 'Newer', { priceMinor: 10000, firstSeenAt: t14 });
+    const older = product('older', 'Older', { priceMinor: 20000, firstSeenAt: t15 });
+    const tied = makeWatchedLink({ products: [first, second, newer, older] });
+
+    expect(sortWatchedLinkProducts(tied, 'price_asc').map((entry) => entry.id)).toEqual(['newer', 'first', 'second', 'older']);
+    expect(sortWatchedLinkProducts(tied, 'price_desc').map((entry) => entry.id)).toEqual(['older', 'newer', 'first', 'second']);
+  });
+
+  it('treats a zero price as priced and missing prices as last', () => {
+    const free = product('free', 'Free', { priceMinor: 0, firstSeenAt: t10 });
+    const priced = product('priced', 'Priced', { priceMinor: 500, firstSeenAt: t11 });
+    const missing = product('missing', 'Missing', { priceMinor: undefined, firstSeenAt: t12 });
+    const mixed = makeWatchedLink({ products: [missing, priced, free] });
+
+    expect(sortWatchedLinkProducts(mixed, 'price_asc').map((entry) => entry.id)).toEqual(['free', 'priced', 'missing']);
+    expect(sortWatchedLinkProducts(mixed, 'price_desc').map((entry) => entry.id)).toEqual(['priced', 'free', 'missing']);
+  });
+
+  it('does not mutate the stored snapshot for any sort mode', () => {
+    const originalIds = link.products.map((entry) => entry.id);
+    const newIdsBefore = link.newProductIds.slice();
+    const ignoredBefore = link.ignoredProductIds.slice();
+    const allSorts: WatchedProductSort[] = ['new_first', 'price_asc', 'price_desc', 'added_newest', 'added_oldest'];
+
+    for (const sort of allSorts) {
+      const result = sortWatchedLinkProducts(link, sort);
+      expect(result).not.toBe(link.products);
+      expect(result.some((entry) => entry.id === ignored.id)).toBe(false);
+    }
+
+    expect(link.products.map((entry) => entry.id)).toEqual(originalIds);
+    expect(link.newProductIds).toEqual(newIdsBefore);
+    expect(link.ignoredProductIds).toEqual(ignoredBefore);
   });
 });
 

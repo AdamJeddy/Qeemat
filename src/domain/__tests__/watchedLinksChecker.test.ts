@@ -43,6 +43,7 @@ function makeLink(overrides: Partial<WatchedLink> = {}): WatchedLink {
     label: validation.label,
     createdAt: t09,
     knownProductIds: [],
+    ignoredProductIds: [],
     products: [],
     newProductIds: [],
     ...overrides
