@@ -2997,9 +2997,9 @@ describe('Watchlist watched lists', () => {
       await act(async () => { tree = renderer.create(<AddListScreen navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
       await flush();
       const input = () => tree!.root.findAllByProps({ accessibilityLabel: 'List link' })[0];
-      act(() => input().props.onChangeText('https://www.noon.com/en-ae/new-arrivals/'));
+      act(() => input().props.onChangeText('https://www.example.com/en-ae/new-arrivals/'));
       await act(async () => { await tree!.root.findByProps({ label: 'Track list' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
-      expect(textOf(tree!)).toContain('Only Brands For Less links can be watched right now.');
+      expect(textOf(tree!)).toContain('Only supported store links can be watched right now.');
       expect(await listWatchedLinks()).toHaveLength(0);
 
       act(() => input().props.onChangeText(productUrl));
@@ -3016,6 +3016,67 @@ describe('Watchlist watched lists', () => {
       expect(links).toHaveLength(1);
       expect(mockCheckWatchedLinkNow).toHaveBeenCalledWith(links[0].id);
       expect(navigate).toHaveBeenCalledWith({ name: 'watchedList', id: links[0].id });
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('shows every store with typed examples, fills a selected example and detects a pasted store', async () => {
+    const navigate = jest.fn();
+    mockCheckWatchedLinkNow.mockResolvedValue(undefined);
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<AddListScreen navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const storeButtons = tree!.root.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('add-list-source-') && typeof node.props.onPress === 'function');
+      expect(new Set(storeButtons.map((node) => node.props.testID)).size).toBe(21);
+      expect(textOf(tree!)).toContain('Examples from Brands For Less');
+      expect(textOf(tree!)).toContain('New Arrivals');
+      expect(textOf(tree!)).toContain('Filtered');
+
+      const noonButton = tree!.root.findAll((node) => node.props.testID === 'add-list-source-noon' && typeof node.props.onPress === 'function')[0];
+      expect(noonButton).toBeDefined();
+      act(() => noonButton.props.onPress());
+      await flush();
+      expect(textOf(tree!)).toContain('Examples from Noon UAE');
+      expect(textOf(tree!)).toContain('Deals');
+      expect(textOf(tree!)).toContain('Search: shoes');
+      const noonExampleIds = new Set(tree!.root
+        .findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('add-list-example-noon-') && typeof node.props.onPress === 'function')
+        .map((node) => node.props.testID));
+      expect(noonExampleIds.size).toBe(4);
+
+      const searchExample = tree!.root.findAll((node) => (
+        typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('add-list-example-noon-')
+        && typeof node.props.onPress === 'function'
+        && String(node.props.accessibilityLabel).includes('search')
+      ))[0];
+      expect(searchExample).toBeDefined();
+      act(() => searchExample.props.onPress());
+      await flush();
+      const input = () => tree!.root.findAllByProps({ accessibilityLabel: 'List link' })[0];
+      expect(input().props.value).toBe('https://www.noon.com/uae-en/search/?q=shoes');
+
+      await act(async () => {
+        await tree!.root.findByProps({ label: 'Track list' }).props.onPress();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      const links = await listWatchedLinks();
+      expect(links).toHaveLength(1);
+      expect(links[0]).toEqual(expect.objectContaining({
+        siteKey: 'noon',
+        url: 'https://www.noon.com/uae-en/search/?q=shoes',
+        label: 'Search: shoes'
+      }));
+      expect(navigate).toHaveBeenCalledWith({ name: 'watchedList', id: links[0].id });
+
+      act(() => input().props.onChangeText('https://www.adidas.ae/en/men-shoes'));
+      await flush();
+      expect(textOf(tree!)).toContain('Examples from Adidas UAE');
+      expect(textOf(tree!)).toContain('New Arrivals');
+      expect(input().props.placeholder).toBe('https://www.adidas.ae/en/...');
     } finally {
       await act(async () => tree?.unmount());
     }

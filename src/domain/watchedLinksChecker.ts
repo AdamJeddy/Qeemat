@@ -9,7 +9,9 @@ import {
   getWatchedListSource,
   markWatchedLinkFailed,
   notificationForWatchedLink,
-  parseWatchedLinkHtml
+  parseWatchedLinkHtml,
+  watchedListRequestUrl,
+  watchedListSearchQueryForUrl
 } from './watchedLinks';
 import type { SiteKey } from './types';
 
@@ -54,10 +56,10 @@ const BROWSER_HEADERS = {
 };
 
 /**
- * Load a watched listing page. For BFL the Android WebView is the primary
- * path because Cloudflare rejects non-browser HTTP clients; plain HTTP is the
- * fallback when the native browser is unavailable (web preview, tests, or a
- * failed WebView attempt). Other watched-list sources go straight to HTTP.
+ * Load a watched listing page. `webview_first` sources try the native browser
+ * before HTTP (BFL and protected storefronts); `http_first` and `api` sources
+ * go straight to HTTP. `mode` lets the checker orchestrate a WebView retry
+ * after an HTTP page failed to parse.
  */
 export async function fetchWatchedLinkHtml(
   url: string,
@@ -66,14 +68,16 @@ export async function fetchWatchedLinkHtml(
     webView?: (url: string) => Promise<string | null>;
     fetcher?: WatchedLinkFetcher;
     timeoutMs?: number;
+    mode?: 'webview' | 'http';
   } = {}
 ): Promise<string | null> {
   const source = getWatchedListSource(options.siteKey);
-  const webViewFirst = !options.siteKey || source?.siteKey === 'brands_for_less';
+  const requestUrl = options.siteKey ? watchedListRequestUrl(url, options.siteKey) : url;
+  const webViewFirst = options.mode === 'webview' || (options.mode !== 'http' && (!options.siteKey || source?.fetchMode === 'webview_first'));
   if (webViewFirst) {
     const webView = options.webView ?? fetchDiscoveryHtmlViaWebView;
     try {
-      const html = await webView(url);
+      const html = await webView(requestUrl);
       if (html) {
         return html;
       }
@@ -81,12 +85,18 @@ export async function fetchWatchedLinkHtml(
       // Fall through to the HTTP request below.
     }
   }
+  if (options.mode === 'webview') {
+    return null;
+  }
 
   const fetcher = options.fetcher ?? (fetch as unknown as WatchedLinkFetcher);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? WATCHED_LINK_HTTP_TIMEOUT_MS);
   try {
-    const response = await fetcher(url, { headers: BROWSER_HEADERS, signal: controller.signal });
+    const headers = source?.provider === 'html' || !source
+      ? BROWSER_HEADERS
+      : { ...BROWSER_HEADERS, Accept: 'application/json,text/plain,*/*' };
+    const response = await fetcher(requestUrl, { headers, signal: controller.signal });
     if (!response.ok || !response.text) {
       return null;
     }
@@ -112,25 +122,53 @@ export async function checkWatchedLink(
     notifyLocalAlert(notification.title, notification.message, notification.notificationId));
   const checkedAt = now();
 
-  let html: string | null;
-  try {
-    const fetchHtml = dependencies.fetchHtml
-      ?? ((url: string) => fetchWatchedLinkHtml(url, { siteKey: link.siteKey }));
-    html = await fetchHtml(link.url);
-  } catch {
-    html = null;
+  let products: WatchedLinkProduct[] | undefined;
+  let failureMessage = 'Could not load the link. Check your connection or try again.';
+  if (dependencies.fetchHtml) {
+    let html: string | null = null;
+    try {
+      html = await dependencies.fetchHtml(link.url);
+    } catch {
+      html = null;
+    }
+    if (html) {
+      try {
+        products = parseWatchedLinkHtml(html, link, checkedAt);
+      } catch (error) {
+        failureMessage = messageFor(error, 'Could not read products from this link. Try again later.');
+      }
+    }
+  } else {
+    const source = getWatchedListSource(link.siteKey);
+    const searchQuery = watchedListSearchQueryForUrl(link.url, link.siteKey);
+    // webview_first: one adaptive attempt (native browser, then HTTP).
+    // api listing: JSON endpoint only. Everything else: HTTP, then a native
+    // WebView retry when the HTTP body could not be parsed (challenge/JS page).
+    const strategies: Array<'http' | 'webview' | undefined> = source?.fetchMode === 'webview_first'
+      ? [undefined]
+      : source?.fetchMode === 'api' && (!searchQuery || source.siteKey === 'ay_accessories')
+        ? ['http']
+        : ['http', 'webview'];
+    for (const strategy of strategies) {
+      let html: string | null = null;
+      try {
+        html = await fetchWatchedLinkHtml(link.url, { siteKey: link.siteKey, mode: strategy });
+      } catch {
+        html = null;
+      }
+      if (!html) {
+        continue;
+      }
+      try {
+        products = parseWatchedLinkHtml(html, link, checkedAt);
+        break;
+      } catch (error) {
+        failureMessage = messageFor(error, 'Could not read products from this link. Try again later.');
+      }
+    }
   }
-  if (!html) {
-    const failed = markWatchedLinkFailed(link, checkedAt, 'Could not load the link. Check your connection or try again.');
-    await saveLink(failed).catch(() => undefined);
-    return { ok: false, link: failed, message: failed.lastError! };
-  }
-
-  let products: WatchedLinkProduct[];
-  try {
-    products = parseWatchedLinkHtml(html, link, checkedAt);
-  } catch (error) {
-    const message = messageFor(error, 'Could not read products from this link. Try again later.');
+  if (!products) {
+    const message = failureMessage;
     const failed = markWatchedLinkFailed(link, checkedAt, message);
     await saveLink(failed).catch(() => undefined);
     return { ok: false, link: failed, message };

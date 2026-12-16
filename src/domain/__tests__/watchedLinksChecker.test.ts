@@ -130,11 +130,19 @@ describe('watched link checks', () => {
   it('passes the link siteKey when defaulting to fetchWatchedLinkHtml', async () => {
     mockWebView.mockResolvedValue('<html>this WebView response should not be used</html>');
     const originalFetch = globalThis.fetch;
-    const fetchMock = jest.fn().mockResolvedValue({ ok: true, text: async () => listing(1) });
+    const noonValidation = normalizeWatchedLinkUrl('https://www.noon.com/uae-en/noon-deals-ae/');
+    if (!noonValidation.ok) { throw new Error('noon test link should be valid'); }
+    const noonHtml = '<html><body><script>window.x=[{offer_code:"abc", sku:"N12345", name:"Noon Shoe", brand:"Puma", sale_price:159, pdp_url:"/noon-shoe/N12345/p/", image_url:"https://f.nooncdn.com/x.jpg", is_buyable:!0}];</script></body></html>';
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, text: async () => noonHtml });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const saves: WatchedLink[] = [];
     try {
-      const result = await checkWatchedLink(makeLink({ siteKey: 'noon' }), {
+      const result = await checkWatchedLink(makeLink({
+        id: noonValidation.id,
+        siteKey: noonValidation.siteKey,
+        url: noonValidation.url,
+        label: noonValidation.label
+      }), {
         saveLink: async (link) => { saves.push(link); },
         now: () => t10,
         notifier: jest.fn().mockResolvedValue(true)
@@ -142,9 +150,9 @@ describe('watched link checks', () => {
       expect(result.ok).toBe(true);
       expect(mockWebView).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).toHaveBeenCalledWith(exampleUrl, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
+      expect(fetchMock).toHaveBeenCalledWith(noonValidation.url, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
       expect(saves[0].products).toEqual([
-        expect.objectContaining({ id: 'brands_for_less:1', firstSeenAt: t10 })
+        expect.objectContaining({ id: 'noon:N12345', title: 'Noon Shoe', priceMinor: 15900, firstSeenAt: t10 })
       ]);
     } finally {
       globalThis.fetch = originalFetch;

@@ -1,7 +1,16 @@
 /* eslint-disable no-bitwise -- FNV-1a hash for stable link and notification IDs. */
 import type { DiscoveryCollection } from './discovery';
+import { DISCOVERY_SOURCE_MAPS } from './discoverySources';
 import { parseDiscoveryListing } from './discoveryListings';
+import { normalizeSearchQuery, parseSearchPage, type SearchRequest } from './discoverySearch';
+import { parseRenderedSearch } from './searchRenderedListings';
+import { getSiteByKey } from './sites';
 import type { SiteKey } from './types';
+import { WATCHED_LIST_SOURCES } from './watchedListSources';
+import type { WatchedListSource } from './watchedListSources';
+
+export { WATCHED_LIST_SOURCES } from './watchedListSources';
+export type { WatchedListExample, WatchedListExampleKind, WatchedListSource } from './watchedListSources';
 
 export const MAX_WATCHED_LINKS = 8;
 export const MAX_WATCHED_LINK_PRODUCTS = 120;
@@ -9,27 +18,6 @@ export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
 export const DEFAULT_WATCHED_LIST_SITE_KEY: SiteKey = 'brands_for_less';
 
 export type WatchedProductSort = 'new_first' | 'price_asc' | 'price_desc' | 'added_newest' | 'added_oldest';
-
-export type WatchedListSource = {
-  siteKey: SiteKey;
-  displayName: string;
-  shortName: string;
-  notificationLabel: string;
-  exampleUrl: string;
-  placeholder: string;
-};
-
-/** Stores whose listing pages can be watched. BFL is the only supported source for now. */
-export const WATCHED_LIST_SOURCES: WatchedListSource[] = [
-  {
-    siteKey: 'brands_for_less',
-    displayName: 'Brands For Less',
-    shortName: 'BFL',
-    notificationLabel: 'BFL',
-    exampleUrl: 'https://www.brandsforless.com/en-ae/new-arrivals/',
-    placeholder: 'https://www.brandsforless.com/en-ae/new-arrivals/...'
-  }
-];
 
 export function getWatchedListSource(siteKey: SiteKey | string | undefined): WatchedListSource | undefined {
   return WATCHED_LIST_SOURCES.find((source) => source.siteKey === siteKey);
@@ -99,7 +87,15 @@ const TRACKING_PARAMS = new Set([
   '_gl',
   'igshid',
   'ref',
-  'referrer'
+  'referrer',
+  'srsltid',
+  'yclid',
+  'mc_cid',
+  'mc_eid',
+  '_hsenc',
+  '_hsmi',
+  'spm',
+  'sc_uid'
 ]);
 
 const UPPERCASE_TOKENS = new Set(['eu', 'uk', 'us', 'aed', 'bfl']);
@@ -206,6 +202,151 @@ function formatSizeFilter(rawSize: string): string {
   return `Size: ${system.toUpperCase()} ${value}`;
 }
 
+type WatchedSearchRule = {
+  path: RegExp;
+  param?: string;
+  extract?: (parsed: ParsedLink) => string | undefined;
+};
+
+/**
+ * Search URLs are recognized per store using the same patterns Explore uses.
+ * A query is required: a bare /search page is not a watchable search list.
+ */
+const WATCHED_SEARCH_RULES: Partial<Record<SiteKey, WatchedSearchRule>> = {
+  noon: { path: /^\/uae-en\/search\/?$/i, param: 'q' },
+  carrefour_uae: { path: /^\/mafuae\/en\/search\/?$/i, param: 'keyword' },
+  nike_uae: { path: /^\/en\/search\/?$/i, param: 'q' },
+  sun_sand_sports: { path: /^\/search\/?$/i, param: 'q' },
+  level_shoes: { path: /^\/search\/?$/i, param: 'term' },
+  ounass: {
+    path: /^\/(?:women|men|kids)\/?$/i,
+    extract: (parsed) => {
+      const location = paramValue(parsed, 'fh_location');
+      return location ? /\$s=([^/$]+)/i.exec(location)?.[1] : undefined;
+    }
+  },
+  amazon_ae: { path: /^\/s\/?$/i, param: 'k' },
+  adidas: { path: /^\/en\/search\/?$/i, param: 'q' },
+  puma_uae: { path: /^\/ae\/en\/search\/?$/i, param: 'q' },
+  decathlon_uae: { path: /^\/search\/?$/i, param: 'q' },
+  salomon_gcc: { path: /^\/search\/?$/i, param: 'q' },
+  sephora_uae: { path: /^\/ae-en\/search\/?$/i, param: 'q' },
+  faces_uae: { path: /^\/en\/search\/?$/i, param: 'q' },
+  centrepoint_uae: { path: /^\/ae\/en\/search\/?$/i, param: 'q' },
+  namshi: { path: /^\/uae-en\/search\/?$/i, param: 'q' },
+  the_deal: { path: /^\/ae-en\/search\/?$/i, param: 'q' },
+  hm_uae: { path: /^\/en\/search\/?$/i, param: 'q' },
+  zara_uae: { path: /^\/ae\/en\/search\/?$/i, param: 'searchTerm' },
+  ay_accessories: {
+    path: /^(?:\/|\/shop\/?|\/wp-json\/wc\/store\/v1\/products\/?)$/i,
+    extract: (parsed) => paramValue(parsed, 's') ?? paramValue(parsed, 'search')
+  },
+  sharaf_dg: {
+    path: /^(?:\/search\/?|\/?)$/i,
+    extract: (parsed) => paramValue(parsed, 'q') ?? paramValue(parsed, 's')
+  }
+};
+
+function watchedSearchQuery(parsed: ParsedLink, source: WatchedListSource): string | undefined {
+  const rule = WATCHED_SEARCH_RULES[source.siteKey];
+  if (!rule || !rule.path.test(parsed.pathname)) {
+    return undefined;
+  }
+  const raw = rule.extract ? rule.extract(parsed) : rule.param ? paramValue(parsed, rule.param) : undefined;
+  if (!raw) {
+    return undefined;
+  }
+  const query = normalizeSearchQuery(raw);
+  return query.length >= 2 ? query : undefined;
+}
+
+function watchedSourceHostnames(source: WatchedListSource): string[] {
+  if (source.hosts?.length) {
+    return [source.host, ...source.hosts];
+  }
+  return [source.host, ...(getSiteByKey(source.siteKey)?.hostnames ?? [])];
+}
+
+function watchedSourceForHost(host: string): WatchedListSource | undefined {
+  const normalized = host.toLowerCase();
+  return WATCHED_LIST_SOURCES.find((source) => watchedSourceHostnames(source).some((candidate) => candidate.toLowerCase() === normalized));
+}
+
+function normalizeListingPath(pathname: string): string {
+  const collapsed = pathname.replace(/\/{2,}/g, '/');
+  return collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+}
+
+function discoveryParamKey(params: [string, string][]): string {
+  return [...params]
+    .filter(([key]) => {
+      const lower = key.toLowerCase();
+      return !TRACKING_PARAMS.has(lower) && !lower.startsWith('utm_');
+    })
+    .sort(([left], [right]) => left.toLowerCase().localeCompare(right.toLowerCase()))
+    .map(([key, value]) => `${key.toLowerCase()}=${value}`)
+    .join('&');
+}
+
+/** Reuse the curated label from the discovery source map when this exact listing is mapped. */
+function discoveryLabelFor(source: WatchedListSource, parsed: ParsedLink): string | undefined {
+  const targetPath = normalizeListingPath(parsed.pathname).replace(/\/+$/, '');
+  const targetParams = discoveryParamKey(parsed.params);
+  for (const collection of DISCOVERY_SOURCE_MAPS) {
+    if (collection.siteKey !== source.siteKey || !collection.url) { continue; }
+    const candidate = parseLink(collection.url);
+    if (!candidate) { continue; }
+    if (normalizeListingPath(candidate.pathname).replace(/\/+$/, '') !== targetPath) { continue; }
+    if (discoveryParamKey(candidate.params) === targetParams) { return collection.label; }
+  }
+  return undefined;
+}
+
+const LISTING_PATH_NOISE = new Set(['shop', 'collections', 'collection', 'product-category', 'category', 'categories', 'c', 'p', 'products', 'store', 'en', 'ae', 'uae-en', 'en-ae', 'ae-en', 'mafuae', 'me-en']);
+
+function humanizeListingPath(source: WatchedListSource, pathname: string): string {
+  const segments = normalizeListingPath(pathname)
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => {
+      try { return decodeURIComponent(segment); } catch { return segment; }
+    })
+    .map((segment) => segment
+      .replace(/\.html?$/i, '')
+      .replace(/-l\d+$/i, '')
+      .replace(/-\d{4,}$/i, '')
+      .replace(/[_+]+/g, '-'))
+    .filter((segment) => !LISTING_PATH_NOISE.has(segment.toLowerCase()))
+    .filter((segment) => /[a-z]{2,}/i.test(segment) && !/^\d+$/.test(segment) && !/^[a-z]?\d{3,}$/i.test(segment));
+  const last = segments.slice(-2).join(' ');
+  return last ? titleCase(last) : `${source.displayName} listing`;
+}
+
+function exampleLabelFor(source: WatchedListSource, parsed: ParsedLink): string | undefined {
+  const targetPath = normalizeListingPath(parsed.pathname).replace(/\/+$/, '');
+  const targetParams = discoveryParamKey(parsed.params);
+  for (const example of source.examples) {
+    if (example.kind === 'search') { continue; }
+    const candidate = parseLink(example.url);
+    if (!candidate) { continue; }
+    if (normalizeListingPath(candidate.pathname).replace(/\/+$/, '') === targetPath && discoveryParamKey(candidate.params) === targetParams) {
+      return example.label;
+    }
+  }
+  return undefined;
+}
+
+function watchedListLabelFor(source: WatchedListSource, normalizedUrl: string, searchQuery?: string): string {
+  if (searchQuery) {
+    return `Search: ${searchQuery}`;
+  }
+  const parsed = parseLink(normalizedUrl);
+  if (!parsed) {
+    return `${source.displayName} listing`;
+  }
+  return exampleLabelFor(source, parsed) ?? discoveryLabelFor(source, parsed) ?? humanizeListingPath(source, parsed.pathname);
+}
+
 export function watchedLinkLabel(normalizedUrl: string): string {
   const parsed = parseLink(normalizedUrl);
   if (!parsed) {
@@ -243,14 +384,17 @@ export function watchedLinkLabel(normalizedUrl: string): string {
   return parts.join(' · ');
 }
 
+const PRODUCT_LINK_MESSAGE = 'That is a product link. Paste a category, search or filtered listing link, or track it as a product instead.';
+
 /**
- * Validate and normalize a BFL listing link. Filters are preserved; only
- * known tracking parameters and fragments are removed.
+ * Validate and normalize a store listing or search link. Filters are preserved;
+ * only tracking parameters and fragments are removed. BFL keeps its historical
+ * label, trailing-slash and error-message behavior for existing saved links.
  */
 export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
-    return { ok: false, message: 'Paste a Brands For Less link first.' };
+    return { ok: false, message: 'Paste a store listing or search link first.' };
   }
 
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
@@ -259,26 +403,26 @@ export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
     return { ok: false, message: 'That does not look like a valid link.' };
   }
 
-  if (parsed.host !== 'brandsforless.com' && parsed.host !== 'www.brandsforless.com') {
-    return { ok: false, message: 'Only Brands For Less links can be watched right now.' };
+  const source = watchedSourceForHost(parsed.host);
+  if (!source) {
+    return { ok: false, message: 'Only supported store links can be watched right now.' };
   }
 
-  let pathname = parsed.pathname.replace(/\/{2,}/g, '/');
-  if (!pathname.startsWith('/')) {
-    pathname = `/${pathname}`;
+  const bfl = source.siteKey === 'brands_for_less';
+  let pathname = normalizeListingPath(parsed.pathname);
+  if (bfl && !pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(pathname)) {
+    pathname += '/';
   }
-  if (/\/p(?:\/|$)/i.test(pathname)) {
+  if (source.productPath.test(pathname)) {
     return {
       ok: false,
-      message: 'That is a product link. Paste a category or new-arrivals link, or track it as a product instead.'
+      message: bfl
+        ? 'That is a product link. Paste a category or new-arrivals link, or track it as a product instead.'
+        : PRODUCT_LINK_MESSAGE
     };
   }
-  const pathSegments = pathname.split('/').filter(Boolean);
-  if (pathSegments.length <= 1) {
+  if (bfl && pathname.split('/').filter(Boolean).length <= 1) {
     return { ok: false, message: 'Paste a BFL new-arrivals or category link with filters.' };
-  }
-  if (!pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(pathname)) {
-    pathname += '/';
   }
 
   const filtered: [string, string][] = [];
@@ -293,14 +437,55 @@ export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
     .sort(([left], [right]) => left.toLowerCase().localeCompare(right.toLowerCase()))
     .map(([key, value]) => `${encodeQueryPart(key)}=${encodeQueryPart(value)}`)
     .join('&');
-  const normalizedUrl = `https://www.brandsforless.com${pathname}${search ? `?${search}` : ''}`;
+  const searchQuery = watchedSearchQuery(parsed, source);
+  if (!searchQuery && !source.listingPath.test(`${pathname}${search ? `?${search}` : ''}`)) {
+    if (bfl) {
+      return { ok: false, message: 'Paste a BFL new-arrivals or category link with filters.' };
+    }
+    return { ok: false, message: `Paste a ${source.displayName} category, brand, sale, search or listing link.` };
+  }
+
+  const normalizedUrl = `https://${source.host}${pathname}${search ? `?${search}` : ''}`;
+  const label = bfl
+    ? watchedLinkLabel(normalizedUrl)
+    : watchedListLabelFor(source, normalizedUrl, searchQuery);
   return {
     ok: true,
     url: normalizedUrl,
-    id: watchedLinkId(normalizedUrl),
-    label: watchedLinkLabel(normalizedUrl),
-    siteKey: DEFAULT_WATCHED_LIST_SITE_KEY
+    id: watchedLinkId(normalizedUrl, source.siteKey),
+    label,
+    siteKey: source.siteKey
   };
+}
+
+/**
+ * Query for a supported watched-list search URL, or undefined for a listing.
+ * Used by the checker to choose the search parser and API fetch endpoint.
+ */
+export function watchedListSearchQueryForUrl(normalizedUrl: string, siteKey?: SiteKey): string | undefined {
+  const parsed = parseLink(normalizedUrl);
+  const source = getWatchedListSource(siteKey ?? watchedSourceForHost(parsed?.host ?? '')?.siteKey);
+  return parsed && source ? watchedSearchQuery(parsed, source) : undefined;
+}
+
+/**
+ * URL requested by the checker. API listings resolve to their provider
+ * endpoint; searches stay on the storefront HTML except AY, whose storefront
+ * search is resolved to its WooCommerce Store API search feed.
+ */
+export function watchedListRequestUrl(normalizedUrl: string, siteKey: SiteKey): string {
+  const source = getWatchedListSource(siteKey);
+  if (!source) {
+    return normalizedUrl;
+  }
+  const parsed = parseLink(normalizedUrl);
+  const searchQuery = parsed ? watchedSearchQuery(parsed, source) : undefined;
+  if (searchQuery) {
+    return source.siteKey === 'ay_accessories'
+      ? `https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=20&search=${encodeURIComponent(searchQuery)}`
+      : normalizedUrl;
+  }
+  return source.fetchMode === 'api' && source.fetchUrl ? source.fetchUrl(normalizedUrl) : normalizedUrl;
 }
 
 function isBlockedPage(html: string): boolean {
@@ -314,8 +499,20 @@ function isBlockedPage(html: string): boolean {
   );
 }
 
+function isChallengePage(html: string): boolean {
+  return isBlockedPage(html) ||
+    /reference&#|access denied|robot check|id=["']captchacharacters["']|\/errors\/validateCaptcha|verify (?:that )?you are (?:a )?human|request blocked|datadome/i.test(html);
+}
+
 function isExplicitEmptyListing(html: string): boolean {
-  return /\b0\s+items\b|no (?:products|results|items|matches)\b|did not match|couldn['’]t find|no products found/i.test(html);
+  // Templates and scripts can contain empty-state copy even when the visible
+  // grid has products (e.g. Sharaf DG's Algolia hit template), so only visible
+  // markup decides whether a page intentionally reports no items.
+  const visible = html
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<template\b[\s\S]*?<\/template>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ');
+  return /\b0\s+(?:items|products|results)\b|no (?:products|results|items|matches)\b|did not match|couldn['’]t find|no products found|nothing (?:was )?found/i.test(visible);
 }
 
 function toWatchedProduct(product: ReturnType<typeof parseDiscoveryListing>[number]): WatchedLinkProduct {
@@ -330,10 +527,39 @@ function toWatchedProduct(product: ReturnType<typeof parseDiscoveryListing>[numb
   };
 }
 
+function searchRequestFor(source: WatchedListSource, url: string): SearchRequest {
+  return {
+    id: `watched-search-${source.siteKey}`,
+    label: 'Product search',
+    category: 'general',
+    siteKey: source.siteKey,
+    provider: source.siteKey === 'ay_accessories' ? 'woocommerce' : 'html',
+    url: watchedListRequestUrl(url, source.siteKey)
+  };
+}
+
+function parseWatchedSearchHtml(
+  html: string,
+  link: Pick<WatchedLink, 'id' | 'url' | 'label'> & { siteKey?: SiteKey },
+  source: WatchedListSource,
+  query: string,
+  observedAt: string
+): WatchedLinkProduct[] {
+  const page = parseSearchPage(html, searchRequestFor(source, link.url), query, observedAt);
+  if (!page) {
+    if (isChallengePage(html)) {
+      throw new WatchedLinkCheckError(`${source.displayName} showed a security challenge instead of search results. Try again later.`);
+    }
+    throw new WatchedLinkCheckError(`Qeemat could not read products from this ${source.shortName} search. Try again later.`);
+  }
+  return page.products.slice(0, MAX_WATCHED_LINK_PRODUCTS).map(toWatchedProduct);
+}
+
 /**
- * Parse a rendered BFL listing page. A challenge page or an unrecognized page
- * is an error; a listing that explicitly says it has no items is a valid empty
- * result.
+ * Parse a fetched watched listing (HTML storefront, provider JSON, or store
+ * search page). A challenge page or an unrecognized page is an error; a page
+ * that explicitly says it has no items is a valid empty result. BFL keeps its
+ * historical product-listing requirement and error copy.
  */
 export function parseWatchedLinkHtml(
   html: string,
@@ -341,6 +567,59 @@ export function parseWatchedLinkHtml(
   observedAt = new Date().toISOString()
 ): WatchedLinkProduct[] {
   const sourceConfig = getWatchedListSource(link.siteKey) ?? WATCHED_LIST_SOURCES[0];
+  const parsedLink = parseLink(link.url);
+  const searchQuery = parsedLink && sourceConfig.siteKey !== 'brands_for_less'
+    ? watchedSearchQuery(parsedLink, sourceConfig)
+    : undefined;
+  if (searchQuery) {
+    return parseWatchedSearchHtml(html, link, sourceConfig, searchQuery, observedAt);
+  }
+
+  if (sourceConfig.siteKey !== 'brands_for_less') {
+    const source: DiscoveryCollection = {
+      id: `watched-${link.id}`,
+      label: link.label,
+      category: 'general',
+      siteKey: sourceConfig.siteKey,
+      url: link.url,
+      provider: sourceConfig.provider
+    };
+    let products: ReturnType<typeof parseDiscoveryListing>;
+    try {
+      products = parseDiscoveryListing(html, source, observedAt);
+    } catch {
+      throw new WatchedLinkCheckError(`Qeemat could not read products from this ${sourceConfig.shortName} link. Try again later.`);
+    }
+    // Some storefront listing pages (e.g. Sephora's rendered category grid)
+    // use the same current markup as their search pages instead of the feed
+    // parser's legacy formats. Reuse the rendered-markup reader before giving up.
+    if (!products.length) {
+      try {
+        products = parseRenderedSearch(html, sourceConfig.siteKey, observedAt) ?? [];
+      } catch {
+        products = [];
+      }
+    }
+    // Sponsored Amazon cards carry a "Sponsored Ad –" title prefix; they are
+    // paid placements rather than stable new arrivals. Organic cards only.
+    products = products.filter((product) => !/^Sponsored\s+Ad\b/i.test(product.title));
+    if (!products.length) {
+      if (sourceConfig.provider !== 'html') {
+        // A valid provider JSON response with no items is an explicit empty
+        // listing (e.g. a WooCommerce category that currently has no products).
+        return [];
+      }
+      if (isChallengePage(html)) {
+        throw new WatchedLinkCheckError(`${sourceConfig.displayName} showed a security challenge instead of the listing. Try again later.`);
+      }
+      if (isExplicitEmptyListing(html)) {
+        return [];
+      }
+      throw new WatchedLinkCheckError(`Qeemat could not read products from this ${sourceConfig.shortName} link. Try again later.`);
+    }
+    return products.slice(0, MAX_WATCHED_LINK_PRODUCTS).map(toWatchedProduct);
+  }
+
   const hasListing = /<[^>]+\bid=["']product-listing["']/i.test(html);
   if (!hasListing) {
     if (isBlockedPage(html)) {

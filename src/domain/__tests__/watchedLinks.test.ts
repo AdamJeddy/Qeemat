@@ -75,20 +75,22 @@ function product(id: string, title: string, overrides: Partial<WatchedLinkProduc
 }
 
 describe('watched list sources and ids', () => {
-  it('registers BFL as the only watched-list source with its display and add-list copy', () => {
-    expect(WATCHED_LIST_SOURCES).toEqual([
-      {
-        siteKey: 'brands_for_less',
-        displayName: 'Brands For Less',
-        shortName: 'BFL',
-        notificationLabel: 'BFL',
-        exampleUrl: 'https://www.brandsforless.com/en-ae/new-arrivals/',
-        placeholder: 'https://www.brandsforless.com/en-ae/new-arrivals/...'
-      }
-    ]);
+  it('keeps BFL as the first watched-list source with its display and add-list copy', () => {
+    expect(WATCHED_LIST_SOURCES[0]).toEqual(expect.objectContaining({
+      siteKey: 'brands_for_less',
+      displayName: 'Brands For Less',
+      shortName: 'BFL',
+      notificationLabel: 'BFL',
+      exampleUrl: 'https://www.brandsforless.com/en-ae/new-arrivals/',
+      placeholder: 'https://www.brandsforless.com/en-ae/new-arrivals/...',
+      provider: 'html',
+      fetchMode: 'webview_first'
+    }));
+    expect(WATCHED_LIST_SOURCES[0].examples.length).toBeGreaterThanOrEqual(2);
+    expect(WATCHED_LIST_SOURCES[0].exampleUrl).toBe(WATCHED_LIST_SOURCES[0].examples[0].url);
     expect(DEFAULT_WATCHED_LIST_SITE_KEY).toBe('brands_for_less');
     expect(getWatchedListSource('brands_for_less')).toBe(WATCHED_LIST_SOURCES[0]);
-    expect(getWatchedListSource('noon')).toBeUndefined();
+    expect(getWatchedListSource('noon')).toBeDefined();
     expect(getWatchedListSource(undefined)).toBeUndefined();
   });
 
@@ -126,8 +128,8 @@ describe('BFL watched link validation', () => {
   });
 
   it.each([
-    ['', 'Paste a Brands For Less link first.'],
-    ['https://www.noon.com/en-ae/new-arrivals/', 'Only Brands For Less links can be watched right now.'],
+    ['', 'Paste a store listing or search link first.'],
+    ['https://www.example.com/en-ae/new-arrivals/', 'Only supported store links can be watched right now.'],
     ['https://www.brandsforless.com/en-ae/running-shoes/2078248/p/', 'That is a product link.'],
     ['https://www.brandsforless.com/en-ae/', 'Paste a BFL new-arrivals or category link with filters.'],
     ['not a link', 'That does not look like a valid link.']

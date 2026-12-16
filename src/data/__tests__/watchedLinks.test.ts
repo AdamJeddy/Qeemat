@@ -109,9 +109,9 @@ test('adds new lists at the front of the stored order', async () => {
 });
 
 test('rejects invalid links without writing storage', async () => {
-  expect(await addWatchedLink('https://www.noon.com/en-ae/new-arrivals/')).toEqual({
+  expect(await addWatchedLink('https://www.example.com/shoes')).toEqual({
     ok: false,
-    message: 'Only Brands For Less links can be watched right now.'
+    message: 'Only supported store links can be watched right now.'
   });
   expect(await listWatchedLinks()).toEqual([]);
 });
@@ -410,9 +410,8 @@ test('migrates legacy records: default siteKey and product firstSeenAt fallbacks
       newProductIds: []
     },
     {
-      url: urlFor('epoch'),
-      siteKey: 'noon',
-      products: [legacyProduct('brands_for_less:epoch')],
+      url: 'https://www.noon.com/uae-en/noon-deals-ae/',
+      products: [legacyProduct('noon:epoch')],
       newProductIds: [],
       newAcknowledgedAt: ''
     }
@@ -447,8 +446,9 @@ test('migrates legacy records: default siteKey and product firstSeenAt fallbacks
   expect(createdOnly.ignoredProductIds).toEqual([]);
   expect(createdOnly.products[0].firstSeenAt).toBe(t08);
 
-  const epoch = stored.find((link) => link.url === urlFor('epoch'))!;
-  expect(epoch.siteKey).toBe('brands_for_less');
+  const epoch = stored.find((link) => link.url === 'https://www.noon.com/uae-en/noon-deals-ae/')!;
+  expect(epoch.siteKey).toBe('noon');
+  expect(epoch.id).toMatch(/^noon-/);
   expect(epoch.createdAt).toBe(EPOCH);
   expect(epoch.ignoredProductIds).toEqual([]);
   expect(epoch.products[0].firstSeenAt).toBe(EPOCH);

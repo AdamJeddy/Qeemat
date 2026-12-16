@@ -1,7 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
-  DEFAULT_WATCHED_LIST_SITE_KEY,
   MAX_IGNORED_WATCHED_PRODUCTS,
   MAX_WATCHED_LINKS,
   MAX_WATCHED_LINK_PRODUCTS,
@@ -64,10 +63,11 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
   const validation = normalizeWatchedLinkUrl(record.url);
   if (!validation.ok) { return undefined; }
 
-  // Legacy records predate multi-source lists and carry no siteKey. Unknown
-  // siteKeys fall back to BFL because it is the only watcher source so far.
+  // Legacy records predate multi-source lists and carry no siteKey. Infer the
+  // source from the validated URL; an unknown stored key also falls back to
+  // the detected source rather than silently relabelling another store as BFL.
   const storedSiteKey = nonEmptyString(record.siteKey);
-  const siteKey: SiteKey = getWatchedListSource(storedSiteKey)?.siteKey ?? DEFAULT_WATCHED_LIST_SITE_KEY;
+  const siteKey: SiteKey = getWatchedListSource(storedSiteKey)?.siteKey ?? validation.siteKey;
 
   const createdAt = nonEmptyString(record.createdAt) ?? new Date(0).toISOString();
   const lastCheckedAt = nonEmptyString(record.lastCheckedAt);
