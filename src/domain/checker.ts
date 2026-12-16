@@ -1,9 +1,19 @@
-import { isDueForCheck } from './dates';
+import { isDueForBackgroundCheck, normalizeCheckPreference } from './dates';
 import { fetchAndParseProduct } from './parser';
 import { CheckStatus, SnapshotSource, TrackedProduct } from './types';
 import { recordFailedCheck, recordSuccessfulCheck, listTrackedProducts, getTrackedProduct } from '../data/database';
 import { maybeNotifyForCheck } from './notifications';
 import { pricesShareBasis } from './priceBasis';
+
+/** Maximum number of due trackers a single background run may start. */
+export const BACKGROUND_CHECK_LIMIT = 10;
+/** Wall-clock budget for starting new checks in a background due run. A check
+ *  already in flight is allowed to finish, so the run can end slightly over
+ *  budget; 180s plus the worst-case single check (~95s) stays under the 300s
+ *  headless task timeout. */
+export const BACKGROUND_RUN_BUDGET_MS = 180_000;
+/** Stagger between individual background checks. */
+export const BACKGROUND_STAGGER_MS = 15_000;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -17,7 +27,7 @@ function delay(ms: number): Promise<void> {
  */
 function staggerDelayMs(source: SnapshotSource): number {
   if (source === 'background') {
-    return 15000; // 15s between background checks
+    return BACKGROUND_STAGGER_MS;
   }
 
   return 1500; // 1.5s between manual-batch checks
@@ -76,20 +86,56 @@ export async function checkProductById(productId: number): Promise<void> {
   await checkProductNow(product, 'manual_single');
 }
 
-export async function checkDueProducts(limit = 8): Promise<void> {
-  await checkActiveProducts(limit, false, 'background');
+export type CheckDueProductsOptions = {
+  /** Wall-clock budget for starting new checks; defaults to BACKGROUND_RUN_BUDGET_MS. */
+  budgetMs?: number;
+  /** Injectable clock (epoch ms) used for due selection and budget accounting. */
+  now?: () => number;
+};
+
+/**
+ * Bounded background due run: at most `limit` trackers, Daily first, oldest
+ * checked first, and no new check started once the next stagger would exceed
+ * the budget. A check already in flight may finish over budget.
+ */
+export async function checkDueProducts(
+  limit = BACKGROUND_CHECK_LIMIT,
+  options: CheckDueProductsOptions = {}
+): Promise<void> {
+  await checkActiveProducts(limit, false, 'background', {
+    budgetMs: options.budgetMs ?? BACKGROUND_RUN_BUDGET_MS,
+    now: options.now
+  });
 }
 
+/** Manual "Recheck all" passes `products.length` and is never budgeted. */
 export async function checkAllActiveProducts(limit = 8): Promise<void> {
   await checkActiveProducts(limit, true, 'manual_batch');
 }
 
+/** Forced background run (runTestOnce diagnostics); stays unbudgeted. */
 export async function checkAllActiveProductsFromBackground(limit = 8): Promise<void> {
   await checkActiveProducts(limit, true, 'background');
 }
 
 /**
- * Background checks run in bounded batches. Sort candidates by their last
+ * True when at least one active, non-archived tracker is due for a background
+ * check (including the Daily grace window). The app uses this on launch and
+ * foreground to queue a one-off catch-up run when WorkManager missed a run.
+ */
+export async function hasDueBackgroundChecks(now: number = Date.now()): Promise<boolean> {
+  const products = await listTrackedProducts();
+  return products.some((product) =>
+    product.isActive &&
+    !product.isArchived &&
+    isDueForBackgroundCheck(product.lastCheckedAt, product.checkPreference, product.siteKey, now)
+  );
+}
+
+/**
+ * Background checks run in bounded batches. Daily trackers come first so a
+ * backlog of lower-frequency due trackers cannot consume the batch before
+ * them; within the Daily tier and within the remaining trackers, sort by last
  * check time (oldest/never first) so recently checked trackers cannot keep
  * occupying the batch and starve the rest. `updatedAt` is intentionally not
  * used: every successful or failed check stamps it with now, which would keep
@@ -97,6 +143,11 @@ export async function checkAllActiveProductsFromBackground(limit = 8): Promise<v
  */
 export function orderBackgroundCheckCandidates(products: TrackedProduct[]): TrackedProduct[] {
   return [...products].sort((left, right) => {
+    const leftIsDaily = normalizeCheckPreference(left.checkPreference) === 'daily';
+    const rightIsDaily = normalizeCheckPreference(right.checkPreference) === 'daily';
+    if (leftIsDaily !== rightIsDaily) {
+      return leftIsDaily ? -1 : 1;
+    }
     const leftChecked = left.lastCheckedAt ?? '';
     const rightChecked = right.lastCheckedAt ?? '';
     if (leftChecked !== rightChecked) {
@@ -111,17 +162,37 @@ export function orderBackgroundCheckCandidates(products: TrackedProduct[]): Trac
   });
 }
 
-async function checkActiveProducts(limit: number, force: boolean, source: SnapshotSource): Promise<void> {
+type ActiveCheckOptions = {
+  budgetMs?: number;
+  now?: () => number;
+};
+
+async function checkActiveProducts(
+  limit: number,
+  force: boolean,
+  source: SnapshotSource,
+  options: ActiveCheckOptions = {}
+): Promise<void> {
+  const now = options.now ?? Date.now;
+  const startedAt = now();
   const products = await listTrackedProducts();
+  const selectionNow = now();
   const dueProducts = orderBackgroundCheckCandidates(products
     .filter((product) => product.isActive && !product.isArchived)
-    .filter((product) => force || isDueForCheck(product.lastCheckedAt, product.checkPreference, product.siteKey)))
+    .filter((product) => force || isDueForBackgroundCheck(product.lastCheckedAt, product.checkPreference, product.siteKey, selectionNow)))
     .slice(0, limit);
 
   const staggerMs = staggerDelayMs(source);
+  const budgetMs = options.budgetMs;
 
   for (let i = 0; i < dueProducts.length; i++) {
     if (i > 0) {
+      // Stop before waiting out another stagger when that wait alone would
+      // push the run past its budget. A check already in flight is never
+      // interrupted, so the run may finish a little over budget.
+      if (budgetMs !== undefined && now() - startedAt + staggerMs > budgetMs) {
+        break;
+      }
       await delay(staggerMs);
     }
 

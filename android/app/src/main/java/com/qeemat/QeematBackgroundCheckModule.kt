@@ -34,10 +34,15 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
     try {
       val hour = preferredHour.toInt().coerceIn(0, 23)
       val initialDelayMillis = calculateInitialDelayMillis(hour)
+      // Anchor the first run to the preferred hour, then run every 3 hours
+      // (8 runs/day) so the bounded due-only batch can cover daily demand even
+      // if WorkManager delays or skips an individual run. CONNECTED avoids
+      // burning due checks as failed fetches while the device is offline.
       val request =
-          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(24, TimeUnit.HOURS)
+          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(3, TimeUnit.HOURS)
               .setInputData(Data.Builder().putBoolean("force", false).build())
               .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+              .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
               .addTag(PERIODIC_WORK_NAME)
               .build()
 
@@ -118,9 +123,13 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   @ReactMethod
   fun runOnce(promise: Promise) {
     try {
+      // Due-only: "Queue background check once" and the app-open catch-up run
+      // the bounded, Daily-prioritized checkDueProducts() path. Forced
+      // full-batch diagnostics stay in runTestOnce.
       val request =
           OneTimeWorkRequestBuilder<QeematBackgroundWorker>()
-              .setInputData(Data.Builder().putBoolean("force", true).build())
+              .setInputData(Data.Builder().putBoolean("force", false).build())
+              .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
               .addTag(ONE_TIME_WORK_NAME)
               .build()
 
@@ -141,6 +150,7 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   fun runTestOnce(delayMinutes: Double, promise: Promise) {
     try {
       val minutes = delayMinutes.toLong().coerceIn(1, 60)
+      // Diagnostics only: force=true checks active trackers even when not due.
       val request =
           OneTimeWorkRequestBuilder<QeematBackgroundWorker>()
               .setInitialDelay(minutes, TimeUnit.MINUTES)
