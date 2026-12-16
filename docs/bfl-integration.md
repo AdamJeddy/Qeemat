@@ -2,7 +2,27 @@
 
 **Issue:** #9  
 **Status:** Experimental — current rendered parser implemented; Android verification remains incomplete
-**Last reconciled with the repo:** 2026-10-27
+**Last reconciled with the repo:** 2026-12-16
+
+## Fetch-order update — 16 December 2026 (issue #122)
+
+Live checks against the current storefront found that BFL product pages still
+parse correctly when their rendered HTML is available. Five fresh product URLs
+from the filtered [New Arrivals](https://www.brandsforless.com/en-ae/new-arrivals/?max=300&min=125&size=men+shoe-size+eu+445&sub_cat=men+shoes+sports-shoes)
+listing (including Puma, New Balance and Reebok shoes) all parsed with title,
+current AED price and sizes in a fresh browser context. The same URLs were
+served a Cloudflare "Just a moment..." challenge when requested after prior
+non-browser or repeated requests in the same session, and a plain Node HTTP
+request to either a product or listing URL receives a 403 challenge.
+
+That makes the fetch order part of the problem: the app used to send an OkHttp
+request first, receive the challenge, and only then open the WebView. The
+product fetch and BFL discovery-listing refresh now try Android's native
+WebView first and keep the HTTP fetch as a fallback when the WebView is
+unavailable. This avoids sending a non-browser request immediately before the
+browser request and gives each check a single browser attempt. This is a
+browser-observation and unit-test based change; Android device verification is
+still required on #122 before treating BFL as reliable.
 
 ## Current storefront update — 27 October 2026
 
