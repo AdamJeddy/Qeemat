@@ -5,6 +5,7 @@ import { fetchPageHtmlViaWebView } from '../webViewFetcher';
 jest.mock('../webViewFetcher', () => ({ fetchPageHtmlViaWebView: jest.fn().mockResolvedValue(null) }));
 const url = 'https://www.brandsforless.com/en-ae/running-shoes/2078248/p/';
 const page = (sizes: string) => `<script type="application/ld+json">${JSON.stringify({ '@type': 'Product', name: 'Running shoes', image: 'https://f.bflcdn.com/shoe.jpg', offers: { url, price: 159, priceCurrency: 'AED', availability: 'https://schema.org/InStock' } })}</script><div id="product-detail"><div class="expiry_details_content_container">EU</div><ul class="size_list position-relative">${sizes}</ul></div>`;
+const mobilePage = (sizes: string) => `<script type="application/ld+json">${JSON.stringify({ '@type': 'Product', name: 'Running shoes', image: 'https://f.bflcdn.com/shoe.jpg', offers: { url, price: 159, priceCurrency: 'AED', availability: 'https://schema.org/InStock' } })}</script><div id="product-detail"><div class="expiry_details_content_container">EU</div><div class="mobile_size_list"><ul>${sizes}</ul></div><div class="multiSizeTabsContent"><div class="tab-pane active"><div class="mobile_size_list"><ul>${sizes}</ul></div></div><div class="tab-pane"><div class="mobile_size_list"><ul>${sizes}</ul></div></div></div><ul class="size_list"><li class="size_not_available not_clickable"><div class="circle-radio-wrapper"><span class="size_label">47.5</span></div></li></ul></div>`;
 
 describe('current BFL size choices', () => {
   beforeEach(() => { (fetchPageHtmlViaWebView as jest.Mock).mockReset().mockResolvedValue(null); });
@@ -27,6 +28,37 @@ describe('current BFL size choices', () => {
       expect(await fetchAndParseProduct(url)).toEqual({ ok: false, code: 'blocked', message: 'The website blocked this check.' });
       expect(fetchMock).not.toHaveBeenCalled();
     } finally { globalThis.fetch = original; }
+  });
+  it('parses the mobile BFL markup returned by the Android WebView instead of dropping the product', async () => {
+    const original = globalThis.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: false, status: 403, url, text: async () => 'blocked' });
+    globalThis.fetch = fetchMock;
+    (fetchPageHtmlViaWebView as jest.Mock).mockResolvedValueOnce(mobilePage('<li class="size_item small_stock">44.5</li>'));
+    try {
+      const result = await fetchAndParseProduct(url);
+      expect(result).toEqual({ ok: true, product: expect.objectContaining({
+        title: 'Running shoes',
+        priceMinor: 15900,
+        variants: expect.arrayContaining([expect.objectContaining({ label: 'EU 44.5', availability: 'in_stock', priceMinor: 15900 })])
+      }) });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally { globalThis.fetch = original; }
+  });
+  it('deduplicates mobile sizing tabs and keeps unavailable mobile sizes', () => {
+    const html = mobilePage('<li class="size_item small_stock">44.5</li><li class="size_item size_not_available">47.5</li><li class="size_item size_not_available">47.5</li>');
+    const parsed = parseProductHtml('brands_for_less', url, html)!;
+    expect(parsed.variants?.map((variant) => ({ label: variant.label, availability: variant.availability, priceMinor: variant.priceMinor }))).toEqual([
+      { label: 'EU 44.5', availability: 'in_stock', priceMinor: 15900 },
+      { label: 'EU 47.5', availability: 'out_of_stock', priceMinor: undefined }
+    ]);
+  });
+  it('reads desktop-style size labels when the compact size items are absent', () => {
+    const html = page('<li class="size_not_available not_clickable"><div class="circle-radio-wrapper"><span class="size_label">44.5</span></div></li><li><div class="circle-radio-wrapper"><span class="size_label">46</span><p>2 left</p></div></li>');
+    const parsed = parseProductHtml('brands_for_less', url, html)!;
+    expect(parsed.variants?.map((variant) => ({ label: variant.label, availability: variant.availability }))).toEqual([
+      { label: 'EU 44.5', availability: 'out_of_stock' },
+      { label: 'EU 46', availability: 'in_stock' }
+    ]);
   });
   it('does not accept preloaded metadata before BFL size controls have rendered', async () => {
     const original = globalThis.fetch;

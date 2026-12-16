@@ -1,7 +1,7 @@
 # Brands For Less (BFL) Integration
 
 **Issue:** #9  
-**Status:** Experimental — current rendered parser implemented; Android verification remains incomplete
+**Status:** Experimental — product add/recheck and watched-link checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
 **Last reconciled with the repo:** 2026-12-16
 
 ## Fetch-order update — 16 December 2026 (issue #122)
@@ -28,6 +28,50 @@ The same rendered listing cards now back the watched-link feature
 ([watched BFL links](watched-links.md)): the example filtered New Arrivals link
 returned 48 parsed cards, and a watched link records those IDs as its baseline
 for later new-product comparisons.
+
+## Android device finding — 16 December 2026 (issue #122)
+
+Device testing on a Samsung SM-S928B (Android 17) with the WebView-first build
+reproduced the user's error even though the WebView successfully loaded the
+product page. The WebView extracted 432,141 characters of rendered HTML from
+`.../men-fade-nitro-ls-y2k-lace-up-outdoor-shoes-black/2094948/p/`; the app
+then reported “Qeemat could not find product details on this page.”
+
+The mobile page uses different size markup from desktop: the visible sizes are
+`li.size_item` entries inside `.mobile_size_list` (with `small_stock` and
+`size_not_available` classes), while the hidden desktop-style `ul.size_list`
+uses `span.size_label` inside unclassed `li` elements. The old extractor only
+matched `ul.size_list` items carrying `size_item`, found zero variants, and
+`withBflSizeVariants` returned `undefined` for an in-stock product. The
+WebView-first fetch therefore exposed a parser gap rather than a Cloudflare
+failure on this page.
+
+`src/domain/bfl.ts` now reads compact `li.size_item` entries (desktop and
+mobile), reads `span.size_label` entries in desktop-style lists, deduplicates
+the repeated sizing-system tabs, keeps `small_stock` as available, and maps
+`size_not_available`/`not_clickable` to out-of-stock variants. The parser is
+covered against captured desktop and mobile HTML, including the multi-size
+mobile page (`2094169`: EU 40.5–47.5, with 47.5 out of stock).
+
+After rebuilding with that fix, device testing on the SM-S928B succeeded:
+
+- Sharing `.../2094948/p/` opened Add with the parsed title, BFL store, `AED 289`
+  and the `EU 44.5` size choice; confirming tracking saved the product and the
+  detail screen showed `Current price AED 289`, `EU 44.5`, `Checked Just now`.
+- `Check now` on the detail screen fetched the page again through the WebView
+  and added `+1 earlier check, no change` while keeping `In stock` and `AED 289`.
+- Adding the filtered New Arrivals link as a watched link saved a baseline of
+  **48 products**; a later Check now reported “No new products. 48 products are
+  currently listed.”
+- In the background discovery headless task (started while the app was
+  backgrounded), the watched-link check ran after the three discovery sources
+  and posted a local notification: `2 new BFL products` with the filtered link
+  label and first new product title.
+
+One remaining observation: a BFL discovery category that never exposes the
+expected `hover_view_content` cards can consume the WebView timeout (and the
+current fallback retries it once more); this affects discovery refresh latency,
+not product add or watched-link results. It is a follow-up candidate.
 
 ## Current storefront update — 27 October 2026
 
