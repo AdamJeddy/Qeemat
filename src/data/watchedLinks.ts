@@ -2,14 +2,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
   DEFAULT_WATCHED_LIST_SITE_KEY,
+  MAX_IGNORED_WATCHED_PRODUCTS,
   MAX_WATCHED_LINKS,
   MAX_WATCHED_LINK_PRODUCTS,
   WatchedLink,
   WatchedLinkProduct,
   acknowledgeWatchedLink,
   getWatchedListSource,
+  ignoreWatchedLinkProduct as ignoreProductInLink,
   isWatchedLinkUnread,
   normalizeWatchedLinkUrl,
+  restoreWatchedLinkProduct as restoreProductInLink,
   watchedLinkId
 } from '../domain/watchedLinks';
 import type { SiteKey } from '../domain/types';
@@ -77,13 +80,20 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
     ? record.products.map(normalizeProduct).filter((entry): entry is ParsedProduct => Boolean(entry)).slice(0, MAX_WATCHED_LINK_PRODUCTS)
     : [];
   const productIds = new Set(parsedProducts.map(({ product }) => product.id));
+  const ignoredProductIds = Array.isArray(record.ignoredProductIds)
+    ? [...new Set(record.ignoredProductIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, MAX_IGNORED_WATCHED_PRODUCTS)
+    : [];
+  const ignoredIdSet = new Set(ignoredProductIds);
   const knownProductIds = Array.isArray(record.knownProductIds)
     ? [...new Set(record.knownProductIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 500)
     : [];
-  const newProductIds = Array.isArray(record.newProductIds)
+  const storedNewProductIds = Array.isArray(record.newProductIds)
     ? [...new Set(record.newProductIds.filter((id): id is string => typeof id === 'string' && productIds.has(id)))]
     : [];
-  const newIdSet = new Set(newProductIds);
+  // A product flagged as new in storage keeps its newDetectedAt-based
+  // firstSeenAt even if it is ignored now; only the new flag is suppressed.
+  const newIdSet = new Set(storedNewProductIds);
+  const newProductIds = storedNewProductIds.filter((id) => !ignoredIdSet.has(id));
   // Products first seen before firstSeenAt existed: a product flagged as new
   // dates from newDetectedAt, otherwise from the last successful snapshot.
   const legacyFirstSeenAt = lastSuccessAt ?? createdAt;
@@ -104,6 +114,7 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
     lastSuccessAt,
     lastError,
     knownProductIds,
+    ignoredProductIds,
     products,
     newProductIds,
     newDetectedAt,
@@ -166,6 +177,7 @@ export async function addWatchedLink(rawUrl: string): Promise<{ ok: true; link: 
       label: validation.label,
       createdAt: new Date().toISOString(),
       knownProductIds: [],
+      ignoredProductIds: [],
       products: [],
       newProductIds: []
     };
@@ -218,6 +230,30 @@ export async function markWatchedLinkSeen(id: string): Promise<void> {
     if (!isWatchedLinkUnread(link)) { return; }
     links[index] = acknowledgeWatchedLink(link);
     await writeAll(links);
+  });
+}
+
+export async function ignoreWatchedLinkProduct(linkId: string, productId: string): Promise<WatchedLink | undefined> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === linkId);
+    if (index < 0) { return undefined; }
+    const updated = ignoreProductInLink(links[index], productId);
+    links[index] = updated;
+    await writeAll(links);
+    return updated;
+  });
+}
+
+export async function restoreWatchedLinkProduct(linkId: string, productId: string): Promise<WatchedLink | undefined> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === linkId);
+    if (index < 0) { return undefined; }
+    const updated = restoreProductInLink(links[index], productId);
+    links[index] = updated;
+    await writeAll(links);
+    return updated;
   });
 }
 
