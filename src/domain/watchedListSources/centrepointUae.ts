@@ -11,13 +11,13 @@ import type { WatchedListSource } from './types';
  * were previously loaded on Android. Watched lists therefore fetch through
  * the native WebView first and fall back to HTTP.
  *
- * Android WebView verification on 16 December 2026: the category
- * (`/c/women-shoes`) and search (`/search?q=shoes`) examples parsed 48
- * products each. Candidate new-arrivals (`/c/women-newarrivals`) and filtered
- * (`/c/women-clothing-dresses?q=...`) links from the site navigation returned
- * the store's 404 page through the WebView, so they were removed from the
- * shipped examples instead of being advertised as watchable. Category and
- * search remain two distinct verified kinds.
+ * Android WebView verification on 16 December 2026: category
+ * (`/c/women-shoes`), search (`/search?q=shoes`), men's new arrivals
+ * (`/c/men-newarrivals`) and the filtered men's recent-products listing
+ * (`/c/men?q=:index:recent-products&price=,200&range=2,629`, all returned
+ * prices AED 29–199) each parsed 48 products. Earlier candidate URLs
+ * (`/c/women-newarrivals` and `/c/women-clothing-dresses?q=...`) returned the
+ * store's 404 page through the WebView and are not shipped.
  */
 const source: WatchedListSource = {
   siteKey: 'centrepoint_uae',
@@ -33,6 +33,8 @@ const source: WatchedListSource = {
   productPath: /^\/ae\/en\/.+\/p\/[a-z0-9_-]+$/i,
   examples: [
     { kind: 'category', label: 'Women · Shoes', url: 'https://www.centrepointstores.com/ae/en/c/women-shoes' },
+    { kind: 'new_arrivals', label: 'Men · New Arrivals', url: 'https://www.centrepointstores.com/ae/en/c/men-newarrivals' },
+    { kind: 'filtered', label: 'Men · Recent products · Under AED 200', url: 'https://www.centrepointstores.com/ae/en/c/men?q=%3Aindex%3Arecent-products&price=,200&range=2,629' },
     { kind: 'search', label: 'Search: shoes', url: 'https://www.centrepointstores.com/ae/en/search?q=shoes' }
   ]
 };

@@ -74,4 +74,29 @@ describe('watched-list fixtures captured from Android WebView', () => {
       url: 'https://www.sephora.me/ae-en/p/shiny-lip-duo/P10064918'
     }));
   });
+
+  it('parses the user-provided Centrepoint men new-arrivals and filtered examples', () => {
+    const newArrivals = linkFor('https://www.centrepointstores.com/ae/en/c/men-newarrivals');
+    const arrivals = parseWatchedLinkHtml(fixture('centrepoint_uae-men-newarrivals.html'), newArrivals, observedAt);
+    expect(arrivals).toHaveLength(6);
+    expect(arrivals[0]).toEqual(expect.objectContaining({ title: 'Kappa Puffer Jacket with Hood', priceMinor: 13900, currency: 'AED' }));
+
+    const filtered = linkFor('https://www.centrepointstores.com/ae/en/c/men?q=%3Aindex%3Arecent-products&price=,200&range=2,629');
+    const filteredProducts = parseWatchedLinkHtml(fixture('centrepoint_uae-men-filtered.html'), filtered, observedAt);
+    expect(filteredProducts).toHaveLength(6);
+    expect(filteredProducts[0]).toEqual(expect.objectContaining({ title: 'Splash Iconic Leather-Look Jacket with Flap Pockets', priceMinor: 19900 }));
+    expect(filteredProducts.every((product) => (product.priceMinor ?? 0) <= 20000)).toBe(true);
+  });
+
+  it('parses the user-provided Zara men new-in example with its v1 parameter', () => {
+    const link = linkFor('https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676');
+    expect(link.url).toBe('https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676');
+    const products = parseWatchedLinkHtml(fixture('zara_uae-man-new.html'), link, observedAt);
+    expect(products).toHaveLength(5);
+    expect(products[0]).toEqual(expect.objectContaining({
+      title: 'LEATHER EFFECT JACKET WITH COMBINED COLLAR',
+      priceMinor: 44900,
+      url: 'https://www.zara.com/ae/en/leather-effect-combined-collar-jacket-p03548102.html'
+    }));
+  });
 });

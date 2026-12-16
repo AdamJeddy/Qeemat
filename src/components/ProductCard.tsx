@@ -13,6 +13,7 @@ import { colors, layoutMetrics, radius } from '../theme/theme';
 import { isCompactLayout } from '../theme/layout';
 import { DISCOVERY_CATEGORY_LABELS } from '../domain/discoveryCategories';
 import { inferWatchlistCategory } from '../domain/watchlistDiscovery';
+import { productImageSource } from '../domain/imageRequests';
 
 type ProductCardProps = {
   product: TrackedProduct;
@@ -58,7 +59,7 @@ export function ProductCard({ product, onPress, onRemove, onLongPress, selected 
     <Pressable accessibilityRole="button" accessibilityLabel={cardLabel} accessibilityState={{ selected: Boolean(selected) }} onPress={onPress} onLongPress={onLongPress} delayLongPress={250} style={({ pressed }) => [styles.card, compact && styles.cardCompact, selected && styles.cardSelected, pressed && styles.pressed]}>
       {selected ? <View style={styles.selectionMark}><CheckCircle2 size={22} color={colors.primary} /></View> : null}
       <View style={[styles.imageWrap, compact && styles.imageWrapCompact]}>
-        {product.imageUrl && !imageFailed ? <Image source={{ uri: product.imageUrl }} style={[styles.image, compact && styles.imageCompact, isOos && styles.imageMuted]} resizeMode="contain" onError={() => setImageFailed(true)} /> : <View accessible accessibilityLabel="Product image unavailable"><ImageOff size={24} color={colors.textMuted} /></View>}
+        {product.imageUrl && !imageFailed ? <Image source={productImageSource(product.imageUrl, product.siteKey)} style={[styles.image, compact && styles.imageCompact, isOos && styles.imageMuted]} resizeMode="contain" onError={() => setImageFailed(true)} /> : <View accessible accessibilityLabel="Product image unavailable"><ImageOff size={24} color={colors.textMuted} /></View>}
       </View>
       <View style={styles.content}>
         <View style={styles.titleRow}>

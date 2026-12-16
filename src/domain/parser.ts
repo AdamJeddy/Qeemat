@@ -397,7 +397,7 @@ function parseProductHtmlCore(
     return resolveParsedVariant(parseZaraProduct(inputUrl, html), selectedVariant);
   }
   if (siteKey === 'carrefour_uae') {
-    return resolveParsedVariant(parseCarrefourProduct(inputUrl, html), selectedVariant);
+    return resolveParsedVariant(parseCarrefourProduct(inputUrl, html, selectedVariant), selectedVariant);
   }
   // Detect 404 / product-not-found pages that still serve product meta
   if (isProduct404Page(html)) {

@@ -1,7 +1,7 @@
 import { NativeModules, Platform } from 'react-native';
 
 type BackgroundCheckModule = {
-  schedule?: (preferredHour: number) => Promise<boolean>;
+  schedule?: () => Promise<boolean>;
   scheduleDiscovery?: () => Promise<boolean>;
   waitForDiscoveryTimeout?: (milliseconds: number) => Promise<boolean>;
   scheduleUpdates?: () => Promise<boolean>;
@@ -15,12 +15,12 @@ type BackgroundCheckModule = {
 
 const backgroundCheck = NativeModules.QeematBackgroundCheck as BackgroundCheckModule | undefined;
 
-export async function scheduleBackgroundChecks(preferredHour = 9): Promise<boolean> {
+export async function scheduleBackgroundChecks(): Promise<boolean> {
   if (Platform.OS !== 'android' || !backgroundCheck?.schedule) {
     return false;
   }
 
-  return backgroundCheck.schedule(preferredHour);
+  return backgroundCheck.schedule();
 }
 
 export async function waitForDiscoveryTimeout(milliseconds: number): Promise<void> {
