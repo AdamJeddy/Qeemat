@@ -62,7 +62,7 @@ try {
   }
   await assertFramedLayout('Tabs shell');
 
-  await page.getByText('Explore', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Explore' }).click();
   let exploreState = 'timed out';
   for (let attempt = 0; attempt < 40; attempt += 1) {
     if (await page.getByRole('button', { name: /^Compare prices for / }).count()) {
@@ -103,6 +103,60 @@ try {
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await dialog.waitFor({ state: 'detached', timeout: 5000 });
   console.log('Alert dialog: rendered and dismissed');
+
+  // The large-screen web layout switches in at 700px: left navigation rail,
+  // centred form columns, and a multi-column Explore grid.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(500);
+  const wide = await page.evaluate(() => {
+    const root = document.getElementById('root')?.getBoundingClientRect();
+    const tabs = document.querySelector('[data-testid="tabs-screen"]');
+    const rail = document.querySelector('[data-testid="tab-bar"]')?.getBoundingClientRect();
+    const settings = document.querySelector('[data-testid="settings-scroll"] > div:last-child')?.getBoundingClientRect();
+    return {
+      root: root ? { left: root.left, width: root.width, height: root.height } : null,
+      rail: rail ? { left: rail.left, width: rail.width, height: rail.height } : null,
+      settingsWidth: settings?.width ?? 0,
+      direction: tabs ? getComputedStyle(tabs).flexDirection : '',
+      scrollWidth: document.documentElement.scrollWidth,
+      scrollHeight: document.documentElement.scrollHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight
+    };
+  });
+  if (!wide.root || wide.root.width < 1000) {
+    throw new Error(`Wide layout did not expand to the window: ${JSON.stringify(wide)}`);
+  }
+  if (wide.scrollHeight > wide.viewportHeight + 1 || wide.scrollWidth > wide.viewportWidth + 1) {
+    throw new Error(`Wide layout overflowed the document: ${JSON.stringify(wide)}`);
+  }
+  if (wide.direction !== 'row-reverse' || !wide.rail || wide.rail.width > 120 || wide.rail.height < wide.root.height * 0.8 || wide.rail.left > wide.root.left + 2) {
+    throw new Error(`Wide layout did not render the left navigation rail: ${JSON.stringify(wide)}`);
+  }
+  if (wide.settingsWidth > 901) {
+    throw new Error(`Settings content did not use the centred wide column: ${JSON.stringify(wide)}`);
+  }
+  console.log('Wide layout: navigation rail and centred content');
+
+  await page.getByRole('tab', { name: 'Explore' }).click();
+  let wideExplore = 'timed out';
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const grid = await page.evaluate(() => {
+      const element = document.querySelector('[data-testid="explore-results"]');
+      if (!element || !element.children.length) return null;
+      const style = getComputedStyle(element);
+      return { display: style.display, columns: style.gridTemplateColumns.split(' ').filter(Boolean).length };
+    });
+    if (grid) {
+      wideExplore = `${grid.display} (${grid.columns} columns)`;
+      if (grid.display === 'grid' && grid.columns >= 2) break;
+    }
+    await page.waitForTimeout(500);
+  }
+  if (!wideExplore.startsWith('grid')) {
+    throw new Error(`Wide Explore did not render a multi-column grid: ${wideExplore}`);
+  }
+  console.log(`Wide Explore: ${wideExplore}`);
 
   if (pageErrors.length) {
     throw new Error(`Page errors:\n${pageErrors.join('\n')}`);

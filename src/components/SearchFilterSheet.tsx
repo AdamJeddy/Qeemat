@@ -53,7 +53,7 @@ export function SearchFilterSheet({
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.overlay}>
         <Pressable accessible={false} importantForAccessibility="no" style={styles.backdrop} onPress={onClose} />
-        <SafeAreaView edges={['bottom']} style={[styles.sheet, { maxHeight: height * 0.85 }]}>
+        <SafeAreaView testID="filter-sheet" edges={['bottom']} style={[styles.sheet, { maxHeight: height * 0.85 }]}>
           <View style={styles.header}>
             <AppText weight="bold" accessibilityRole="header" style={styles.headerTitle}>Filter products</AppText>
             <Pressable accessibilityRole="button" accessibilityLabel="Close filters" onPress={onClose} style={styles.closeButton}>
