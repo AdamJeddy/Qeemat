@@ -1332,8 +1332,11 @@ function WatchedListTile({ link, onOpen }: { link: WatchedLink; onOpen: () => vo
   const newIds = new Set(link.newProductIds);
   const ordered = sortWatchedLinkProducts(link, 'new_first');
   const newProducts = ordered.filter((product) => newIds.has(product.id));
-  const previewProducts = newProducts.slice(0, 3);
-  const firstNew = newProducts[0];
+  // Up to four new-product images; the last tile carries a +N badge when
+  // there are more. Opening/acknowledging the list keeps these images until
+  // the next successful check replaces or clears newProductIds.
+  const previewProducts = newProducts.slice(0, 4);
+  const moreCount = Math.max(0, newProducts.length - previewProducts.length);
   const visibleCount = visibleWatchedLinkProducts(link).length;
   const checkedLabel = link.lastCheckedAt
     ? link.lastSuccessAt
@@ -1345,7 +1348,7 @@ function WatchedListTile({ link, onOpen }: { link: WatchedLink; onOpen: () => vo
     `Watched list ${link.label}`,
     source?.shortName ?? 'Store',
     countLabel,
-    unread ? `${link.newProductIds.length} new` : undefined,
+    newProducts.length ? `${newProducts.length} new` : undefined,
     checkedLabel
   ].filter(Boolean).join(', ');
   return (
@@ -1356,48 +1359,57 @@ function WatchedListTile({ link, onOpen }: { link: WatchedLink; onOpen: () => vo
       onPress={onOpen}
       style={({ pressed }) => [styles.watchedListCard, compact && styles.watchedListCardCompact, pressed && styles.watchedListCardPressed]}
     >
-      <View style={[styles.watchedListCardVisual, compact && styles.watchedListCardVisualCompact]}>
-        {previewProducts.length > 0 ? (
-          <>
-            <View style={styles.watchedListCollage}>
-              {previewProducts.map((product) => (
-                product.imageUrl ? (
-                  <Image key={product.id} source={{ uri: product.imageUrl }} style={[styles.watchedListCollageImage, previewProducts.length === 1 && styles.watchedListCollageImageSingle]} resizeMode="cover" accessibilityLabel="" />
-                ) : (
-                  <View key={product.id} style={[styles.watchedListCollageImage, styles.watchedProductImageFallback]}>
-                    <ImageOff size={14} color={colors.textMuted} />
-                  </View>
-                )
-              ))}
-            </View>
-            <View style={styles.watchedListVisualBadge}>
-              <SiteIcon siteKey={link.siteKey} size={16} />
-            </View>
-          </>
-        ) : (
-          <SiteIcon siteKey={link.siteKey} size={compact ? 32 : 40} />
-        )}
+      <View testID={`watched-list-logo-${link.id}`} style={[styles.watchedListBrand, compact && styles.watchedListBrandCompact]}>
+        <SiteIcon siteKey={link.siteKey} size={compact ? 28 : 32} />
       </View>
       <View style={styles.watchedListCardContent}>
         <View style={styles.watchedListCardTitleRow}>
           <AppText weight="semibold" numberOfLines={2} style={styles.watchedListCardTitle}>{link.label}</AppText>
-          {link.newProductIds.length ? (
+          {newProducts.length ? (
             <View style={[styles.watchedLinkNewBadge, !unread && styles.watchedListTileBadgeRead]}>
               {unread ? <View testID={`watched-list-tile-dot-${link.id}`} style={styles.watchedListUnreadDot} /> : null}
-              <AppText weight="bold" style={styles.watchedLinkNewBadgeText}>{link.newProductIds.length} new</AppText>
+              <AppText weight="bold" style={styles.watchedLinkNewBadgeText}>{newProducts.length} new</AppText>
             </View>
           ) : null}
         </View>
-        <View style={styles.watchedListCardMetaRow}>
-          <Bookmark size={13} color={colors.primary} />
-          <AppText muted style={styles.watchedListCardMeta}>{source?.shortName ?? 'List'} · {countLabel}</AppText>
-        </View>
-        {firstNew ? (
-          <AppText muted numberOfLines={1} style={styles.watchedListCardPreview}>
-            New: {firstNew.title}{firstNew.priceMinor !== undefined ? ` · ${formatPrice(firstNew.priceMinor, firstNew.currency)}` : ''}
-          </AppText>
+        {previewProducts.length > 0 ? (
+          <View style={[styles.watchedListNewImagesRow, compact && styles.watchedListNewImagesRowCompact]}>
+            {previewProducts.map((product, index) => {
+              const showMore = moreCount > 0 && index === previewProducts.length - 1;
+              return (
+                <View
+                  key={product.id}
+                  testID={`watched-list-new-image-${link.id}-${product.id}`}
+                  style={[styles.watchedListNewImageTile, compact && styles.watchedListNewImageTileCompact]}
+                >
+                  {product.imageUrl ? (
+                    <Image source={{ uri: product.imageUrl }} style={styles.watchedListNewImage} resizeMode="contain" accessibilityLabel="" />
+                  ) : (
+                    <ImageOff size={18} color={colors.textMuted} />
+                  )}
+                  {showMore ? (
+                    <View testID={`watched-list-new-more-${link.id}`} style={styles.watchedListNewMore}>
+                      <AppText weight="bold" style={styles.watchedListNewMoreText}>+{moreCount}</AppText>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+            <View style={styles.watchedListCardChevron}>
+              <ChevronRight size={18} color={colors.textMuted} />
+            </View>
+          </View>
         ) : (
-          <AppText muted numberOfLines={1} style={styles.watchedListCardPreview}>{checkedLabel}</AppText>
+          <>
+            <View style={styles.watchedListCardMetaRow}>
+              <Bookmark size={13} color={colors.primary} />
+              <AppText muted style={styles.watchedListCardMeta}>{source?.shortName ?? 'List'} · {countLabel}</AppText>
+            </View>
+            <View style={styles.watchedListCardFooter}>
+              <AppText muted style={styles.watchedListCardMeta}>{checkedLabel}</AppText>
+              <ChevronRight size={16} color={colors.textMuted} />
+            </View>
+          </>
         )}
         {link.lastError ? (
           <View style={styles.watchedLinkErrorRow}>
@@ -1405,10 +1417,6 @@ function WatchedListTile({ link, onOpen }: { link: WatchedLink; onOpen: () => vo
             <AppText style={styles.watchedLinkErrorText} numberOfLines={2}>{link.lastError}</AppText>
           </View>
         ) : null}
-        <View style={styles.watchedListCardFooter}>
-          <AppText muted style={styles.watchedListCardMeta}>{checkedLabel}</AppText>
-          <ChevronRight size={16} color={colors.textMuted} />
-        </View>
       </View>
     </Pressable>
   );
@@ -5945,47 +5953,67 @@ const styles = StyleSheet.create({
   watchedListCardPressed: {
     opacity: 0.84
   },
-  watchedListCardVisual: {
-    width: 88,
-    height: 100,
+  watchedListBrand: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
     backgroundColor: colors.surfaceMuted,
-    borderRadius: radius.md,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden'
   },
-  watchedListCardVisualCompact: {
-    width: 72,
-    height: 72
+  watchedListBrandCompact: {
+    width: 44,
+    height: 44,
+    borderRadius: 12
   },
-  watchedListCollage: {
+  watchedListNewImagesRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    width: '100%',
-    height: '100%',
-    gap: 2
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4
   },
-  watchedListCollageImage: {
-    width: '49%',
-    height: '49%',
-    backgroundColor: colors.surface
+  watchedListNewImagesRowCompact: {
+    gap: 6
   },
-  watchedListCollageImageSingle: {
-    width: '100%',
-    height: '100%'
-  },
-  watchedListVisualBadge: {
-    position: 'absolute',
-    left: 4,
-    bottom: 4,
-    width: 24,
-    height: 24,
+  watchedListNewImageTile: {
+    width: 64,
+    height: 64,
     borderRadius: 12,
+    backgroundColor: colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border
+    overflow: 'hidden'
+  },
+  watchedListNewImageTileCompact: {
+    width: 56,
+    height: 56,
+    borderRadius: 10
+  },
+  watchedListNewImage: {
+    width: '88%',
+    height: '88%'
+  },
+  watchedListNewMore: {
+    position: 'absolute',
+    right: 3,
+    bottom: 3,
+    minWidth: 24,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 8,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  watchedListNewMoreText: {
+    color: colors.surface,
+    fontSize: 11,
+    lineHeight: 15
+  },
+  watchedListCardChevron: {
+    marginLeft: 'auto',
+    paddingLeft: 2
   },
   watchedListCardContent: {
     flex: 1,
@@ -6010,10 +6038,6 @@ const styles = StyleSheet.create({
   watchedListCardMeta: {
     fontSize: 12,
     lineHeight: 16
-  },
-  watchedListCardPreview: {
-    fontSize: 13,
-    lineHeight: 18
   },
   watchedListCardFooter: {
     flexDirection: 'row',
