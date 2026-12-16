@@ -43,7 +43,7 @@ Qeemat is an Android-first, local-first shopping app for UAE retailers. It track
 - H&M UAE
 - Zara UAE
 
-Brands For Less is an experimental integration and remains hidden from the supported-store UI because Cloudflare blocks reliable fetching. Product and listing fetches now try Android's WebView first; device confirmation is still pending. See [BFL integration](docs/bfl-integration.md) and [watched BFL links](docs/watched-links.md).
+Brands For Less is an experimental integration and remains hidden from the supported-store UI because Cloudflare blocks reliable fetching. Product and listing fetches try Android's WebView first; product add/recheck and watched-link checks were verified on an Android 17 device on 16 December 2026. See [BFL integration](docs/bfl-integration.md) and [watched BFL links](docs/watched-links.md).
 
 ## Install and update
 

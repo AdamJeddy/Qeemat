@@ -1,7 +1,7 @@
 # Brands For Less (BFL) Integration
 
 **Issue:** #9  
-**Status:** Experimental — current rendered parser implemented; Android verification remains incomplete
+**Status:** Experimental — product add/recheck and watched-link checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
 **Last reconciled with the repo:** 2026-12-16
 
 ## Fetch-order update — 16 December 2026 (issue #122)
@@ -52,6 +52,26 @@ the repeated sizing-system tabs, keeps `small_stock` as available, and maps
 `size_not_available`/`not_clickable` to out-of-stock variants. The parser is
 covered against captured desktop and mobile HTML, including the multi-size
 mobile page (`2094169`: EU 40.5–47.5, with 47.5 out of stock).
+
+After rebuilding with that fix, device testing on the SM-S928B succeeded:
+
+- Sharing `.../2094948/p/` opened Add with the parsed title, BFL store, `AED 289`
+  and the `EU 44.5` size choice; confirming tracking saved the product and the
+  detail screen showed `Current price AED 289`, `EU 44.5`, `Checked Just now`.
+- `Check now` on the detail screen fetched the page again through the WebView
+  and added `+1 earlier check, no change` while keeping `In stock` and `AED 289`.
+- Adding the filtered New Arrivals link as a watched link saved a baseline of
+  **48 products**; a later Check now reported “No new products. 48 products are
+  currently listed.”
+- In the background discovery headless task (started while the app was
+  backgrounded), the watched-link check ran after the three discovery sources
+  and posted a local notification: `2 new BFL products` with the filtered link
+  label and first new product title.
+
+One remaining observation: a BFL discovery category that never exposes the
+expected `hover_view_content` cards can consume the WebView timeout (and the
+current fallback retries it once more); this affects discovery refresh latency,
+not product add or watched-link results. It is a follow-up candidate.
 
 ## Current storefront update — 27 October 2026
 
