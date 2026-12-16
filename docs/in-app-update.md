@@ -44,6 +44,18 @@ The verification below used temporary test builds with `versionName` `0.5.5-alph
 
 The download's SHA-256 digest matched GitHub's published `sha256:ff8f90db…`, and the same debug signing certificate as the installed build let Android apply the update. The device is arm64; the ABI selection and the installer-dismissal recovery are covered by automated tests in addition to the arm64 device pass. Automated coverage: `src/domain/__tests__/updates.test.ts`, `src/domain/__tests__/appUpdate.test.ts`, `src/domain/__tests__/updatePrompt.test.ts`, `src/components/UpdateNotice.test.tsx`.
 
+## Re-verification (16 December 2026)
+
+The live updater was exercised again on the SM-S928B after the all-store watched-list rollout. The latest public release was still `v0.6.5-alpha` (the installed version), so a **temporary QA prerelease** `v0.6.6-alpha` was published with an arm64-only QA APK (`versionCode 6`, built from the same `dev` tree) and deleted, with its tag, immediately after the test.
+
+- A cold launch showed the **Update available** popup: “Qeemat 0.6.6-alpha is ready to install.” with **Download and install** and **Release notes**.
+- Tapping **Download and install** downloaded the ~26.9 MB APK, verified its byte size and GitHub's published SHA-256 digest (matched the local APK's SHA-256 `0a5f1e57…`), and automatically opened Android's **“Update this app?”** installer prompt; the popup behind it showed **Installing update**.
+- Tapping **Update** completed the install; Android reported **App updated**. `dumpsys package com.qeemat` showed `versionCode=6`, `versionName=0.6.6-alpha`. Tapping **Open** launched the updated app on the same Watchlist (`4 lists · 38 items`, all four watched lists intact) with no update popup.
+- The temporary release and tag were removed; `gh release list` shows `v0.6.5-alpha` as the latest public release again. The final dev build was reinstalled over the QA build with the same app data intact (phone now reports `0.6.5-alpha`, `versionCode 6`; the QA update required bumping the installed version code to reinstall final code over it).
+- Local evidence (not committed): `.tmp/update-1-available.png`, `.tmp/update-2-progress.png` (Android installer over “Installing update”), `.tmp/update-3-installed.png`, `.tmp/update-4-app-open.png`, `.tmp/update-final-restored.xml`.
+
+No code changes were needed: the current in-app update download, digest verification, automatic installer hand-off and post-install relaunch all work end to end.
+
 ## Limitations
 
 - The download runs while Qeemat's process is alive; there is no foreground service and no resume after the process dies. If the app is killed, pressing the action again downloads the APK again.
