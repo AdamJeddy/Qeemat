@@ -51,7 +51,7 @@ export const SUPPORTED_SITES: SupportedSite[] = [
   {
     key: 'ay_accessories',
     displayName: 'Al Yousuf Accessories',
-    shortName: 'Al Yousuf',
+    shortName: 'AYM',
     hostnames: ['ay-accessories.com', 'www.ay-accessories.com'],
     status: 'supported',
     notes: 'WooCommerce product pages expose variation JSON, images, and AED pricing for supported product pages.',
