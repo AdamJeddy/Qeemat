@@ -493,4 +493,53 @@ describe('useTrackedAlternatives', () => {
     expect(mockLoadSearch).not.toHaveBeenCalled();
     await act(async () => tree.unmount());
   });
+
+  it('keeps cached rows visible while refreshing and reports current-run progress', async () => {
+    const product = tracked();
+    const cachedAmazon = listing('amazon_ae', {
+      id: 'cached-amazon',
+      title: "Nike Air Zoom Pegasus 41 Men's Running Shoes",
+      priceMinor: 37900
+    });
+    mockGetSnapshot.mockResolvedValueOnce(snapshotFor(product, [cachedAmazon], {
+      totalStores: 19,
+      checkedStores: 19,
+      unavailableStores: []
+    }));
+    let options!: TrackedAlternativesSearchOptions;
+    let resolveSearch!: (result: TrackedAlternativesSearchResult) => void;
+    mockLoadSearch.mockImplementationOnce((_query: string, searchOptions: TrackedAlternativesSearchOptions) => {
+      options = searchOptions;
+      return new Promise<TrackedAlternativesSearchResult>((resolve) => { resolveSearch = resolve; });
+    });
+    const tree = await mount(product);
+    expect(latestState).toMatchObject({ searching: false, fromCache: true, hasData: true });
+    expect(latestState.offers.map((offer) => offer.product.id)).toEqual(['cached-amazon']);
+    expect(latestState.coverage).toMatchObject({ totalStores: 19, checkedStores: 19 });
+
+    act(() => check());
+    expect(latestState).toMatchObject({ searching: true, fromCache: true, hasData: true });
+    expect(latestState.offers.map((offer) => offer.product.id)).toEqual(['cached-amazon']);
+    expect(latestState.coverage).toMatchObject({ totalStores: 19, checkedStores: 19 });
+    expect(latestState.progressCoverage).toMatchObject({ totalStores: 19, checkedStores: 0 });
+
+    const sun = listing('sun_sand_sports', { id: 'sun', priceMinor: 40900 });
+    act(() => options.onUpdate?.(searchResult([source('sun_sand_sports', 'ready', [sun])])));
+    expect(latestState.searching).toBe(true);
+    // The cached Carrefour/Amazon row must not disappear when the first new
+    // store completes; only the progress count moves.
+    expect(latestState.offers.map((offer) => offer.product.id)).toEqual(['cached-amazon']);
+    expect(latestState.progressCoverage).toMatchObject({ totalStores: 19, checkedStores: 1 });
+
+    await act(async () => {
+      resolveSearch(searchResult([source('sun_sand_sports', 'ready', [sun])]));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    expect(latestState).toMatchObject({ searching: false, fromCache: false, hasData: true });
+    expect(latestState.offers.map((offer) => offer.product.id)).toEqual(['sun']);
+    expect(latestState.coverage).toMatchObject({ totalStores: 19, checkedStores: 1 });
+    expect(latestState.progressCoverage).toBeUndefined();
+    await act(async () => tree.unmount());
+  });
 });
