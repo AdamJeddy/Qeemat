@@ -16,7 +16,7 @@ import type { DiscoveryProduct, SiteKey, TrackedProduct } from '../../domain/typ
 jest.mock('../../data/trackedAlternativesCache', () => ({
   getTrackedAlternativesSnapshot: jest.fn(),
   saveTrackedAlternativesSnapshot: jest.fn(),
-  TRACKED_ALTERNATIVES_CACHE_VERSION: 2,
+  TRACKED_ALTERNATIVES_CACHE_VERSION: 3,
   TRACKED_ALTERNATIVES_CLAIM_MAX_AGE_MS: 24 * 60 * 60 * 1000
 }));
 jest.mock('../../domain/trackedAlternativesSearch', () => ({
@@ -90,7 +90,7 @@ function searchResult(sources: TrackedAlternativesSourceResult[]): TrackedAltern
 
 function snapshotFor(product: TrackedProduct, candidates: DiscoveryProduct[], coverage: TrackedAlternativesSnapshot['coverage']): TrackedAlternativesSnapshot {
   return {
-    version: 2,
+    version: 3,
     query: buildTrackedSearchQuery(product)!,
     title: product.title,
     brand: resolveTrackedBrand(product),

@@ -49,7 +49,14 @@ const GENDER_GROUPS: Record<string, string> = {
  * ("AirPods ... With MagSafe Case"), while "for" or a standalone accessory word
  * usually marks an accessory ("Case for iPhone", "TV Wall Mount", "Running Socks").
  */
-export const PRODUCT_ACCESSORY_PATTERN = /\b(?:cases?|covers?|protectors?|screen protectors?|screen guards?|guards?|films?|chargers?|cables?|straps?|bands?|wristbands?|lenses?|lens caps?|sleeves?|skins?|ear\s*tips?|tips?|replacement|insoles?|soles?|laces?|charms?|cleaners?|care kits?|adapters?|stands?|holders?|mounts?|brackets?|clips?|docks?|tripods?|selfie sticks?|power banks?|batteries?|spare parts?|accessor(?:y|ies)|compatible|socks?|hats?|caps?|beanies?|gloves?|scarves?|scarfs?|belts?|keyboards?|pencils?|stylus(?:es)?|remote controls?|remotes?|lanyards?|mouse|mice)\b/i;
+export const PRODUCT_ACCESSORY_PATTERN = /\b(?:cases?|covers?|protectors?|screen protectors?|screen guards?|guards?|films?|chargers?|cables?|straps?|bands?|wristbands?|lenses?|lens caps?|sleeves?|skins?|ear\s*tips?|tips?|replacement|insoles?|soles?|charms?|cleaners?|care kits?|adapters?|stands?|holders?|mounts?|brackets?|clips?|docks?|tripods?|selfie sticks?|power banks?|batteries?|spare parts?|accessor(?:y|ies)|compatible|socks?|hats?|caps?|beanies?|gloves?|scarves?|scarfs?|belts?|keyboards?|pencils?|stylus(?:es)?|remote controls?|remotes?|lanyards?|mouse|mice)\b/i;
+
+/**
+ * "Lace Up"/"Lace-Up" is a shoe closure description, not an accessory.
+ * Only genuinely standalone lace products (shoe laces, replacement laces)
+ * should trigger the accessory path.
+ */
+const LACE_ACCESSORY_PATTERN = /\b(?:shoe\s*laces?|shoelaces?|(?:replacement|spare|flat|round|waxed)\s+laces?|laces?\s+for\s+(?:shoes?|sneakers?|boots?))\b/i;
 
 /** Accessory categories used to keep an accessory from matching a different add-on. */
 const ACCESSORY_KIND_PATTERNS: [kind: string, pattern: RegExp][] = [
@@ -71,7 +78,7 @@ const ACCESSORY_KIND_PATTERNS: [kind: string, pattern: RegExp][] = [
   ['lanyard', /\blanyards?\b/i],
   ['insoles', /\binsoles?\b/i],
   ['soles', /\bsoles?\b/i],
-  ['laces', /\blaces?\b/i],
+  ['laces', LACE_ACCESSORY_PATTERN],
   ['charms', /\bcharms?\b/i],
   ['cleaner', /\bcleaners?\b/i],
   ['care', /\bcare kits?\b/i],
@@ -92,7 +99,8 @@ export function isAccessoryListingTitle(title: string | undefined): boolean {
   const primaryName = connector?.index !== undefined ? value.slice(0, connector.index) : value;
   const isForPhrase = connector !== null && connector[1].toLowerCase() === 'for';
   return PRODUCT_ACCESSORY_PATTERN.test(primaryName) ||
-    (isForPhrase && PRODUCT_ACCESSORY_PATTERN.test(value)) ||
+    LACE_ACCESSORY_PATTERN.test(primaryName) ||
+    (isForPhrase && (PRODUCT_ACCESSORY_PATTERN.test(value) || LACE_ACCESSORY_PATTERN.test(value))) ||
     /^(?:replacement|compatible)\b/i.test(value);
 }
 
@@ -254,6 +262,9 @@ export function tokenizeProductTitle(value: string | undefined): string[] {
  */
 export function normalizeProductTokens(value: string | undefined): string[] {
   let prepared = (value ?? '')
+    // Retailer titles often carry trademark marks attached to a model word
+    // ("Fade Nitro™"), which would otherwise tokenize as "nitrotm".
+    .replace(/[™®©]/g, '')
     .replace(NUMBER_UNIT_PATTERN, (_match, first: string, second: string, unit: string) =>
       `${first}x${second}${UNIT_ALIASES[unit.toLowerCase()] ?? unit.toLowerCase()}`
     );

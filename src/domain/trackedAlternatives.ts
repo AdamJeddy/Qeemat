@@ -172,6 +172,7 @@ const DEFAULT_CURRENCY = 'AED';
 const MAX_QUERY_LENGTH = 120;
 const MAX_NON_MODEL_QUERY_WORDS = 5;
 const MAX_CONTEXT_WORDS = 2;
+const MAX_LEADING_CONTEXT_WORDS = 3;
 
 export function resolveTrackedBrand(product: Pick<TrackedProduct, 'brand' | 'sourceMetadata'>): string | undefined {
   for (const candidate of [product.brand, product.sourceMetadata?.brand]) {
@@ -287,7 +288,13 @@ export function buildTrackedSearchQuery(product: TrackedSearchQueryInput): strin
     const after = firstHardIndex >= 0
       ? keywords.slice(firstHardIndex + 1).filter((token) => !hardTokens.has(token) && !isTypeToken(token) && !isModelQualifierToken(token))
       : [];
-    const beforeContext = before.slice(-MAX_CONTEXT_WORDS);
+    // Keep up to three words before the first hard token so a leading model
+    // name (for example "Fade" in "Fade Nitro Ls Y2k") is not dropped when
+    // two or three model words precede a code. Trailing context still fits in
+    // the original two-word budget; when three leading words are kept there is
+    // no trailing budget left.
+    const leadingLimit = brandTokens.length > 0 ? MAX_LEADING_CONTEXT_WORDS : MAX_CONTEXT_WORDS;
+    const beforeContext = before.slice(-leadingLimit);
     const afterContext = after.slice(0, Math.max(0, MAX_CONTEXT_WORDS - beforeContext.length));
     const selectedSet = new Set<string>([
       ...qualifierTokens,
