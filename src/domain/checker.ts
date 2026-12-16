@@ -88,11 +88,34 @@ export async function checkAllActiveProductsFromBackground(limit = 8): Promise<v
   await checkActiveProducts(limit, true, 'background');
 }
 
+/**
+ * Background checks run in bounded batches. Sort candidates by their last
+ * check time (oldest/never first) so recently checked trackers cannot keep
+ * occupying the batch and starve the rest. `updatedAt` is intentionally not
+ * used: every successful or failed check stamps it with now, which would keep
+ * re-selecting the same trackers.
+ */
+export function orderBackgroundCheckCandidates(products: TrackedProduct[]): TrackedProduct[] {
+  return [...products].sort((left, right) => {
+    const leftChecked = left.lastCheckedAt ?? '';
+    const rightChecked = right.lastCheckedAt ?? '';
+    if (leftChecked !== rightChecked) {
+      return leftChecked < rightChecked ? -1 : 1;
+    }
+    const leftCreated = left.createdAt ?? '';
+    const rightCreated = right.createdAt ?? '';
+    if (leftCreated !== rightCreated) {
+      return leftCreated < rightCreated ? -1 : 1;
+    }
+    return left.id - right.id;
+  });
+}
+
 async function checkActiveProducts(limit: number, force: boolean, source: SnapshotSource): Promise<void> {
   const products = await listTrackedProducts();
-  const dueProducts = products
+  const dueProducts = orderBackgroundCheckCandidates(products
     .filter((product) => product.isActive && !product.isArchived)
-    .filter((product) => force || isDueForCheck(product.lastCheckedAt, product.checkPreference, product.siteKey))
+    .filter((product) => force || isDueForCheck(product.lastCheckedAt, product.checkPreference, product.siteKey)))
     .slice(0, limit);
 
   const staggerMs = staggerDelayMs(source);

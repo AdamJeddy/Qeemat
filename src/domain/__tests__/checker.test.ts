@@ -1,7 +1,7 @@
-import { checkProductNow } from '../checker';
+import { checkDueProducts, checkProductNow, orderBackgroundCheckCandidates } from '../checker';
 import { fetchAndParseProduct } from '../parser';
 import { TrackedProduct } from '../types';
-import { recordFailedCheck, recordSuccessfulCheck } from '../../data/database';
+import { listTrackedProducts, recordFailedCheck, recordSuccessfulCheck } from '../../data/database';
 import { maybeNotifyForCheck } from '../notifications';
 
 jest.mock('../parser', () => ({
@@ -187,5 +187,67 @@ describe('checkProductNow', () => {
       expect.objectContaining({ title: 'Serve Slide 1.0 Fabric' }),
       'manual_single'
     );
+  });
+});
+
+describe('background batch selection', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (maybeNotifyForCheck as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  const candidate = (id: number, lastCheckedAt: string | undefined, updatedAt: string, createdAt = '2026-01-01T00:00:00.000Z'): TrackedProduct => ({
+    ...outOfStockProduct,
+    id,
+    url: `https://www.noon.com/uae-en/example-${id}/p/`,
+    canonicalUrl: `https://www.noon.com/uae-en/example-${id}/p/`,
+    title: `Example ${id}`,
+    lastAvailability: 'in_stock',
+    lastCheckedAt,
+    updatedAt,
+    createdAt
+  });
+
+  it('orders candidates oldest-checked first, with never-checked trackers first', () => {
+    const products = [
+      candidate(1, '2026-12-15T10:00:00.000Z', '2026-12-16T11:00:00.000Z'),
+      candidate(2, undefined, '2026-12-16T12:00:00.000Z'),
+      candidate(3, '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z'),
+      candidate(4, '2026-12-12T10:00:00.000Z', '2026-12-15T10:00:00.000Z')
+    ];
+    expect(orderBackgroundCheckCandidates(products).map((product) => product.id)).toEqual([2, 3, 4, 1]);
+  });
+
+  it('checks the least recently checked due tracker in a bounded background batch', async () => {
+    const now = new Date('2026-12-16T12:00:00.000Z').getTime();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const recentDue = candidate(1, '2026-12-15T10:00:00.000Z', '2026-12-15T10:00:00.000Z');
+    const olderDue = candidate(2, '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z');
+    const notDue = candidate(3, '2026-12-16T10:00:00.000Z', '2026-12-16T11:00:00.000Z');
+    (listTrackedProducts as jest.Mock).mockResolvedValue([notDue, recentDue, olderDue]);
+    (fetchAndParseProduct as jest.Mock).mockResolvedValue({
+      ok: true,
+      product: {
+        siteKey: 'noon',
+        canonicalUrl: olderDue.canonicalUrl,
+        title: olderDue.title,
+        priceMinor: olderDue.currentPriceMinor,
+        currency: 'AED',
+        availability: 'in_stock'
+      }
+    });
+    (recordSuccessfulCheck as jest.Mock).mockResolvedValue({
+      status: 'ok',
+      previousPriceMinor: olderDue.currentPriceMinor,
+      newPriceMinor: olderDue.currentPriceMinor,
+      previousProduct: olderDue
+    });
+    try {
+      await checkDueProducts(1);
+      expect(fetchAndParseProduct).toHaveBeenCalledTimes(1);
+      expect(fetchAndParseProduct).toHaveBeenCalledWith(olderDue.canonicalUrl, olderDue.variant);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
