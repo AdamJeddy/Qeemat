@@ -49,6 +49,22 @@ export async function openNotificationSettings(): Promise<void> {
   await Linking.openSettings();
 }
 
+/**
+ * Send a local Android notification through the existing price-alert channel.
+ * Used by watched-link new-product alerts; no server or remote push is involved.
+ */
+export async function notifyLocalAlert(title: string, message: string, notificationId: number): Promise<boolean> {
+  if (Platform.OS !== 'android' || !notificationModule?.notifyPriceAlert) {
+    return false;
+  }
+
+  if (!(await ensureNotificationPermission(false))) {
+    return false;
+  }
+
+  return notificationModule.notifyPriceAlert(title, message, notificationId).catch(() => false);
+}
+
 export async function maybeNotifyForCheck(
   product: TrackedProduct,
   parsed: ParsedProduct,

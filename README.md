@@ -11,6 +11,7 @@ Qeemat is an Android-first, local-first shopping app for UAE retailers. It track
 - **Watchlist:** track products with local price history, current/last-known price, direction, availability, retailer, selected variant, folders and last-check state. Recheck one item, all items, or let the best-effort Android background checks run.
 - **Explore:** a cross-store discovery feed ranked by a local taste profile built from your active watchlist. A saved snapshot opens immediately while cached sources revalidate; returning to the tab or foreground refreshes without losing search pagination/scroll. Browse departments, stores and store categories, search product names, filter by department/store/brand/maximum price, inspect source coverage, and continue bounded short-list loading with an explicit Load more control. Background refresh prioritizes the default feed and sources behind displayed rows, skips fresh/failed sources, and yields to foreground Explore work.
 - **One product, many stores:** compatible listings from different retailers are clubbed into one grouped row. The row shows the lowest comparable source and saving, and the compare sheet lists each retailer's own title, price, availability, check age, recent local observations and change since the shopper last saw the listing, lowest price first.
+- **Watched BFL links:** save a filtered Brands For Less new-arrivals or category link from Explore's link icon. Qeemat records a baseline, compares product IDs on each check, flags NEW items, and can post a local Android notification plus an Explore dot when new products appear. See [watched BFL links](docs/watched-links.md).
 - **Add and track:** paste a product URL or share one from an Android browser. Qeemat verifies the page, lets you choose an exact source-defined variant when available, then saves the tracker.
 - **Activity:** a local history grouped by calendar day, with the new price first, the previous price struck through, and explicit direction badges (green drop, red rise). It is a price/availability history, not a notification inbox.
 - **Alerts:** per-tracker price-drop, any-change or target-price alerts, minimum drop thresholds, and back-in-stock alerts. Android 13+ requires notification permission.
@@ -42,7 +43,7 @@ Qeemat is an Android-first, local-first shopping app for UAE retailers. It track
 - H&M UAE
 - Zara UAE
 
-Brands For Less is an experimental integration and remains hidden from the supported-store UI because Cloudflare blocks reliable fetching. See [BFL integration](docs/bfl-integration.md).
+Brands For Less is an experimental integration and remains hidden from the supported-store UI because Cloudflare blocks reliable fetching. Product and listing fetches now try Android's WebView first; device confirmation is still pending. See [BFL integration](docs/bfl-integration.md) and [watched BFL links](docs/watched-links.md).
 
 ## Install and update
 
@@ -63,6 +64,7 @@ Current behavior and limits:
 - [Design system](DESIGN.md) and [design-system review](docs/design-system-review.md)
 - [In-app update flow](docs/in-app-update.md)
 - [Explore review and behaviour](docs/search-tab-review.md)
+- [Watched BFL links](docs/watched-links.md)
 - [Accessibility audit](docs/accessibility-audit.md)
 - [Product metadata audit](docs/product-metadata-audit.md)
 - [Adding a new source](docs/adding-a-source.md) and [source onboarding template](docs/source-onboarding-template.md)

@@ -17,7 +17,7 @@ jest.mock('react-native', () => ({
 
 import { NativeModules } from 'react-native';
 
-import { maybeNotifyForCheck } from '../notifications';
+import { maybeNotifyForCheck, notifyLocalAlert } from '../notifications';
 import { ParsedProduct, TrackedProduct } from '../types';
 
 const product: TrackedProduct = {
@@ -51,6 +51,15 @@ const outOfStock: ParsedProduct = {
 describe('variant notifications', () => {
   beforeEach(() => {
     jest.mocked(NativeModules.QeematNotifications.notifyPriceAlert).mockClear();
+  });
+
+  it('sends a generic local alert for watched-link new products', async () => {
+    await expect(notifyLocalAlert('New BFL product', 'New Arrivals: Shoe 2', -3001)).resolves.toBe(true);
+    expect(NativeModules.QeematNotifications.notifyPriceAlert).toHaveBeenCalledWith(
+      'New BFL product',
+      'New Arrivals: Shoe 2',
+      -3001
+    );
   });
 
   it('includes the saved option in an out-of-stock notification', async () => {

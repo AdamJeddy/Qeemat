@@ -143,22 +143,23 @@ keyboard and pull-to-refresh; Safari may evict local storage under pressure
 
 ## Rollout checklist
 
-- [ ] Merge responsive tablet/desktop web layout.
-- [ ] Merge installable PWA shell (manifest, icons, service worker, metadata).
+- [x] Merge responsive tablet/desktop web layout.
+- [x] Merge installable PWA shell (manifest, icons, service worker, metadata).
 - [x] Build the standalone allowlisted `/__qeemat/proxy` server for local/LAN
       self-hosting.
-- [ ] Decide public hosting (run the Node server on a trusted network vs
-      deploy a hosted proxy), add rate limits/access control, and smoke-test
-      from an iPad over HTTPS.
+- [x] Decide hosting strategy: **self-host only for now; public hosting later**
+      (2026-12-16, #120 closed). Public hosting, rate limits/access control and
+      an iPad HTTPS smoke test are deferred to a later release.
 - [ ] Make onboarding/Settings/share web-aware.
 - [ ] Lighthouse/PWA install + offline reload checks on desktop and iPad.
 - [ ] Define supported-store allowlist, monitoring, cost limits and rollback.
 
-## Open decisions
+## Decisions and deferred questions
 
-- Is a small read-only hosted proxy acceptable, given the project's
-  local-first/no-backend constraint? The self-hosted server is available for
-  local/LAN use without a cloud account.
-- Which host/domain should own a publicly reachable PWA?
-- Should the web app be public, unlisted or preview-only initially?
-- Which stores are in the public proxy allowlist, and what rate limits apply?
+- **Decision (2026-12-16):** use the self-hosted server for now; defer public
+  hosting. There is no cloud deployment, account, or public URL in this
+  release. The standalone server works on a trusted LAN or behind an
+  operator-managed HTTPS reverse proxy.
+- When public hosting is revisited, decide: host/domain; public vs unlisted;
+  whether a small read-only hosted proxy is acceptable given the local-first
+  constraint; public store allowlist; rate limits and abuse/ToS review.

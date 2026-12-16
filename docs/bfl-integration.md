@@ -24,6 +24,11 @@ browser request and gives each check a single browser attempt. This is a
 browser-observation and unit-test based change; Android device verification is
 still required on #122 before treating BFL as reliable.
 
+The same rendered listing cards now back the watched-link feature
+([watched BFL links](watched-links.md)): the example filtered New Arrivals link
+returned 48 parsed cards, and a watched link records those IDs as its baseline
+for later new-product comparisons.
+
 ## Current storefront update — 27 October 2026
 
 The user supplied working category URLs. Browser research mapped 292 listings and confirmed 48 shoes cards. `src/domain/bfl.ts` parses current size labels, sizing systems and availability; IDs derive from the source product and choice, with no invented SKU or selection URL. `discoveryListings.ts` reads rendered product cards. HTTP application shells fall back to the native browser, which waits for actual listing/PDP content. Ordinary Turnstile widgets are no longer mistaken for blocking interstitials.

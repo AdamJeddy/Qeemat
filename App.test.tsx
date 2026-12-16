@@ -38,8 +38,9 @@ jest.mock('./src/data/trackedAlternativesCache', () => ({
   TRACKED_ALTERNATIVES_CACHE_KEY: 'qeemat.tracked.alternatives.v1'
 }));
 jest.mock('./src/domain/trackedAlternativesSearch', () => ({ loadTrackedAlternativesSearch: jest.fn() }));
+jest.mock('./src/domain/watchedLinksChecker', () => ({ checkWatchedLinkNow: jest.fn(), checkWatchedLinksInBackground: jest.fn() }));
 
-import { AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen } from './App';
+import { AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen, WatchedLinksScreen } from './App';
 import { AppText } from './src/components/AppText';
 import { DiscoveryFilterChip } from './src/components/Discovery';
 import { SearchCompareSheet } from './src/components/SearchCompareSheet';
@@ -57,6 +58,7 @@ import { VariantSelector } from './src/components/VariantSelector';
 import { clearDiscoveryData, DISCOVERY_PARSER_VERSION } from './src/data/discovery';
 import { saveDiscoveryFeedSnapshot } from './src/data/discoveryFeedSnapshot';
 import { getDiscoveryWatch } from './src/data/discoveryWatch';
+import { addWatchedLink, listWatchedLinks, saveWatchedLink } from './src/data/watchedLinks';
 import { isDiscoveryForegroundActive } from './src/domain/discoveryForeground';
 import { CheckStatus, TrackedProduct } from './src/domain/types';
 
@@ -71,6 +73,7 @@ const mockLoadProductSearch = jest.requireMock('./src/domain/discoverySearchCata
 const mockGetTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').getTrackedAlternativesSnapshot as jest.Mock;
 const mockSaveTrackedAlternativesSnapshot = jest.requireMock('./src/data/trackedAlternativesCache').saveTrackedAlternativesSnapshot as jest.Mock;
 const mockLoadTrackedAlternativesSearch = jest.requireMock('./src/domain/trackedAlternativesSearch').loadTrackedAlternativesSearch as jest.Mock;
+const mockCheckWatchedLinkNow = jest.requireMock('./src/domain/watchedLinksChecker').checkWatchedLinkNow as jest.Mock;
 const FRESH_OBSERVED_AT = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
 describe('AddScreen', () => {
@@ -2820,5 +2823,156 @@ describe('saved price freshness', () => {
     expect(text).toContain('Out of stock');
     expect(text).not.toContain('Failed');
     expect(text).not.toContain('Current price');
+  });
+});
+
+describe('WatchedLinksScreen', () => {
+  const watchedUrl = 'https://www.brandsforless.com/en-ae/new-arrivals/?max=300&min=125&size=men+shoe-size+eu+445&sub_cat=men+shoes+sports-shoes';
+  const watchedProduct = (id: string, title: string) => ({
+    id: `brands_for_less:${id}`,
+    title,
+    url: `https://www.brandsforless.com/en-ae/${id}/p/`,
+    brand: 'Puma',
+    imageUrl: `https://f.bflcdn.com/${id}.jpg`,
+    priceMinor: 15900,
+    currency: 'AED'
+  });
+  const flush = async () => {
+    await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+  };
+  const textOf = (tree: renderer.ReactTestRenderer) =>
+    tree.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    mockCheckWatchedLinkNow.mockReset();
+  });
+
+  it('shows a new-product dot on Explore and opens the watched-links screen', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const product = watchedProduct('2094948', 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black');
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: [product.id],
+      newDetectedAt: '2026-12-16T10:00:00.000Z'
+    });
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    mockGetDiscoveryPreferences.mockResolvedValue({ completed: true, categories: [], favoriteBrands: [], budgetsByCategory: {}, dismissedProductIds: [], seenProductIds: [] });
+    mockLoadDiscoveryCatalog.mockReset().mockResolvedValue({ products: [], stale: false, failedCollectionIds: [] });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<OpportunityScreen navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const button = tree!.root.findByProps({ accessibilityLabel: 'Watched links, 1 new product' });
+      expect(tree!.root.findAllByProps({ testID: 'watched-links-dot' }).length).toBeGreaterThan(0);
+      act(() => button.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'watchedLinks' });
+    } finally {
+      await act(async () => tree?.unmount());
+      listTracked.mockRestore();
+    }
+  });
+
+  it('validates the link and shows the first-check baseline with its products', async () => {
+    const products = [
+      watchedProduct('2094948', 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black'),
+      watchedProduct('2094169', 'Men Hommes Lace Up Training Shoes, Navy')
+    ];
+    mockCheckWatchedLinkNow.mockImplementation(async (id: string) => {
+      const links = await listWatchedLinks();
+      const link = links.find((entry) => entry.id === id);
+      if (!link) { throw new Error('missing link'); }
+      const updated = {
+        ...link,
+        lastCheckedAt: '2026-12-16T10:00:00.000Z',
+        lastSuccessAt: '2026-12-16T10:00:00.000Z',
+        knownProductIds: products.map((product) => product.id),
+        products,
+        newProductIds: []
+      };
+      await saveWatchedLink(updated);
+      return { ok: true, link: updated, products, newProducts: [], firstCheck: true, notified: false };
+    });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedLinksScreen navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      expect(textOf(tree!)).toContain('No watched links yet');
+
+      const input = () => tree!.root.findAllByProps({ accessibilityLabel: 'BFL filtered link' })[0];
+      act(() => input().props.onChangeText('https://www.noon.com/en-ae/new-arrivals/'));
+      await act(async () => { await tree!.root.findByProps({ label: 'Watch link' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      expect(textOf(tree!)).toContain('Only Brands For Less links can be watched right now.');
+      expect(await listWatchedLinks()).toHaveLength(0);
+
+      act(() => input().props.onChangeText(watchedUrl));
+      await act(async () => { await tree!.root.findByProps({ label: 'Watch link' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      expect(await listWatchedLinks()).toHaveLength(1);
+      expect(textOf(tree!)).toContain('Baseline saved: 2 products. Future checks will flag new arrivals.');
+      expect(textOf(tree!)).toContain('Hide products');
+      expect(textOf(tree!)).toContain('Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black');
+      expect(textOf(tree!)).toContain('Men Hommes Lace Up Training Shoes, Navy');
+      expect(tree!.root.findAllByProps({ testID: 'watched-new-pill' })).toHaveLength(0);
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('surfaces stored new items on open and flags newly found items from Check now', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const first = watchedProduct('101', 'Shoe one');
+    const second = watchedProduct('102', 'Shoe two');
+    const third = watchedProduct('103', 'Shoe three');
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [first.id, second.id],
+      products: [first, second],
+      newProductIds: [second.id],
+      newDetectedAt: '2026-12-16T10:00:00.000Z'
+    });
+    mockCheckWatchedLinkNow.mockImplementation(async (id: string) => {
+      const links = await listWatchedLinks();
+      const link = links.find((entry) => entry.id === id);
+      if (!link) { throw new Error('missing link'); }
+      const updated = {
+        ...link,
+        lastCheckedAt: '2026-12-16T12:00:00.000Z',
+        lastSuccessAt: '2026-12-16T12:00:00.000Z',
+        knownProductIds: [first.id, second.id, third.id],
+        products: [first, second, third],
+        newProductIds: [third.id],
+        newDetectedAt: '2026-12-16T12:00:00.000Z'
+      };
+      await saveWatchedLink(updated);
+      return { ok: true, link: updated, products: updated.products, newProducts: [third], firstCheck: false, notified: false };
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedLinksScreen navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      expect(textOf(tree!)).toContain('Shoe two');
+      expect(textOf(tree!)).toContain('NEW');
+      expect((await listWatchedLinks())[0].newProductIds).toEqual([]);
+
+      await act(async () => { await tree!.root.findByProps({ label: 'Check now' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      expect(textOf(tree!)).toContain('1 new product found in');
+      expect(textOf(tree!)).toContain('Shoe three');
+      expect(textOf(tree!)).toContain('NEW');
+      expect((await listWatchedLinks())[0].newProductIds).toEqual([]);
+    } finally {
+      await act(async () => tree?.unmount());
+    }
   });
 });
