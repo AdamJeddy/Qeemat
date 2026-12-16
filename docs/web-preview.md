@@ -21,11 +21,20 @@ Optional checks:
 npm run web:smoke    # headless Edge/Chrome smoke check; needs `npm run web` running
 npm run web:build    # production-like bundle in web-build/ (gitignored)
 npm run web:preview  # serve web-build/ on http://127.0.0.1:4173/
+npm run web:serve    # self-hosted app + allowlisted proxy on http://127.0.0.1:8080/
+npm run web:test     # service-worker and proxy validation tests
 ```
 
 The smoke script uses `playwright-core` and looks for Chrome or Edge in the
 common install paths. Override the browser with `QEEMAT_BROWSER_PATH` or the
 preview URL with `QEEMAT_WEB_URL`.
+
+`npm run web:serve` is the standalone way to use the built web app and the
+installable PWA with live retailer fetching. It serves `web-build/` and
+`/__qeemat/proxy` from the same origin, restricting the proxy to the retailer
+hostnames declared in `src/domain/sites.ts`. Bind it to your LAN with
+`HOST=0.0.0.0 npm run web:serve` to open it from an iPad/tablet on the same
+network; see [the PWA plan](web-pwa.md) for HTTPS and hosting notes.
 
 ## What the harness changes
 
