@@ -119,7 +119,7 @@ import {
 import { addWatchedLink, listWatchedLinks, markWatchedLinkSeen, removeWatchedLink } from './src/data/watchedLinks';
 import { recordDefaultExploreSources, recordSeenExploreSources } from './src/data/discoveryWatch';
 import { runBackgroundCheckOnce, scheduleBackgroundChecks, scheduleUpdateChecks, scheduleDiscoveryChecks, checkBatteryOptimizationExempt, requestBatteryOptimizationExemption, openAppSystemSettings } from './src/domain/backgroundScheduler';
-import { checkAllActiveProducts, checkProductById } from './src/domain/checker';
+import { checkAllActiveProducts, checkProductById, hasDueBackgroundChecks } from './src/domain/checker';
 import { availableCheckPreferences, formatRelativeTime, formatSnapshotTime } from './src/domain/dates';
 import { getOnboardingState, markOnboardingCompleted } from './src/domain/onboarding';
 import { ensureNotificationPermission, openNotificationSettings } from './src/domain/notifications';
@@ -264,6 +264,11 @@ export default function App() {
       if (scheduled) {
         await markBackgroundSchedule(backgroundStatus.preferredHour);
       }
+      // WorkManager is best effort; catch up due trackers whenever the app is
+      // opened so a delayed or skipped background run does not lose a day.
+      if (await hasDueBackgroundChecks().catch(() => false)) {
+        await runBackgroundCheckOnce().catch(() => false);
+      }
     })().finally(() => {
       if (active) {
         setReady(true);
@@ -272,6 +277,29 @@ export default function App() {
 
     return () => {
       active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let appState = AppState.currentState;
+    const queueCatchUpIfDue = async () => {
+      if (!active) { return; }
+      const due = await hasDueBackgroundChecks().catch(() => false);
+      if (active && due) {
+        await runBackgroundCheckOnce().catch(() => false);
+      }
+    };
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const returningToForeground = appState !== 'active' && nextState === 'active';
+      appState = nextState;
+      if (returningToForeground) {
+        queueCatchUpIfDue();
+      }
+    });
+    return () => {
+      active = false;
+      subscription.remove();
     };
   }, []);
 
@@ -455,7 +483,7 @@ function OnboardingOverlay({ onClose }: { onClose: () => void }) {
         <AppText muted style={onboardingStyles.body}>
           {step === 0
             ? 'Get notified when a tracked product drops in price or hits your target, or when a watched list adds products.'
-            : 'Android can block checks when the app is closed. Disable battery restrictions so Qeemat runs daily.'}
+            : 'Android can block checks when the app is closed. Disable battery restrictions so Qeemat can keep checking daily.'}
         </AppText>
         <View style={onboardingStyles.dots}>
           <View style={[onboardingStyles.dot, step === 0 && onboardingStyles.dotActive]} />
@@ -3958,7 +3986,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
     Alert.alert(
       queued ? 'Background check queued' : 'Background check unavailable',
       queued
-        ? 'Android WorkManager will run a one-off check through the background task. Reopen the product detail after a moment to see a new snapshot.'
+        ? 'Android WorkManager will run a one-off check for products that are due through the background task. Reopen the product detail after a moment to see a new snapshot.'
         : 'This build could not reach the Android background scheduler.'
     );
     await loadStatus();
@@ -4084,7 +4112,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
             </View>
           </View>
           <AppText muted style={styles.settingsBodyText}>
-            Android may block background checks when the app is closed. Exempt Qeemat from battery optimization so WorkManager can wake up the device for daily price checks.
+            Android may block background checks when the app is closed. Exempt Qeemat from battery optimization so WorkManager can wake up the device for price checks.
           </AppText>
           <PrimaryButton
             label={batteryExempt === undefined ? 'Checking' : 'Open app system settings'}
@@ -4098,9 +4126,9 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
         <View style={styles.settingsStack}>
           <View style={styles.settingsHeaderRow}>
             <View style={styles.flex}>
-              <AppText weight="bold">Daily background check time</AppText>
+              <AppText weight="bold">Preferred background check time</AppText>
               <AppText muted style={styles.settingsBodyText}>
-                Choose when Android runs the daily price check.
+                Choose when the first background check runs. Qeemat checks due products about every 3 hours; Daily trackers get priority and are normally checked once a day.
               </AppText>
             </View>
             <View style={[styles.settingsBadge, styles.settingsBadgeSuccess]}>
