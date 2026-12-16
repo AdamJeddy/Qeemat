@@ -3444,7 +3444,7 @@ describe('Watchlist watched lists', () => {
     }
   });
 
-  it('checks all watched lists from Watchlist with progress and an honest summary', async () => {
+  it('checks watched lists from the single Check all button with progress and an honest summary', async () => {
     await addWatchedLink(watchedUrl);
     mockCheckAllWatchedLinksInForeground.mockImplementation(async (options: { onProgress?: (done: number, total: number) => void }) => {
       options.onProgress?.(0, 1);
@@ -3455,8 +3455,11 @@ describe('Watchlist watched lists', () => {
     try {
       await act(async () => { tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
       await flush();
-      const checkAll = tree!.root.findAll((node) => node.props.testID === 'check-all-watched-lists' && typeof node.props.onPress === 'function')[0];
+      const checkAll = tree!.root.findAll((node) => node.props.testID === 'watchlist-check-all' && typeof node.props.onPress === 'function')[0];
       expect(checkAll).toBeDefined();
+      expect(checkAll.props.accessibilityLabel).toBe('Check all prices and watched lists');
+      // There is exactly one top-level check action, not a separate lists button.
+      expect(tree!.root.findAll((node) => node.props.testID === 'check-all-watched-lists')).toHaveLength(0);
       await act(async () => {
         await checkAll.props.onPress();
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -3464,8 +3467,49 @@ describe('Watchlist watched lists', () => {
       await flush();
       expect(mockCheckAllWatchedLinksInForeground).toHaveBeenCalledTimes(1);
       expect(textOf(tree!)).toContain('Checked 1 list with no errors. 2 new products found.');
-      expect(tree!.root.findAllByProps({ testID: 'watchlist-watched-check-notice' }).length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByProps({ testID: 'watchlist-check-notice' }).length).toBeGreaterThan(0);
     } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('checks prices and watched lists together from the one Check all action', async () => {
+    await addWatchedLink(watchedUrl);
+    mockCheckAllWatchedLinksInForeground.mockResolvedValue({ total: 1, checked: 1, failed: 0, newProducts: 2, results: [] });
+    const trackedProduct = {
+      id: 77,
+      url: 'https://www.noon.com/uae-en/example/N77/p/',
+      canonicalUrl: 'https://www.noon.com/uae-en/example/N77/p/',
+      siteKey: 'noon' as const,
+      title: 'Example headphones',
+      currency: 'AED',
+      currentPriceMinor: 19900,
+      alertMode: 'price_drop' as const,
+      checkPreference: 'daily' as const,
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-16T00:00:00.000Z'
+    };
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([trackedProduct]);
+    const checkPrices = jest.spyOn(require('./src/domain/checker'), 'checkAllActiveProducts').mockResolvedValue(undefined);
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const checkAll = tree!.root.findAll((node) => node.props.testID === 'watchlist-check-all' && typeof node.props.onPress === 'function')[0];
+      expect(checkAll).toBeDefined();
+      await act(async () => {
+        await checkAll.props.onPress();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await flush();
+      expect(checkPrices).toHaveBeenCalledWith(1);
+      expect(mockCheckAllWatchedLinksInForeground).toHaveBeenCalledTimes(1);
+      expect(textOf(tree!)).toContain('Checked 1 price. Checked 1 list with no errors. 2 new products found.');
+      expect(textOf(tree!)).toContain('Check all');
+    } finally {
+      checkPrices.mockRestore();
+      listTracked.mockRestore();
       await act(async () => tree?.unmount());
     }
   });

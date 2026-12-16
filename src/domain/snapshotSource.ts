@@ -7,7 +7,7 @@ export function snapshotSourceLabel(source: SnapshotSource): string {
   }
 
   if (source === 'manual_batch') {
-    return 'Recheck all';
+    return 'Check all';
   }
 
   if (source === 'background') {

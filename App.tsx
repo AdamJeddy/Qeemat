@@ -910,9 +910,8 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [checkingAll, setCheckingAll] = useState(false);
-  const [checkingLists, setCheckingLists] = useState(false);
-  const [listProgress, setListProgress] = useState<{ done: number; total: number }>();
-  const [watchedCheckNotice, setWatchedCheckNotice] = useState<string>();
+  const [checkProgress, setCheckProgress] = useState<{ phase: 'prices' | 'lists'; done: number; total: number }>();
+  const [checkNotice, setCheckNotice] = useState<string>();
   const [storeFilters, setStoreFilters] = useState<SiteKey[]>([]);
   const [folderFilter, setFolderFilter] = useState<string | undefined>();
   const [sort, setSort] = useState<WatchlistSort>('recently_updated');
@@ -951,55 +950,67 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
     setRefreshing(false);
   }
 
-  async function recheckAllPrices() {
-    if (!products.length || checkingLists) {
-      return;
-    }
-
+  /**
+   * One action for the whole Watchlist: recheck every active tracked product
+   * and every watched list. Prices run first, then lists show per-list
+   * progress; the final notice reports both phases honestly.
+   */
+  async function checkAll() {
+    if (checkingAll || loading) { return; }
+    const productCount = products.length;
+    const listCount = watchedLinks.length;
+    if (!productCount && !listCount) { return; }
     setCheckingAll(true);
+    setCheckNotice(undefined);
+    let priceFailed = false;
+    let listResult: { total: number; checked: number; failed: number; newProducts: number } | undefined;
     try {
-      await checkAllActiveProducts(products.length);
-      await loadProducts();
-    } catch {
-      Alert.alert('Recheck failed', 'Qeemat could not recheck all prices right now.');
-    } finally {
-      setCheckingAll(false);
-    }
-  }
-
-  async function checkAllWatchedLists() {
-    if (checkingLists || checkingAll || !watchedLinks.length) {
-      return;
-    }
-    setCheckingLists(true);
-    setWatchedCheckNotice(undefined);
-    setListProgress({ done: 0, total: watchedLinks.length });
-    try {
-      const result = await checkAllWatchedLinksInForeground({
-        onProgress: (done, total) => {
-          if (mounted.current) { setListProgress({ done, total }); }
+      if (productCount) {
+        setCheckProgress({ phase: 'prices', done: 0, total: productCount });
+        try {
+          await checkAllActiveProducts(productCount);
+        } catch {
+          priceFailed = true;
         }
-      });
-      await loadProducts();
+        await loadProducts();
+      }
+      if (listCount) {
+        setCheckProgress({ phase: 'lists', done: 0, total: listCount });
+        try {
+          listResult = await checkAllWatchedLinksInForeground({
+            onProgress: (done, total) => {
+              if (mounted.current) { setCheckProgress({ phase: 'lists', done, total }); }
+            }
+          });
+        } catch {
+          listResult = undefined;
+        }
+        await loadProducts();
+      }
       if (!mounted.current) { return; }
-      const newLabel = result.newProducts
-        ? ` ${result.newProducts} new ${result.newProducts === 1 ? 'product' : 'products'} found.`
-        : '';
-      if (!result.total) {
-        setWatchedCheckNotice('No watched lists to check.');
-      } else if (result.failed) {
-        setWatchedCheckNotice(`Checked ${result.total} ${result.total === 1 ? 'list' : 'lists'}; ${result.failed} could not be read.${newLabel}`);
-      } else {
-        setWatchedCheckNotice(`Checked ${result.checked} ${result.checked === 1 ? 'list' : 'lists'} with no errors.${newLabel}`);
+      const parts: string[] = [];
+      if (productCount) {
+        parts.push(priceFailed
+          ? `Could not finish all ${productCount} ${productCount === 1 ? 'price check' : 'price checks'}.`
+          : `Checked ${productCount} ${productCount === 1 ? 'price' : 'prices'}.`);
       }
-    } catch {
-      if (mounted.current) {
-        setWatchedCheckNotice('Qeemat could not check all watched lists right now.');
+      if (listCount) {
+        if (!listResult) {
+          parts.push('Could not check watched lists.');
+        } else if (listResult.failed) {
+          parts.push(`Checked ${listResult.total} ${listResult.total === 1 ? 'list' : 'lists'}; ${listResult.failed} could not be read.`);
+        } else {
+          parts.push(`Checked ${listResult.checked} ${listResult.checked === 1 ? 'list' : 'lists'} with no errors.`);
+        }
+        if (listResult?.newProducts) {
+          parts.push(`${listResult.newProducts} new ${listResult.newProducts === 1 ? 'product' : 'products'} found.`);
+        }
       }
+      setCheckNotice(parts.join(' '));
     } finally {
       if (mounted.current) {
-        setCheckingLists(false);
-        setListProgress(undefined);
+        setCheckingAll(false);
+        setCheckProgress(undefined);
       }
     }
   }
@@ -1112,6 +1123,10 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const hasAnyItems = products.length > 0 || watchedLinks.length > 0;
   const hasVisibleItems = filteredProducts.length > 0 || filteredWatchedLinks.length > 0;
   const watchingListOnly = itemTypeFilter === 'watched_lists';
+  const checkAllDisabled = loading || checkingAll || !hasAnyItems;
+  const checkingAllLabel = checkProgress?.phase === 'lists'
+    ? `Checking lists ${checkProgress.done}/${checkProgress.total}…`
+    : checkProgress?.phase === 'prices' ? 'Checking prices…' : 'Checking…';
 
   function clearControls() {
     setItemTypeFilter('all');
@@ -1252,32 +1267,30 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           <Archive size={18} color={showArchived ? colors.surface : colors.primary} />
         </Pressable>
         <View style={styles.flex} />
-        {selectedProductIds.size === 0 ? <Pressable accessibilityRole="button" accessibilityLabel="Recheck all prices" accessibilityState={{ disabled: !products.length || loading || checkingAll || checkingLists }} disabled={!products.length || loading || checkingAll || checkingLists} onPress={recheckAllPrices} style={({ pressed }) => [styles.watchlistRecheck, (!products.length || loading || checkingAll || checkingLists) && styles.watchlistRecheckDisabled, pressed && styles.storeFilterButtonPressed]}>
-          {checkingAll ? <ActivityIndicator size="small" color={colors.primary} /> : <RefreshCcw size={18} color={colors.primary} />}
-          <AppText weight="semibold" style={styles.controlsButtonText}>{checkingAll ? 'Checking…' : 'Recheck all'}</AppText>
-        </Pressable> : null}
-        </View>
-        {watchedLinks.length > 0 && !showArchived && selectedProductIds.size === 0 ? (
-          <View style={styles.watchedListsCheckRow}>
-            <Pressable
-              testID="check-all-watched-lists"
-              accessibilityRole="button"
-              accessibilityLabel={checkingLists && listProgress ? `Checking watched lists, ${listProgress.done} of ${listProgress.total}` : 'Check all watched lists'}
-              accessibilityState={{ disabled: checkingLists || checkingAll || loading || !watchedLinks.length }}
-              disabled={checkingLists || checkingAll || loading || !watchedLinks.length}
-              onPress={checkAllWatchedLists}
-              style={({ pressed }) => [styles.watchlistRecheck, styles.watchedListsCheckButton, (checkingLists || checkingAll || loading) && styles.watchlistRecheckDisabled, pressed && styles.storeFilterButtonPressed]}
-            >
-              {checkingLists ? <ActivityIndicator size="small" color={colors.primary} /> : <RefreshCcw size={17} color={colors.primary} />}
-              <AppText weight="semibold" style={styles.controlsButtonText}>
-                {checkingLists && listProgress ? `Checking lists ${listProgress.done}/${listProgress.total}…` : 'Check all lists'}
-              </AppText>
-            </Pressable>
-          </View>
+        {selectedProductIds.size === 0 ? (
+          <Pressable
+            testID="watchlist-check-all"
+            accessibilityRole="button"
+            accessibilityLabel={checkingAll
+              ? (checkProgress?.phase === 'prices'
+                ? 'Checking all prices'
+                : checkProgress?.phase === 'lists'
+                  ? `Checking watched lists, ${checkProgress.done} of ${checkProgress.total}`
+                  : 'Checking all prices and watched lists')
+              : 'Check all prices and watched lists'}
+            accessibilityState={{ disabled: checkAllDisabled, busy: checkingAll }}
+            disabled={checkAllDisabled}
+            onPress={checkAll}
+            style={({ pressed }) => [styles.watchlistRecheck, checkAllDisabled && styles.watchlistRecheckDisabled, pressed && styles.storeFilterButtonPressed]}
+          >
+            {checkingAll ? <ActivityIndicator size="small" color={colors.primary} /> : <RefreshCcw size={18} color={colors.primary} />}
+            <AppText weight="semibold" style={styles.controlsButtonText}>{checkingAll ? checkingAllLabel : 'Check all'}</AppText>
+          </Pressable>
         ) : null}
-        {watchedCheckNotice ? (
+        </View>
+        {checkNotice ? (
           <Surface variant="accent" padding="sm" style={styles.watchedLinksNotice}>
-            <AppText testID="watchlist-watched-check-notice" accessibilityLiveRegion="polite">{watchedCheckNotice}</AppText>
+            <AppText testID="watchlist-check-notice" accessibilityLiveRegion="polite">{checkNotice}</AppText>
           </Surface>
         ) : null}
         {activeControlSummary ? (
@@ -6015,14 +6028,6 @@ const styles = StyleSheet.create({
   watchedLinksNotice: {
     borderWidth: 1,
     borderColor: colors.border
-  },
-  watchedListsCheckRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    marginTop: 2
-  },
-  watchedListsCheckButton: {
-    minHeight: 42
   },
   watchedLinksErrorText: {
     color: colors.red

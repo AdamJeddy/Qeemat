@@ -108,7 +108,7 @@ export async function checkDueProducts(
   });
 }
 
-/** Manual "Recheck all" passes `products.length` and is never budgeted. */
+/** Manual "Check all" passes `products.length` and is never budgeted. */
 export async function checkAllActiveProducts(limit = 8): Promise<void> {
   await checkActiveProducts(limit, true, 'manual_batch');
 }
