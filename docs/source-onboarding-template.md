@@ -7,7 +7,7 @@ Copy this template into the issue/PR evidence and fill it in. Do not commit secr
 - **Site key:** `<snake_case>`
 - **Display name / short name:** `<display>` / `<short>`
 - **Support level:** `supported` / `experimental`
-- **Scope:** tracking / discovery / search (delete any that do not apply)
+- **Scope:** tracking / watched lists / discovery / search (delete any that do not apply)
 - **Why this scope:** <one or two sentences>
 - **If tracking-only:** `discoveryAvailable: false` — is the limitation visible to users?
 - **If search excluded:** reason shown in Coverage: <reason>
@@ -43,8 +43,10 @@ Copy this template into the issue/PR evidence and fill it in. Do not commit secr
 - [ ] discovery JSON + import + listing parser
 - [ ] `DISCOVERY_PARSER_VERSION` bumped if cached parser output changed
 - [ ] search request/parse/coverage (or exclusion) complete
-- [ ] Add flow / Settings / Explore / search coverage / icons checked
-- [ ] background/rate interval checked
+- [ ] watched lists: registry entry + 2–4 examples + fetch mode/parser; baseline/new-product diff; provider 2-page merge or first-page limit; HTTP 429 WebView fallback where needed; notification label/deep link
+- [ ] Add flow / Settings / Explore / search coverage / watched-list cards + rows / icons checked
+- [ ] background/rate interval and dedicated watched-list worker checked
+- [ ] web checks if shared UI changed (`web:test`, `web:build`/`web:serve`, responsive)
 
 ## Tests and verification
 
@@ -59,12 +61,16 @@ Copy this template into the issue/PR evidence and fill it in. Do not commit secr
 | Device: Explore + discovery | | |
 | Device: search + compare | | |
 | Device: variant selection | | |
+| Device: watched-list baseline/new products | | |
+| Device: notification deep link + per-list toggle | | |
+| Web: responsive browser + self-hosted proxy | | |
 
 ## Documentation
 
 - [ ] `README.md` supported-store list/count
 - [ ] `docs/current-state.md` store table and discovery/search counts
 - [ ] `docs/discovery-sources.md` / `docs/discovery-category-audit.md` / `docs/discovery-search-feasibility.md` as applicable
+- [ ] `docs/watched-list-sources.md` + `docs/watched-links.md` if watched lists are in scope; `DESIGN.md` if shared visual patterns change
 - [ ] release notes if included in a release
 
 ## Limitations and follow-ups
@@ -75,5 +81,5 @@ Copy this template into the issue/PR evidence and fill it in. Do not commit secr
 ## Final decision
 
 - [ ] `supported` — verified for the declared scope
-- [ ] `experimental` — hidden from supported UI; evidence incomplete
+- [ ] `experimental` — hidden from product supported-store UI/store chips (may still appear in the watched-list registry/browser); evidence incomplete
 - [ ] not supported — explain why

@@ -1,34 +1,35 @@
 # Qeemat product scope
 
-Status: maintained product scope, reconciled with the v0.6.5-alpha release on 2026-11-15. For detailed shipped behavior and limitations, read [current-state.md](current-state.md).
+Status: maintained product scope, reconciled with the v0.7.0-alpha release on 2026-12-17. For detailed shipped behavior and limitations, read [current-state.md](current-state.md).
 
 ## Product goal
 
-Qeemat is an Android-first, local-first shopping app. It helps a person track prices on supported UAE retailer pages, discover products across stores, and compare the same item when several retailers carry it. All tracking, preferences, discovery cache and history stay on the device.
+Qeemat is an Android-first, local-first shopping app. It helps a person track prices on supported UAE retailer pages, watch store listings for new products, discover products across stores, and compare the same item when several retailers carry it. All tracking, preferences, discovery cache and history stay on the device. A responsive browser preview/PWA can optionally be self-hosted on the user's machine or trusted LAN with a same-origin allowlisted proxy; public hosting is deferred.
 
-The core loop now has two entry points:
+The core loop has three entry points:
 
 1. **Track something you found:** add a supported product URL (or share one from an Android browser), verify the parsed product, choose an exact variant when the retailer exposes one, and save it with a check preference and alerts.
-2. **Discover something worth tracking:** open Explore, browse a watchlist-shaped feed or search across stores, compare grouped offers, and track any verified source without pasting a URL.
+2. **Track a list:** paste a category, brand, sale, new-arrivals, filtered or search link (or pick a real example) for any of the 20 supported stores plus experimental BFL, and save it to watch for new products. No account is needed.
+3. **Discover something worth tracking:** open Explore, browse a watchlist-shaped feed or search across stores, compare grouped offers, and track any verified source without pasting a URL.
 
 Then Qeemat keeps watching:
 
-1. Recheck products manually or through best-effort Android background work.
-2. Record local price snapshots and Activity events.
-3. Notify on the selected alert rules.
+1. Recheck one item/list with **Check now**, everything with the single **Check all** action, or let best-effort Android background work handle due prices and watched lists.
+2. Record local price snapshots and Activity events (price/stock changes plus watched-list discoveries).
+3. Notify on the selected alert rules; watched-list notifications deep-link to their list and can be muted per list.
 4. Offer updates from new GitHub releases inside the app.
 
 ## Platforms and architecture
 
-- Android-first React Native + TypeScript app; no maintained iOS native target.
-- Local AsyncStorage only: tracked products, snapshots, folders, discovery cache, preferences and update state.
-- No backend, user account, cloud sync, SQLite database or server-side scraping.
+- Android-first React Native + TypeScript app; no maintained iOS native target. The same component tree runs in a responsive browser preview/PWA (Vite + `react-native-web`), with a self-hosted Node server + allowlisted proxy for local/LAN use; public hosting is deferred.
+- Local AsyncStorage only on Android (tracked products, snapshots, folders, watched lists and their Activity, discovery cache/history/seen baselines, preferences, update state); browser `localStorage` under the same keys on web.
+- No hosted/cloud backend, user account, cloud sync, SQLite database or server-side scraping. The optional web server runs locally/LAN and proxies only allowlisted retailer hosts.
 - Manual route/tab stack in `App.tsx`; no React Navigation.
-- Native Android modules for WorkManager, notifications, in-app APK download/install and the WebView fetch fallback.
+- Native Android modules for WorkManager (price, discovery and dedicated watched-list jobs), notifications, in-app APK download/install and the WebView fetch fallback. These remain unavailable in the browser.
 
 ## Supported stores
 
-20 storefronts are supported for tracking. Discovery and search coverage varies by source; the source registry is `src/domain/sites.ts` and discovery maps live under `src/domain/discoverySources/`.
+20 storefronts are supported for tracking, and the same 20 plus experimental Brands For Less are watched-list sources (21 registry entries, 2–4 real examples each). Discovery and search coverage varies by source; the source registry is `src/domain/sites.ts`, discovery maps live under `src/domain/discoverySources/`, and watched-list definitions live under `src/domain/watchedListSources/`.
 
 | Store | Tracking notes |
 | --- | --- |
@@ -53,7 +54,7 @@ Then Qeemat keeps watching:
 | H&M UAE | UAE product/size tracking with discovery categories and search. |
 | Zara UAE | UAE product/colour/size tracking with discovery categories and search. |
 
-Brands For Less UAE remains **experimental** and hidden from the supported-store UI because Cloudflare blocks reliable fetching. See [the BFL integration notes](bfl-integration.md).
+Brands For Less UAE remains **experimental**: it is hidden from the product supported-store UI and store chips because Cloudflare blocks reliable fetching, but is available as the 21st experimental source in the watched-list registry/browser. Product/listing fetches try Android WebView first. See [the BFL integration notes](bfl-integration.md) and [watched-list sources](watched-list-sources.md).
 
 ## In scope
 
@@ -61,16 +62,26 @@ Brands For Less UAE remains **experimental** and hidden from the supported-store
 
 - Watchlist with current or last-known price, direction, status, retailer, variant, folder and last-check state.
 - Folders, archive/restore, multi-store and folder filters, sorting, bulk move/pause/resume/archive/delete.
-- Manual checks, recheck all, and a chosen background schedule with per-product check preferences.
+- **Check now** per item/list and one **Check all** action that rechecks every active price then every watched list, showing list progress and a combined summary; per-product check preferences and per-list **Notify me about new products** toggles.
+- Automatic 3-hourly due-only price checks (Daily priority, 180-second start budget) and a separate 3-hourly due-only watched-list worker (6-hour due interval, oldest/never-checked first, at most 2 per run, 180-second budget). Opening/foregrounding queues due-only catch-up; no preferred-time presets.
 - Price-drop, any-change and target-price alerts; per-tracker minimum drop threshold and back-in-stock alert.
 - Exact source-defined variant tracking where the retailer supplies reliable option IDs, prices and stock state.
 - Out-of-stock handling that preserves the last known price.
 - Android Share to Qeemat, URL cleaning/normalisation, and duplicate detection.
 
+### Watched lists
+
+- Watch store listings/searches for new products across 20 supported stores + experimental BFL, with a product-card-sized card in Watchlist: brand-logo tile, label, `N new` pill, up to four larger new-product images (plus `+N`); no-new cards show product count and last-check status; up to 8 lists.
+- Track a list flow mirroring Track a product: detected store/link validation, mixed examples and 2–4 store-specific examples behind a collapsible Supported stores browser; product links are rejected and duplicates offer Open list.
+- First successful check stores a baseline; later checks diff product IDs, keep `NEW` rows first, record ignored/restored products, unread dot and Activity events. Provider feeds (Decathlon, Salomon, AYM) merge up to 2 pages with dedupe; HTML storefronts/search read the first returned page. Provider HTTP 429 can fall back to Android WebView JSON.
+- Watchlist cards mix with tracked products; Filter & sort supports All / Products / Watched lists, store logos and list search. Opens a list with 5 sort modes, **Check now**, **Track another list**, **Notify me about new products**, and **Track** on NEW rows (prefilled Add).
+- New-product notifications deep-link to their list (cold, warm, process-killed task); a dedicated background refresh checks due lists and records diagnostics in Settings. **Check all** and Activity events are shared with tracked products.
+
 ### Explore, search and comparison
 
 - Local watchlist-derived taste profile; no setup quiz and no server recommendation.
-- Explore feed with relevance reasons, dismissed-item handling, automatic continuation and visited-scope cache.
+- Explore feed with relevance reasons, dismissed-item handling, bounded automatic continuation (at most two extra 24-listing batches; explicit **Load more products/results** after) and visited-scope cache. A saved default-feed snapshot renders immediately on cold start while live sources revalidate on tab/foreground return without dropping loaded search pages or scroll.
+- Price direction since the shopper last saw a listing, with explicit last-seen wording, local observation history (up to 30 per listing; bounded stores) in the compare sheet, and background refresh priority/yield for displayed/default sources.
 - Department/store/category browsing and a source-details view with coverage and fetch state.
 - Cross-retailer grouping of compatible listings with a best-offer claim and a compare sheet sorted lowest price first.
 - Watchlist copies hidden unless another retailer is cheaper, with an honest saving annotation.
@@ -80,17 +91,17 @@ Brands For Less UAE remains **experimental** and hidden from the supported-store
 
 ### Product detail, Activity and updates
 
-- Product detail with local low/high/average insights, labelled interactive price chart, snapshot provenance, copy and native share.
-- Activity history grouped by local calendar day with direction badges and stock transitions.
+- Product detail with compact summary, local low/high/average insights, labelled interactive price chart, snapshot provenance, copy and native share, plus **Also available at other places**: cache-first other-store prices/availability with explicit **Check other stores** / **Refresh prices**, conservative matching and claim rules (variant/unconfirmed/stale/range/cross-currency/different-basis offers stay reference-only), and **Track here** handoff.
+- Activity history grouped by local calendar day with direction badges and stock transitions, plus watched-list discovery rows (`N new products in <list>`, NEW badge, tap opens the list) in the same timeline; bounded to 100.
 - In-app update popup, background App-updates notification, APK download, size/SHA-256 verification and Android install prompt.
-- Responsive layouts for compact widths and large system text.
+- Compact-mobile layouts and large system text on Android; responsive browser layout for tablet/desktop (up to 1440px), an installable PWA shell/service worker for offline shell opening, and a self-hosted allowlisted proxy server (`npm run web:serve`). On web, WorkManager, notifications, native WebView fallback, share receiving and APK updates are unavailable; onboarding/Settings still use Android wording; data lives in browser `localStorage`.
 
 ## Out of scope
 
-- Backend scheduler, server-side scraping or a push-notification service.
-- User accounts, cross-device sync and payments.
+- Hosted/cloud backend, server-side scraping at scale, a push-notification service, public web hosting or multi-user web deployment. The optional self-hosted local/LAN server and its allowlisted proxy are in scope; rate limiting, access control, cost limits and an iPad HTTPS install/offline smoke test are deferred.
+- User accounts, cross-device sync and payments. Web data stays in one browser profile.
 - Captcha/bot-bypass work, arbitrary unsupported pages or store login/session handling.
-- Guaranteed background timing or full retailer-inventory coverage.
+- Guaranteed background timing or full retailer-inventory coverage; multi-hour unattended cadences are not guaranteed on Android.
 - iOS-native parity for notifications/background work.
 - Dark mode (not designed or validated yet).
 - TalkBack speech-quality parity (audited at the accessibility-tree level; manual speech verification remains open).
@@ -106,7 +117,7 @@ Brands For Less UAE remains **experimental** and hidden from the supported-store
 
 ## Validation expectations
 
-- Release gate: typecheck, lint, full Jest suite, and an arm64 release build.
-- Device checks: actual Android phone, not only source inspection or the build succeeding.
-- Check the main flows before release: Watchlist, Add/variant selection, Explore/search/compare, product detail, Activity, update prompt and notification settings.
+- Release gate: typecheck, lint, full Jest suite, web tests, and an arm64 release build.
+- Device checks: actual Android phone, not only source inspection or the build succeeding. Web checks: `npm run web:build`, `npm run web:test`, `npm run web:serve` and a responsive browser check (desktop/tablet/phone widths).
+- Check the main flows before release: Watchlist, Add/variant selection, Track a list/baseline/new products, Check now/Check all, notification deep links and per-list toggle, Explore/search/compare, product detail including other-store prices, Activity, update prompt and notification settings.
 - Document remaining limits honestly; Qeemat stores observations, not live guarantees.

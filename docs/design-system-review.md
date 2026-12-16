@@ -1,5 +1,7 @@
 # Design system review
 
+> **Historical snapshot — 15 November 2026, after v0.6.5-alpha.** Kept as the dated design-system baseline; for current shipped behavior and limits read [current-state.md](current-state.md), [DESIGN.md](../DESIGN.md) and [v0.7.0-alpha release notes](../release/v0.7.0-alpha/RELEASE_NOTES.md). Later changes include bounded Explore auto-continuation with explicit Load more, other-store prices on product detail, watched lists and the responsive web/PWA preview.
+
 Reviewed 13 November 2026 against the current React Native code and Watchlist, Search, a product detail and Settings on a Samsung phone. Direction requested: clean, practical, compact and calm, with prices easy to scan. This is a baseline review, not a claim that all screens or accessibility settings have been tested.
 
 ## Existing foundations

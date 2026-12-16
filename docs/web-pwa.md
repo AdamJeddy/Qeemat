@@ -1,9 +1,11 @@
 # Installable web app (PWA): shell, hosting and retailer-fetch plan
 
-The browser preview can now be packaged as an installable PWA shell on
-tablets and desktops. This document records what is already in the repo and
-what still has to be decided before a hosted PWA can replace the local dev
-preview for real price tracking.
+The browser preview can be packaged as an installable PWA shell on tablets and
+desktops. As of **v0.7.0-alpha** the manifest, service worker, responsive
+layout, allowlisted proxy and self-hosted Node server are implemented. This
+document records what ships and what remains deferred: **self-host only for
+now**; public hosting, rate limits/access control and an iPad HTTPS install +
+offline smoke test are later work.
 
 ## What is in the repo now
 
@@ -52,11 +54,12 @@ icons and an activated service worker. The app can be installed from the
 address bar on desktop and from **Add to Home Screen** in Safari on iPad.
 Installability on a real device requires serving the build over HTTPS.
 
-## Why a hosted build is not a full Qeemat yet
+## Why a static-hosted build is not a full Qeemat yet
 
-The browser preview fetches retailer pages through the local Vite middleware
-at `/__qeemat/proxy`. That proxy exists only while `npm run web` or
-`npm run web:preview` is running on the same machine. On a static host:
+The browser app fetches retailer pages through `/__qeemat/proxy`. The Vite dev
+preview serves it through local middleware; `npm run web:serve` serves it from
+the self-hosted Node server with the retailer allowlist. A static host alone
+has no proxy:
 
 1. `/__qeemat/proxy` does not exist, so live retailer searches and product
    lookups fail (the UI shows its partial/offline states and cached data still
@@ -67,24 +70,30 @@ at `/__qeemat/proxy`. That proxy exists only while `npm run web` or
    available in a browser/PWA.
 
 The manifest and service worker make the app **installable and openable
-offline**; they do not solve live retailer fetching.
+offline**; they do not solve live retailer fetching. `web:serve` is the
+supported self-hosted path for live fetching on a trusted LAN; for a publicly
+reachable iPad app the remaining decision is where to host that server and who
+can access it.
 
 ## Retailer-fetch options
 
 | Option | What it means | Trade-offs |
 | --- | --- | --- |
-| **A. Same-origin proxy (recommended for parity)** | Run the included self-hosted Node server (`web:serve`) or deploy `web-build` with an equivalent same-origin Function/Worker proxy. It implements the preview proxy's safeguards with a retailer host allowlist. | Live Explore/search/detail work on iPad. Adds a small read-only server component, which conflicts with the current "no backend" constraint and needs explicit approval before public hosting. Needs rate limiting and abuse/ToS review. |
-| **B. Local companion proxy** | User runs `npm run web:proxy` on a laptop; the installed PWA points at it over the LAN. | No cloud backend and keeps data local, but requires a running computer, LAN discovery/firewall setup, and HTTPS/mixed-content handling for an HTTPS PWA. Not practical for most iPad users. |
+| **A. Same-origin proxy (recommended for parity)** | Run the included self-hosted Node server (`web:serve`) or deploy `web-build` with an equivalent same-origin Function/Worker proxy. It implements the preview proxy's safeguards with a retailer host allowlist. | Live Explore/search/detail work on iPad. Adds a small read-only server component: **self-hosted local/LAN use is approved and shipped**; public hosting would go beyond the original no-hosted-backend boundary and still needs approval, rate limiting and abuse/ToS review. |
+| **B. Local companion proxy** | A separate companion proxy script that an installed PWA points at over the LAN. | Not implemented; would require the same computer dependency, LAN setup and HTTPS/mixed-content handling. Use the self-hosted `web:serve` path instead. |
 | **C. Static/offline demo only** | Installable shell with cached data; live refresh disabled until a proxy is configured. | Zero backend and trivial to host, but cannot add or refresh products; useful only as a UI/storage preview. |
 
 Option A is the only option that would make the iPad web app behave like the
 current preview. It should be treated as a product decision, not just a
-deployment detail, because the project intentionally has no backend, accounts
-or cloud data.
+deployment detail, because the project intentionally has no hosted/cloud
+backend, accounts or cloud data. The self-hosted local/LAN server is the
+approved exception and ships in v0.7.0-alpha; public hosting still needs
+explicit approval.
 
 ## Recommended architecture (Option A)
 
-The self-hosted Node server is implemented and usable locally/LAN now. For a
+The self-hosted Node server is implemented and usable locally/LAN now (and
+was used for the desktop web release screenshot in v0.7.0-alpha). For a
 publicly reachable iPad app, the remaining decision is where to host that
 server (or an equivalent Cloudflare Pages Function) and who can access it.
 

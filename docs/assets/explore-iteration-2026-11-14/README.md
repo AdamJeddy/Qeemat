@@ -1,5 +1,7 @@
 # Explore iteration screenshots — 14 November 2026
 
+> **Historical evidence — v0.6.5-alpha (14 November 2026).** The notes below describe that Explore iteration; later v0.7.0-alpha changes include saved-feed startup/revalidation, since-last-seen price direction, local observation history and bounded continuation with an explicit **Load more products** control.
+
 Captured on the connected Samsung SM-S928B (1440 × 3120) from the arm64 build of `feat/search-tab-redesign` (shipped in v0.6.5-alpha), installed over the existing app (existing watchlist/cache preserved). These are device screenshots, not mockups.
 
 | Image | What it shows |

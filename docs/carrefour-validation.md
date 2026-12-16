@@ -1,5 +1,7 @@
 # Carrefour UAE integration
 
+> **Historical validation record — 26 October 2026 (v0.5.5-alpha era).** Suite/test counts, APK details and observations below describe that pass. For current Carrefour behavior and limits read [current-state.md](current-state.md).
+
 Added 26 October 2026. Carrefour is a retailer; Apple, Sony, Anker and other brands remain product brands.
 
 ## Scope and source

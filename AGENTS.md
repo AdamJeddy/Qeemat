@@ -18,14 +18,15 @@ Node ≥ 20 required.
 
 ```
 src/components/   — reusable UI (AppText, AppTextInput, Surface, ProductCard, SiteIcon, etc.)
-src/data/         — AsyncStorage persistence and discovery cache (database.ts, discovery.ts)
-src/domain/       — business logic (parser, checker, sites, discovery grouping/search/ranking, updates)
-  __tests__/      — domain and parser tests
+src/domain/       — business logic (parser, checker, sites, discovery grouping/search/ranking, updates, watched lists, other-store alternatives)
+  __tests__/      — domain and parser tests; watched-list fixtures under fixtures/watchedLists/
+src/data/         — AsyncStorage persistence (database, discovery, watchedLinks, watchedActivity, trackedAlternativesCache)
 src/theme/        — colors, radius, spacing, typography and layout tokens
 App.tsx           — all screens in one file (no React Navigation)
-android/          — Kotlin native modules (WorkManager, notifications, updater, WebView fetch)
+android/          — Kotlin native modules (WorkManager workers, notifications, updater, WebView fetch)
+web/              — Vite/react-native-web preview, PWA shell and self-hosted allowlisted proxy server
 assets/site-icons/— per-store favicon PNGs
-release/          — versioned release notes and screenshots
+release/          — versioned release notes and 1440-wide screenshots
 docs/             — current state, audits, evidence and design history
 ```
 
@@ -37,8 +38,9 @@ docs/             — current state, audits, evidence and design history
 - **Components** use a wrapper `<AppText>` instead of raw `<Text>` for consistent typography, `<AppTextInput>` instead of raw `<TextInput>` for the shared 52-high field role (labels, focus/error states, 1.3 text cap, `bare` variant for embedded search rows), and `<Surface>` for flat card/muted/accent surfaces instead of repeating background, border, radius and padding styles. All colors come from `src/theme/theme.ts`.
 - **Styles** use React Native `StyleSheet.create` at the bottom of each file.
 - **Icons** come from `lucide-react-native`.
-- **Storage** is AsyncStorage (flat key-value). Each entity type has its own key namespace managed through `src/data/database.ts`.
-- **Tests** live beside domain logic and components: parser and OOS-fixture suites, domain logic, component renders and full `App.test.tsx` flows. Use `--runInBand` to avoid parallel AsyncStorage conflicts. The release gate is typecheck + lint + the full Jest suite; do not quote outdated suite/test counts from older docs.
+- **Storage** is AsyncStorage (flat key-value) on Android and browser `localStorage` on web. Each entity type has its own key namespace managed through `src/data/*` (`database.ts`, `discovery.ts`, `watchedLinks.ts`, `watchedActivity.ts`, `trackedAlternativesCache.ts`).
+- **Watched lists** are a separate layer from tracked products: registry under `src/domain/watchedListSources/`, validation/parsing/diff/copy in `src/domain/watchedLinks.ts`, fetching/pagination/background selection in `src/domain/watchedLinksChecker.ts`, storage in `src/data/watchedLinks.ts`, Activity in `src/domain/watchedActivity.ts`/`src/data/watchedActivity.ts`, diagnostics in `src/domain/watchedListBackgroundStatus.ts`, and the dedicated Android worker in `QeematBackgroundCheckModule.kt`/`TaskService.kt`. Provider feeds read up to 2 pages; HTML storefronts read the first page.
+- **Tests** live beside domain logic and components: parser and OOS-fixture suites, domain logic, watched-list tests, component renders and full `App.test.tsx` flows. Use `--runInBand` to avoid parallel AsyncStorage conflicts. The release gate is typecheck + lint + the full Jest suite + `npm run web:test` + an arm64 release build; do not quote outdated suite/test counts from older docs.
 - **Docs:** `docs/current-state.md` is the source of truth for shipped behavior and limitations. Dated review/QA documents are evidence records; mark them as historical when their decisions are superseded instead of silently rewriting history.
 - **Snapshots** carry a `source` field: `manual_single`, `manual_batch`, `background`, or `unknown`.
 - **Tracked products** carry `lastAvailability` (from most recent successful check), used by UI components to render OOS state. Defaults to `'unknown'` for legacy data.
@@ -57,9 +59,11 @@ Use the project-local **`add-source`** specialist (`.zero/specialists/add-source
 4. **Tracking:** verify URL detection/cleaning in `src/domain/sites.ts`; add the parser branch in `src/domain/parser.ts`; handle headers, blocked/checkpoint pages, OOS, truthful price/currency, ranges and price basis. Add exact `ProductVariant` support only when the source provides reliable ids/options/stock/URLs; otherwise keep page-level tracking.
 5. **Discovery (if applicable):** add `src/domain/discoverySources/<site>.json`, import it in `src/domain/discoverySources.ts`, extend `discoveryListings.ts`/`searchRenderedListings.ts` when the format needs it, verify categories/cache/pagination and bump `DISCOVERY_PARSER_VERSION` in `src/data/discovery.ts` when parser semantics change.
 6. **Search (or exclusion):** add `SEARCH_URLS`/audience requests in `src/domain/discoverySearch.ts`, verify query echo, no-results, challenge and pagination in `parseSearchPage`; if unverified, add an explicit user-facing exclusion in `src/components/DiscoverySearch.tsx`.
-7. **Surfaces and counts:** verify Add's supported-store list, Settings live count, Explore Browse/search coverage, icons in Watchlist/Activity/detail/compare, and the source name everywhere.
-8. **Tests and device:** parser/OOS, URL cleaning, variants/price basis, discovery listing/source/catalog, search, grouping and App/UI tests as applicable; run typecheck, lint and full Jest; build/install an ARM64 release and check Add, product detail, Explore, search, variant selection and a later check on a real device.
-9. **Docs/release:** update `README.md`, `docs/current-state.md`, discovery/site docs and release notes when shipped. State supported/experimental and every remaining limitation honestly.
+7. **Watched lists (if applicable):** add `src/domain/watchedListSources/<site>.ts` and register it in `index.ts`, with fetch mode (`http_first`, `webview_first` or `api`), URL validation/mapping, 2–4 real examples and parser dispatch. Verify baseline/new-product detection, provider pagination (up to 2 pages; HTML first page only), WebView JSON fallback for blocked provider feeds, notification copy/deep-link target, icon surfaces and the 8-list limit; add fixtures/tests and update `docs/watched-list-sources.md`.
+8. **Surfaces and counts:** verify Add's supported-store list, Settings live count, Explore Browse/search coverage, icons in Watchlist (including watched-list cards/tiles and store filter)/Activity/detail/compare/other-store offers, and the source name everywhere; for watched-list sources also verify Add-list examples, list detail rows, notification copy and `WATCHED_LIST_SOURCES` count (20 supported + experimental BFL).
+9. **Web checks (when touching shared UI or stores):** run `npm run web:test`; use `npm run web:build` and `npm run web:serve` for responsive desktop/tablet checks. Native WebView fallback, WorkManager, notifications and updater are Android-only.
+10. **Tests and device:** parser/OOS, URL cleaning, variants/price basis, discovery listing/source/catalog, search, grouping, watched-list and App/UI tests as applicable; run typecheck, lint, full Jest and web tests; build/install an ARM64 release and check Add, product detail, Explore, search, variant selection, watched lists and a later check on a real device.
+11. **Docs/release:** update `README.md`, `docs/current-state.md`, `DESIGN.md`, discovery/site docs, watched-list docs and release notes when shipped. State supported/experimental and every remaining limitation honestly.
 
 Do not add login/CAPTCHA bypasses, evaluate untrusted retailer scripts, invent SKUs/variants/stock/prices, or compare different currencies/pack bases. If a source cannot be made truthful and safe, keep it experimental or unsupported and explain why.
 
@@ -69,7 +73,7 @@ Do not add login/CAPTCHA bypasses, evaluate untrusted retailer scripts, invent S
 - **No SQLite** — storage is AsyncStorage. Do not introduce SQLite or an ORM without explicit direction.
 - **No iOS native code** — background checks and notifications are Android-only. iOS native files may exist from the RN template but are not maintained.
 - **QeematTemplate/** — kept out of the build via tsconfig excludes and `.gitignore`; do not reference it.
-- **No cloud/backend** — the app is fully local; do not add server dependencies or API keys.
+- **No cloud/hosted backend** — the app is local-first; do not add hosted services, accounts, API keys or cloud data. The optional self-hosted web preview/server (`web/server.mjs` + allowlisted `web/proxy.mjs`) runs locally or on a trusted LAN; public hosting is deferred and needs explicit approval.
 
 ## Specialists
 

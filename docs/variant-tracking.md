@@ -1,5 +1,7 @@
 # Variant Tracking Visual Reference
 
+> **Historical visual reference — Samsung Galaxy S24 Ultra.** Screenshots and the logo-only watchlist filter shown below predate the current multi-store filter sheet and watched-list cards; use [current-state.md](current-state.md) for current behavior.
+
 These screenshots were captured from the Android release build on a Samsung Galaxy S24 Ultra using the Level Shoes GEL-KINETIC FLUENT product page.
 
 ## Supported URL detected
