@@ -29,6 +29,8 @@ export type TrackedAlternativesSearchIssue = 'failed' | 'partial';
 export type TrackedAlternativesViewState = {
   query?: string;
   coverage: TrackedAlternativesCoverage;
+  /** Current-run coverage while a search is running; cached coverage stays in `coverage`. */
+  progressCoverage?: TrackedAlternativesCoverage;
   searching: boolean;
   /** True once a cached or live result exists (even when it has no matches). */
   hasData: boolean;
@@ -142,6 +144,10 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     searchingRef.current = true;
     setSearching(true);
     setSearchIssue(undefined);
+    // Drop the previous live result at the start of a refresh. Cached rows
+    // stay on screen through `currentCachedSnapshot`; partial updates only
+    // drive the current-run progress text until the new run settles.
+    setLiveResult(undefined);
     const isCurrent = () => mountedRef.current &&
       requestIdRef.current === requestId &&
       contextRef.current === contextAtStart;
@@ -200,7 +206,6 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     () => (liveResult ? summarizeTrackedSearchCoverage(requests, liveResult.sources) : undefined),
     [liveResult, requests]
   );
-  const useLive = Boolean(liveResult && liveCoverage && liveCoverage.checkedStores > 0);
   // Guard against a stale snapshot during the render before an effect resets
   // state after the tracked product or query changes.
   const currentCachedSnapshot = cachedSnapshot &&
@@ -210,7 +215,12 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     (cachedSnapshot.brand ?? undefined) === (brand ?? undefined)
     ? cachedSnapshot
     : undefined;
+  // While refreshing with a usable cached snapshot, keep showing cached rows
+  // and coverage; partial live updates only drive current-run progress until
+  // the run settles. A first run with no cache can still stream partial rows.
+  const useLive = Boolean(liveResult && liveCoverage && liveCoverage.checkedStores > 0) && (!searching || !currentCachedSnapshot);
   const coverage = useLive && liveCoverage ? liveCoverage : currentCachedSnapshot?.coverage ?? baseCoverage;
+  const progressCoverage = searching ? (liveCoverage ?? { ...baseCoverage, checkedStores: 0 }) : undefined;
   const rawProducts = useMemo(
     () => (useLive && liveResult ? liveResult.sources.flatMap((source) => source.products) : []),
     [useLive, liveResult]
@@ -254,6 +264,7 @@ export function useTrackedAlternatives(product: TrackedProduct): UseTrackedAlter
     state: {
       ...(query ? { query } : {}),
       coverage,
+      ...(progressCoverage ? { progressCoverage } : {}),
       searching,
       hasData,
       fromCache,

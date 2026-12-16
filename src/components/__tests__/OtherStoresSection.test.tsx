@@ -233,6 +233,58 @@ describe('OtherStoresSection', () => {
     await act(async () => tree.unmount());
   });
 
+  it('keeps cached rows while refreshing and reports current-run progress', async () => {
+    const product = tracked();
+    const amazon = listing('amazon_ae', { id: 'amazon', priceMinor: 37900 });
+    mockGetSnapshot.mockResolvedValueOnce(snapshotFor(product, [amazon], {
+      totalStores: 19,
+      checkedStores: 19,
+      unavailableStores: []
+    }));
+    let options!: TrackedAlternativesSearchOptions;
+    let resolveSearch!: (result: TrackedAlternativesSearchResult) => void;
+    mockLoadSearch.mockImplementationOnce((_query: string, searchOptions: TrackedAlternativesSearchOptions) => {
+      options = searchOptions;
+      return new Promise<TrackedAlternativesSearchResult>((resolve) => { resolveSearch = resolve; });
+    });
+    const { tree } = await renderSection(product);
+    expect(sectionText(tree)).toContain('Checked 19 of 19 other stores.');
+    expect(sectionText(tree)).toContain('AED 40 cheaper at Amazon');
+
+    act(() => findPrimaryButton(tree, 'Refresh prices')!.props.onPress());
+    let during = sectionText(tree);
+    expect(during).toContain('Still checking other stores… 0 of 19 checked');
+    expect(during).not.toContain('Still checking other stores… 19 of 19 checked');
+    expect(during).toContain('AED 40 cheaper at Amazon');
+    expect(findPrimaryButton(tree, 'Checking…')).toBeDefined();
+
+    const sun = listing('sun_sand_sports', { id: 'sun', priceMinor: 40900 });
+    await act(async () => {
+      options.onUpdate?.(searchResult([source('sun_sand_sports', 'ready', [sun])]));
+      await Promise.resolve();
+    });
+    await flush();
+    during = sectionText(tree);
+    // Cached row stays until the new run settles; only progress moves.
+    expect(during).toContain('Still checking other stores… 1 of 19 checked');
+    expect(during).toContain('AED 40 cheaper at Amazon');
+
+    await act(async () => {
+      resolveSearch(searchResult([source('amazon_ae', 'ready', [amazon]), source('sun_sand_sports', 'ready', [sun])]));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const finalText = sectionText(tree);
+    expect(finalText).not.toContain('Still checking');
+    expect(finalText).toContain('Checked 2 of 19 other stores.');
+    expect(finalText).toContain('lowest of 2 compared stores');
+    // The check/refresh footer sits above the result rows so it stays clear
+    // of the pinned detail action bar.
+    expect(finalText.indexOf('Checked 2 of 19 other stores.')).toBeLessThan(finalText.indexOf('AED 40 cheaper at Amazon'));
+    expect(findPrimaryButton(tree, 'Refresh prices')).toBeDefined();
+    await act(async () => tree.unmount());
+  });
+
   it('shows option-specific variant prices with a caveat and never claims cheaper or lowest', async () => {
     const product = tracked({
       variant: { id: 'size-42', label: 'Size 42', attributes: [{ name: 'Size', value: '42' }] }

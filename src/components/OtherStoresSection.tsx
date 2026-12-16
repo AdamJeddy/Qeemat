@@ -93,6 +93,7 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
   const {
     query,
     coverage,
+    progressCoverage,
     searching,
     hasData,
     fromCache,
@@ -126,11 +127,15 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
     : unavailableCount <= 3
       ? `Some searches failed for ${unavailableNames.join(', ')}.`
       : `Some searches failed for ${unavailableCount} stores.`;
-  const checkButtonLabel = hasData
-    ? 'Refresh prices'
-    : searchIssue === 'failed'
-      ? 'Try again'
-      : 'Check other stores';
+  const progressChecked = progressCoverage?.checkedStores ?? 0;
+  const progressTotal = progressCoverage?.totalStores ?? coverage.totalStores;
+  const checkButtonLabel = searching
+    ? 'Checking…'
+    : hasData
+      ? 'Refresh prices'
+      : searchIssue === 'failed'
+        ? 'Try again'
+        : 'Check other stores';
   const showRows = hasData && offers.length > 0;
   const showNoMatch = !searching && hasData && offers.length === 0 && coverage.checkedStores > 0;
   const showFailure = !searching && searchIssue === 'failed' && !hasData;
@@ -201,11 +206,29 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
         </AppText>
       ) : null}
 
+      {query ? (
+        <View testID="other-stores-footer" style={styles.footer}>
+          {!searching && hasData ? (
+            <AppText muted style={styles.freshness}>
+              Checked {coverage.checkedStores} of {coverage.totalStores} other stores.
+            </AppText>
+          ) : null}
+          <PrimaryButton
+            label={checkButtonLabel}
+            onPress={check}
+            loading={searching}
+            disabled={searching || !canCheck}
+            variant={hasData ? 'outline' : 'primary'}
+            style={styles.checkButton}
+          />
+        </View>
+      ) : null}
+
       {searching && !hasData ? (
         <View style={styles.progressRow} accessibilityLiveRegion="polite">
           <ActivityIndicator size="small" color={colors.primary} />
           <AppText muted style={styles.flex}>
-            Checking other stores… {coverage.checkedStores} of {coverage.totalStores} checked
+            Checking other stores… {progressChecked} of {progressTotal} checked
           </AppText>
         </View>
       ) : null}
@@ -244,7 +267,7 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
         <View style={styles.progressRow} accessibilityLiveRegion="polite">
           <ActivityIndicator size="small" color={colors.primary} />
           <AppText muted style={styles.flex}>
-            Still checking other stores… {coverage.checkedStores} of {coverage.totalStores} checked
+            Still checking other stores… {progressChecked} of {progressTotal} checked
           </AppText>
         </View>
       ) : null}
@@ -268,23 +291,6 @@ export function OtherStoresSection({ product, onOpenOffer, onTrackOffer }: Other
         </AppText>
       ) : null}
 
-      {query ? (
-        <View style={styles.footer}>
-          {hasData ? (
-            <AppText muted style={styles.freshness}>
-              Checked {coverage.checkedStores} of {coverage.totalStores} other stores.
-            </AppText>
-          ) : null}
-          <PrimaryButton
-            label={checkButtonLabel}
-            onPress={check}
-            loading={searching}
-            disabled={searching || !canCheck}
-            variant={hasData ? 'outline' : 'primary'}
-            style={styles.checkButton}
-          />
-        </View>
-      ) : null}
     </View>
   );
 }
