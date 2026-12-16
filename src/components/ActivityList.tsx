@@ -118,7 +118,6 @@ function eventLabel(event: ActivityEvent, meta: string): string {
 }
 
 function watchedEventSourceLabel(source: WatchedListActivityEvent['source']): string {
-  if (source === 'manual_batch') { return 'Check all lists'; }
   return snapshotSourceLabel(source);
 }
 

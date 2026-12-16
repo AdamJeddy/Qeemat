@@ -79,7 +79,7 @@ describe('ActivityList', () => {
     expect(content).toContain('AED 360');
     expect(content).toContain('AED 399');
     expect(content).toContain('+AED 39');
-    expect(content).toContain('Recheck all');
+    expect(content).toContain('Check all');
     expect(content).toContain('9:05 AM');
   });
 

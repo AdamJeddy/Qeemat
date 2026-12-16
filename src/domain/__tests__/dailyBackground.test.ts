@@ -365,7 +365,7 @@ describe('checkDueProducts budget and limit', () => {
 });
 
 describe('manual and forced batches stay unbudgeted', () => {
-  it('manual Recheck all checks not-due trackers past the background budget', async () => {
+  it('manual Check all checks not-due trackers past the background budget', async () => {
     const products = [
       product(1, { lastCheckedAt: iso(4 * HOUR) }),
       product(2, { lastCheckedAt: iso(3 * HOUR) }),
