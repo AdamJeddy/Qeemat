@@ -117,6 +117,22 @@ describe('multi-retailer discovery refresh', () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it('uses the native browser before a non-browser request for BFL listings', async () => {
+    const source = DISCOVERY_SOURCE_MAPS.find((item) => item.siteKey === 'brands_for_less' && item.provider === 'html')!;
+    const nativeFetch = jest.requireMock('../webViewFetcher').fetchPageHtmlViaWebView as jest.Mock;
+    const fetcher = jest.fn().mockRejectedValue(new Error('HTTP should not be attempted before the WebView'));
+    nativeFetch.mockClear().mockResolvedValueOnce('<a class="hover_view_content" href="/en-ae/running-shoes/2078248/p/?origin=PLP"><div class="content_image"><img src="https://f.bflcdn.com/shoe.jpg" alt="Running shoes"></div><div class="item_description_wrapper"><h5 class="pdp_brand">Skechers</h5><h1 class="product_title">Running shoes</h1><div class="price_slab"><p class="item_price"><span class="price">AED 159</span></p></div></div></a>');
+    try {
+      const result = await loadScopedCatalog(fetcher, { scope: { collectionId: source.id }, force: true });
+      expect(result.products).toHaveLength(1);
+      expect(result.products[0]).toEqual(expect.objectContaining({ title: 'Running shoes', priceMinor: 15900, url: 'https://www.brandsforless.com/en-ae/running-shoes/2078248/p/' }));
+      expect(nativeFetch).toHaveBeenCalledWith(source.url);
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      nativeFetch.mockReset().mockResolvedValue(null);
+    }
+  });
+
   it('does not cache a failed attempt when cancellation skips a browser fallback', async () => {
     const source = DISCOVERY_SOURCE_MAPS.find((item) => item.siteKey === 'nike_uae' && item.provider === 'html')!;
     let cancel = false;

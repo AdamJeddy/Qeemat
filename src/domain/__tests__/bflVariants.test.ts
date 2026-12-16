@@ -8,6 +8,26 @@ const page = (sizes: string) => `<script type="application/ld+json">${JSON.strin
 
 describe('current BFL size choices', () => {
   beforeEach(() => { (fetchPageHtmlViaWebView as jest.Mock).mockReset().mockResolvedValue(null); });
+  it('uses the native browser before any non-browser HTTP request for BFL', async () => {
+    const original = globalThis.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: false, status: 403, url, text: async () => '' });
+    globalThis.fetch = fetchMock;
+    (fetchPageHtmlViaWebView as jest.Mock).mockResolvedValueOnce(page('<li class="size_item">42</li>'));
+    try {
+      expect(await fetchAndParseProduct(url)).toEqual({ ok: true, product: expect.objectContaining({ priceMinor: 15900, variants: expect.any(Array) }) });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally { globalThis.fetch = original; }
+  });
+  it('does not follow a blocked native browser check with a non-browser request', async () => {
+    const original = globalThis.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200, url, text: async () => page('<li class="size_item">42</li>') });
+    globalThis.fetch = fetchMock;
+    (fetchPageHtmlViaWebView as jest.Mock).mockResolvedValueOnce('<html><title>Just a moment...</title>Cloudflare challenge</html>');
+    try {
+      expect(await fetchAndParseProduct(url)).toEqual({ ok: false, code: 'blocked', message: 'The website blocked this check.' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally { globalThis.fetch = original; }
+  });
   it('does not accept preloaded metadata before BFL size controls have rendered', async () => {
     const original = globalThis.fetch;
     const shell = page('').split('<div id="product-detail">')[0] + '<div id="root"><header>Storefront</header></div>';

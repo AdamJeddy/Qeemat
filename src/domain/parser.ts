@@ -81,6 +81,59 @@ export type ParseProductResult =
   | { ok: true; product: ParsedProduct }
   | { ok: false; code: 'invalid_url' | 'unsupported_page' | 'network_error' | 'blocked' | 'price_not_found' | 'variant_not_found' | 'site_parser_failed'; message: string };
 
+function validateParsedProduct(parsed: ParsedProduct | undefined, selectedVariant?: VariantSelection): ParseProductResult {
+  if (!parsed?.title) {
+    return {
+      ok: false,
+      code: 'site_parser_failed',
+      message: 'Qeemat could not find product details on this page.'
+    };
+  }
+
+  if (selectedVariant && !parsed.selectedVariant) {
+    return {
+      ok: false,
+      code: 'variant_not_found',
+      message: 'The selected product option is no longer available on this page.'
+    };
+  }
+
+  // OOS products may legitimately lack a price — allow success with just title + OOS availability
+  if (!parsed.priceMinor || !parsed.currency) {
+    if (parsed.availability === 'out_of_stock') {
+      return { ok: true, product: parsed };
+    }
+    return {
+      ok: false,
+      code: 'price_not_found',
+      message: 'Qeemat found the product but could not find a current price.'
+    };
+  }
+
+  return { ok: true, product: parsed };
+}
+
+async function parseProductViaWebView(
+  productUrl: string,
+  siteKey: SiteKey,
+  selectedVariant?: VariantSelection
+): Promise<ParseProductResult | undefined> {
+  const webViewHtml = await fetchPageHtmlViaWebView(productUrl);
+  if (!webViewHtml) {
+    return undefined;
+  }
+
+  if (isBlockedHtml(webViewHtml)) {
+    return {
+      ok: false,
+      code: 'blocked',
+      message: 'The website blocked this check.'
+    };
+  }
+
+  return validateParsedProduct(parseProductHtml(siteKey, productUrl, webViewHtml, selectedVariant), selectedVariant);
+}
+
 export async function fetchAndParseProduct(rawUrl: string, selectedVariant?: VariantSelection): Promise<ParseProductResult> {
   // Some stores expose each configuration through a distinct product URL.
   // Re-fetch that source URL for a saved selection instead of checking the
@@ -113,6 +166,19 @@ export async function fetchAndParseProduct(rawUrl: string, selectedVariant?: Var
     amazonUrl = resolved.url;
   }
   const productUrl = site.key === 'amazon_ae' ? normalizeAmazonProductUrl(amazonUrl) : normalizedUrl;
+
+  // BFL is behind Cloudflare and rejects non-browser HTTP clients. Load it in
+  // Android's WebView first: after a doomed non-browser request, Cloudflare is
+  // more likely to challenge the follow-up browser request too.
+  let bflBrowserResult: ParseProductResult | undefined;
+  let bflBrowserAttempted = false;
+  if (site.key === 'brands_for_less') {
+    bflBrowserAttempted = true;
+    bflBrowserResult = await parseProductViaWebView(productUrl, site.key, selectedVariant);
+    if (bflBrowserResult?.ok || bflBrowserResult?.code === 'blocked') {
+      return bflBrowserResult;
+    }
+  }
 
   // Primary path: standard fetch (fast, works for most sites)
   let fetchResult = await fetchAndParseWithFetch(productUrl, site.key, selectedVariant);
@@ -151,50 +217,13 @@ export async function fetchAndParseProduct(rawUrl: string, selectedVariant?: Var
     return fetchResult;
   }
 
-  // Fetch was blocked — try WebView fallback for Cloudflare-protected sites
-  const webViewHtml = await fetchPageHtmlViaWebView(productUrl);
-  if (!webViewHtml) {
-    return fetchResult; // WebView unavailable, return original block error
+  // Fetch was blocked — try WebView fallback for Cloudflare-protected sites.
+  // BFL already used its one browser attempt before the HTTP request.
+  if (bflBrowserAttempted) {
+    return bflBrowserResult ?? fetchResult;
   }
-
-  if (isBlockedHtml(webViewHtml)) {
-    return {
-      ok: false,
-      code: 'blocked',
-      message: 'The website blocked this check.'
-    };
-  }
-
-  const parsed = parseProductHtml(site.key, productUrl, webViewHtml, selectedVariant);
-
-  if (!parsed?.title) {
-    return {
-      ok: false,
-      code: 'site_parser_failed',
-      message: 'Qeemat could not find product details on this page.'
-    };
-  }
-
-  if (selectedVariant && !parsed.selectedVariant) {
-    return {
-      ok: false,
-      code: 'variant_not_found',
-      message: 'The selected product option is no longer available on this page.'
-    };
-  }
-
-  if (!parsed.priceMinor || !parsed.currency) {
-    if (parsed.availability === 'out_of_stock') {
-      return { ok: true, product: parsed };
-    }
-    return {
-      ok: false,
-      code: 'price_not_found',
-      message: 'Qeemat found the product but could not find a current price.'
-    };
-  }
-
-  return { ok: true, product: parsed };
+  const webViewResult = await parseProductViaWebView(productUrl, site.key, selectedVariant);
+  return webViewResult ?? fetchResult;
 }
 
 /**

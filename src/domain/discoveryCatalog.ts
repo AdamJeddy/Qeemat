@@ -164,6 +164,19 @@ async function fetchDiscoveryCollection(source: DiscoveryCollection, fetcher: Di
   if (!source.provider || source.provider === 'shopify') {
     return fetchDecathlonCollection(source, fetcher, observedAt);
   }
+  // BFL rejects non-browser clients with a Cloudflare challenge. Prefer the
+  // native browser first so the listing refresh does not trigger a challenge
+  // before the WebView request. Fall back to HTTP only when the WebView is
+  // unavailable (for example in the web preview or tests).
+  if (source.siteKey === 'brands_for_less' && source.provider === 'html') {
+    const html = await fetchDiscoveryHtmlViaWebView(discoverySourceUrl(source), isCancelled);
+    if (isCancelled?.()) {
+      return [];
+    }
+    if (html) {
+      return parseDiscoveryListing(html, source, observedAt);
+    }
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 18000);
   try {
