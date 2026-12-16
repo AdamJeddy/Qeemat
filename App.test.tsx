@@ -2873,9 +2873,13 @@ describe('Watchlist watched lists', () => {
       await flush();
       expect(tree!.root.findAllByProps({ testID: 'watched-list-dot' }).length).toBeGreaterThan(0);
       expect(textOf(tree!)).toContain('1 list · 0 items');
-      expect(textOf(tree!)).toContain('BFL · 2 products');
-      expect(textOf(tree!)).toContain('Shoe two');
+      expect(tree!.root.findAllByProps({ testID: `watched-list-logo-${added.link.id}` }).length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByProps({ testID: `watched-list-new-image-${added.link.id}-${newProduct.id}` }).length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByProps({ testID: `watched-list-new-more-${added.link.id}` })).toHaveLength(0);
       expect(textOf(tree!)).toContain('1 new');
+      expect(textOf(tree!)).not.toContain('BFL · 2 products');
+      expect(textOf(tree!)).not.toContain('New: ');
+      expect(textOf(tree!)).not.toContain('Last checked');
       expect(tree!.root.findAllByProps({ testID: `watched-list-tile-dot-${added.link.id}` }).length).toBeGreaterThan(0);
 
       const tile = tree!.root.findAllByProps({ testID: `watched-list-tile-${added.link.id}` })[0];
@@ -2887,6 +2891,10 @@ describe('Watchlist watched lists', () => {
       expect(tree!.root.findAllByProps({ testID: 'watched-list-dot' })).toHaveLength(0);
       expect(tree!.root.findAllByProps({ testID: `watched-list-tile-dot-${added.link.id}` })).toHaveLength(0);
       expect(textOf(tree!)).toContain('1 new');
+      // Acknowledging only clears the dot; the new-product images stay until
+      // the next successful check replaces or clears newProductIds.
+      expect(tree!.root.findAllByProps({ testID: `watched-list-new-image-${added.link.id}-${newProduct.id}` }).length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByProps({ testID: `watched-list-logo-${added.link.id}` }).length).toBeGreaterThan(0);
 
       const fab = tree!.root.findAllByProps({ accessibilityLabel: 'Add a product or list' })[0];
       act(() => fab.props.onPress());
@@ -2896,6 +2904,66 @@ describe('Watchlist watched lists', () => {
       expect(trackList).toBeDefined();
       act(() => trackList!.props.onPress());
       expect(navigate).toHaveBeenCalledWith({ name: 'addList' });
+    } finally {
+      listTracked.mockRestore();
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('shows up to four new-product images with a +N overflow and falls back to meta text when none are new', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const products = ['301', '302', '303', '304', '305', '306'].map((id, index) => watchedProduct(id, `Shoe ${index + 1}`, {
+      firstSeenAt: `2026-12-${String(16 - index).padStart(2, '0')}T10:00:00.000Z`
+    }));
+    const newIds = products.map((product) => product.id);
+    const linkBase = {
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: newIds,
+      products,
+      newProductIds: newIds,
+      newDetectedAt: '2026-12-16T10:00:00.000Z',
+      newAcknowledgedAt: undefined,
+      ignoredProductIds: []
+    };
+    await saveWatchedLink(linkBase);
+    const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      const imageTileIds = () => Array.from(new Set(tree!.root
+        .findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith(`watched-list-new-image-${added.link.id}-`))
+        .map((node) => node.props.testID as string)));
+      expect(imageTileIds()).toHaveLength(4);
+      // New-first order (most recent firstSeenAt): the first four new items.
+      expect(imageTileIds()).toEqual(products.slice(0, 4).map((product) => `watched-list-new-image-${added.link.id}-${product.id}`));
+      expect(tree!.root.findAllByProps({ testID: `watched-list-new-more-${added.link.id}` }).length).toBeGreaterThan(0);
+      expect(textOf(tree!)).toContain('+2');
+      expect(textOf(tree!)).toContain('6 new');
+      expect(textOf(tree!)).not.toContain('BFL · 6 products');
+      expect(textOf(tree!)).not.toContain('Shoe 1');
+      expect(tree!.root.findAllByProps({ testID: `watched-list-logo-${added.link.id}` }).length).toBeGreaterThan(0);
+
+      await markWatchedLinkSeen(added.link.id);
+      await act(async () => { await tree!.unmount(); tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      expect(tree!.root.findAllByProps({ testID: `watched-list-tile-dot-${added.link.id}` })).toHaveLength(0);
+      expect(imageTileIds()).toHaveLength(4);
+      expect(textOf(tree!)).toContain('6 new');
+
+      // A later successful check with no additions clears newProductIds.
+      await saveWatchedLink({ ...linkBase, newProductIds: [], newDetectedAt: undefined });
+      await act(async () => { await tree!.unmount(); tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await flush();
+      expect(imageTileIds()).toHaveLength(0);
+      expect(tree!.root.findAllByProps({ testID: `watched-list-new-more-${added.link.id}` })).toHaveLength(0);
+      expect(textOf(tree!)).not.toContain('6 new');
+      expect(textOf(tree!)).toContain('BFL · 6 products');
+      expect(textOf(tree!)).toContain('Last checked:');
+      expect(tree!.root.findAllByProps({ testID: `watched-list-logo-${added.link.id}` }).length).toBeGreaterThan(0);
     } finally {
       listTracked.mockRestore();
       await act(async () => tree?.unmount());
