@@ -20,6 +20,7 @@ import { normalizeCheckPreference } from '../domain/dates';
 import { normalizeFolderName, uniqueOrganizationNames } from '../domain/organization';
 import { activityForCheck } from '../domain/checkActivity';
 import { clearTrackedAlternativesCache, deleteTrackedAlternativesSnapshots } from './trackedAlternativesCache';
+import { clearWatchedLinks } from './watchedLinks';
 
 const STORE_KEY = 'qeemat.local-store.v1';
 
@@ -304,6 +305,7 @@ export async function deleteAllLocalData(): Promise<void> {
   return serializeMutation(async () => {
     await writeStore(EMPTY_STORE);
     await clearTrackedAlternativesCache().catch(() => undefined);
+    await clearWatchedLinks().catch(() => undefined);
   });
 }
 

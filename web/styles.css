@@ -264,7 +264,8 @@ body > [data-qeemat-alert] {
   [data-testid='settings-scroll'] > div:last-child,
   [data-testid='activity-scroll'] > div:last-child,
   [data-testid='add-scroll'] > div:last-child,
-  [data-testid='tracking-settings-scroll'] > div:last-child {
+  [data-testid='tracking-settings-scroll'] > div:last-child,
+  [data-testid='watched-links-scroll'] > div:last-child {
     width: 100%;
     max-width: 900px;
     margin-left: auto !important;
