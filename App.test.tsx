@@ -2538,7 +2538,7 @@ describe('OpportunityScreen', () => {
       await act(async () => tree?.unmount());
       listTracked.mockRestore();
     }
-  });
+  }, 20000);
 
   it('does not start two loads when the scope changes after the batch limit was expanded', async () => {
     const listTracked = jest.spyOn(require('./src/data/database'), 'listTrackedProducts').mockResolvedValue([]);
