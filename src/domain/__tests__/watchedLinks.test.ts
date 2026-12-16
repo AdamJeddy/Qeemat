@@ -344,7 +344,8 @@ describe('new since the previous check', () => {
     expect(one).toEqual({
       title: 'New BFL product',
       message: `${link.label}: ${p1.title}`,
-      notificationId: watchedLinkNotificationId(link.id)
+      notificationId: watchedLinkNotificationId(link.id),
+      watchedListId: link.id
     });
     expect(one!.notificationId).toBeLessThan(0);
 

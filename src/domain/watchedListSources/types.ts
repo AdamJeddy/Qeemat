@@ -54,6 +54,12 @@ export type WatchedListSource = {
   /** Maps a normalized listing URL to the provider request URL for api sources. */
   fetchUrl?: (normalizedUrl: string) => string;
   /**
+   * Provider feeds can expose subsequent pages deterministically (`&page=N`).
+   * Only set this for sources whose first-page parser also understands the
+   * feed responses; HTML storefronts remain first-page unless they declare it.
+   */
+  pagination?: { maxPages: number };
+  /**
    * 2–4 verified examples of different kinds where possible. The first entry
    * must equal exampleUrl. Search URLs are parsed by the shared search path;
    * they still need to be real, verified store search URLs.

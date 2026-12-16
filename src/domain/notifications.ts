@@ -1,4 +1,4 @@
-import { Linking, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import { Linking, NativeEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
 
 import { formatPrice } from './price';
 import { Availability, ParsedProduct, TrackedProduct } from './types';
@@ -6,6 +6,11 @@ import { Availability, ParsedProduct, TrackedProduct } from './types';
 type NotificationModule = {
   areEnabled?: () => Promise<boolean>;
   notifyPriceAlert?: (title: string, message: string, notificationId: number) => Promise<boolean>;
+  notifyWatchedListAlert?: (title: string, message: string, notificationId: number, watchedListId: string) => Promise<boolean>;
+  getInitialWatchedListTarget?: () => Promise<string | null>;
+  consumeWatchedListTarget?: () => Promise<string | null>;
+  addListener?: (eventName: string) => void;
+  removeListeners?: (count: number) => void;
   openNotificationSettings?: () => Promise<boolean>;
 };
 
@@ -63,6 +68,66 @@ export async function notifyLocalAlert(title: string, message: string, notificat
   }
 
   return notificationModule.notifyPriceAlert(title, message, notificationId).catch(() => false);
+}
+
+/**
+ * Send the new-product notification for a watched list. Its PendingIntent
+ * carries the watched-list id so tapping it opens that list rather than merely
+ * launching the app. Falls back to the plain price-alert call on builds that
+ * predate the watched-list native method.
+ */
+export async function notifyWatchedListAlert(
+  title: string,
+  message: string,
+  notificationId: number,
+  watchedListId: string
+): Promise<boolean> {
+  if (Platform.OS !== 'android' || !notificationModule) {
+    return false;
+  }
+
+  if (!(await ensureNotificationPermission(false))) {
+    return false;
+  }
+
+  if (notificationModule.notifyWatchedListAlert) {
+    return notificationModule.notifyWatchedListAlert(title, message, notificationId, watchedListId).catch(() => false);
+  }
+  return notificationModule.notifyPriceAlert?.(title, message, notificationId).catch(() => false) ?? false;
+}
+
+const WATCHED_LIST_TARGET_EVENT = 'qeematWatchedListTarget';
+
+/** Cold-start target from a watched-list notification, if the app was opened by one. */
+export async function getInitialWatchedListTarget(): Promise<string | undefined> {
+  if (Platform.OS !== 'android' || !notificationModule?.getInitialWatchedListTarget) {
+    return undefined;
+  }
+  const target = await notificationModule.getInitialWatchedListTarget().catch(() => null);
+  return typeof target === 'string' && target ? target : undefined;
+}
+
+/** Read and clear a pending target (warm tap fallback when AppState changes). */
+export async function consumeWatchedListTarget(): Promise<string | undefined> {
+  if (Platform.OS !== 'android' || !notificationModule?.consumeWatchedListTarget) {
+    return undefined;
+  }
+  const target = await notificationModule.consumeWatchedListTarget().catch(() => null);
+  return typeof target === 'string' && target ? target : undefined;
+}
+
+/** Subscribe to warm notification taps that arrive while the app is alive. */
+export function addWatchedListTargetListener(listener: (watchedListId: string) => void): { remove: () => void } {
+  if (Platform.OS !== 'android' || !notificationModule || typeof notificationModule.addListener !== 'function') {
+    return { remove: () => undefined };
+  }
+  const emitter = new NativeEventEmitter(notificationModule as never);
+  const subscription = emitter.addListener(WATCHED_LIST_TARGET_EVENT, (target: unknown) => {
+    if (typeof target === 'string' && target) {
+      listener(target);
+    }
+  });
+  return { remove: () => subscription.remove() };
 }
 
 export async function maybeNotifyForCheck(

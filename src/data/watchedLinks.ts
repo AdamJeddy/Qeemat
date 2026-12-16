@@ -118,7 +118,8 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
     products,
     newProductIds,
     newDetectedAt,
-    newAcknowledgedAt
+    newAcknowledgedAt,
+    ...(typeof record.notifyNewProducts === 'boolean' ? { notifyNewProducts: record.notifyNewProducts } : {})
   };
 }
 
@@ -230,6 +231,19 @@ export async function markWatchedLinkSeen(id: string): Promise<void> {
     if (!isWatchedLinkUnread(link)) { return; }
     links[index] = acknowledgeWatchedLink(link);
     await writeAll(links);
+  });
+}
+
+/** Persist a list's "notify me about new products" preference. */
+export async function setWatchedLinkNotifications(id: string, enabled: boolean): Promise<WatchedLink | undefined> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === id);
+    if (index < 0) { return undefined; }
+    const updated = { ...links[index], notifyNewProducts: enabled };
+    links[index] = updated;
+    await writeAll(links);
+    return updated;
   });
 }
 

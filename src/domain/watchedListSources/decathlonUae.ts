@@ -35,6 +35,7 @@ const source: WatchedListSource = {
     }
     return `https://decathlon.ae/collections/${match[2].toLowerCase()}/products.json?limit=100`;
   },
+  pagination: { maxPages: 2 },
   examples: [
     { kind: 'category', label: 'Hike & Camp', url: 'https://decathlon.ae/collections/hike-camp' },
     { kind: 'category', label: "Men's Footwear", url: 'https://decathlon.ae/collections/men-footwear' },

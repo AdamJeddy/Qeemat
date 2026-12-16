@@ -3,9 +3,11 @@ import { NativeModules, Platform } from 'react-native';
 type BackgroundCheckModule = {
   schedule?: () => Promise<boolean>;
   scheduleDiscovery?: () => Promise<boolean>;
+  scheduleWatchedLists?: () => Promise<boolean>;
   waitForDiscoveryTimeout?: (milliseconds: number) => Promise<boolean>;
   scheduleUpdates?: () => Promise<boolean>;
   runOnce?: () => Promise<boolean>;
+  runWatchedListsOnce?: () => Promise<boolean>;
   runTestOnce?: (delayMinutes: number) => Promise<boolean>;
   cancel?: () => Promise<boolean>;
   isBatteryOptimizationExempt?: () => Promise<boolean>;
@@ -39,6 +41,16 @@ export async function scheduleDiscoveryChecks(): Promise<boolean> {
 export async function scheduleUpdateChecks(): Promise<boolean> {
   if (Platform.OS !== 'android' || !backgroundCheck?.scheduleUpdates) { return false; }
   return backgroundCheck.scheduleUpdates();
+}
+
+export async function scheduleWatchedListChecks(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !backgroundCheck?.scheduleWatchedLists) { return false; }
+  return backgroundCheck.scheduleWatchedLists();
+}
+
+export async function runWatchedListCheckOnce(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !backgroundCheck?.runWatchedListsOnce) { return false; }
+  return backgroundCheck.runWatchedListsOnce();
 }
 
 export async function runBackgroundCheckOnce(): Promise<boolean> {

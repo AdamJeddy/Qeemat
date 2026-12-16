@@ -14,6 +14,7 @@ class QeematBackgroundTaskService : HeadlessJsTaskService() {
         when (extras?.getString("task")) {
           "update" -> "QeematBackgroundUpdateCheck"
           "discovery" -> "QeematBackgroundDiscoveryRefresh"
+          "watched-lists" -> "QeematBackgroundWatchedListRefresh"
           else -> "QeematBackgroundPriceCheck"
         },
         data,
