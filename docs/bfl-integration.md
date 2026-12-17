@@ -1,7 +1,7 @@
 # Brands For Less (BFL) Integration
 
 **Issue:** #9  
-**Status:** Experimental — product add/recheck and watched-list checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
+**Status:** Supported since v0.7.0-alpha — product add/recheck, size options and watched-list checks Android-device verified on 16 December 2026; Android WebView is still required because Cloudflare blocks plain HTTP.
 **Last reconciled with the repo:** 2026-12-17
 
 ## Fetch-order update — 16 December 2026 (issue #122)
@@ -21,9 +21,11 @@ product fetch and BFL discovery-listing refresh now try Android's native
 WebView first and keep the HTTP fetch as a fallback when the WebView is
 unavailable. This avoids sending a non-browser request immediately before the
 browser request and gives each check a single browser attempt. The 16 December
-Android pass later verified product add/recheck and watched-list checks; broader
-validation (all categories/listing kinds and long-term reliability) remains open,
-so BFL stays experimental.
+Android pass later verified product add/recheck, size options and watched-list
+checks, so BFL now ships as a supported store. Remaining limits are narrower:
+the browser preview has no WebView fallback, some discovery categories can be
+slow or time out, and long-term Cloudflare reliability is monitored like other
+WebView-first stores.
 
 The same rendered listing cards now back the watched-list feature
 ([watched lists](watched-links.md)): the example filtered New Arrivals link
@@ -91,7 +93,7 @@ All six store-integration steps from `AGENTS.md` are complete:
 | Step | File | Status |
 |------|------|--------|
 | `SiteKey` | `src/domain/types.ts` | `'brands_for_less'` added |
-| `SupportedSite` | `src/domain/sites.ts` | Entry with hostnames, icon, notes — status: `experimental` |
+| `SupportedSite` | `src/domain/sites.ts` | Entry with hostnames, icon, notes — originally `experimental`, now `supported` |
 | Favicon | `assets/site-icons/brands_for_less.png` | 32px PNG |
 | `SITE_COLORS` | `src/components/SiteIcon.tsx` | `#E31E24` |
 | Parser | `src/domain/parser.ts` | `parseBFLProduct()` + `extractNextData()` + `detectBFLOutOfStock()` |
@@ -181,7 +183,7 @@ Configure OkHttp with Chrome-matching cipher suites and TLS extensions:
 
 ## Current state
 
-- BFL is marked as `status: 'experimental'` in `sites.ts` — hidden from the product supported-store UI (store chips, supported count), but present as the 21st experimental source in the watched-list registry/browser
+- BFL is marked as `status: 'supported'` in `sites.ts` — included in the product supported-store UI/store chips, Settings live count (21), search and the watched-list registry/browser; Android WebView-first fetching and the discovery-category timeout caveat still apply
 - All parser code, site config, icon, and tests remain intact
 - To re-enable: change status back to `'supported'` in `sites.ts`
 - The `_bfl*.js`, `_fetch_bfl.js`, `_save_icon.js` scratch scripts were deleted (experimentation helpers)

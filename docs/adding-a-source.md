@@ -8,8 +8,8 @@ Use this guide with the [`add-source` specialist](../.zero/specialists/add-sourc
 
 Ask/answer these explicitly:
 
-- **Tracking, watched lists, discovery, search, or which?** A source can be supported for tracking without a verified discovery/search map (`discoveryAvailable: false`); the Add flow and Settings still show it, Explore does not. Watched-list support is a separate registry (`src/domain/watchedListSources/`) and can be added for any supported store; BFL is the experimental exception.
-- **Supported or experimental?** Experimental means hidden from the product supported-store UI/store chips and not promised to users; use it while validation is incomplete. Experimental BFL is still present in the 21-source watched-list registry.
+- **Tracking, watched lists, discovery, search, or which?** A source can be supported for tracking without a verified discovery/search map (`discoveryAvailable: false`); the Add flow and Settings still show it, Explore does not. Watched-list support is a separate registry (`src/domain/watchedListSources/`) and can be added for any supported store; Brands For Less is included through its Android WebView-first path.
+- **Supported or experimental?** Experimental means hidden from the product supported-store UI/store chips and not promised to users; use it while validation is incomplete. All 21 currently supported stores, including Brands For Less, are in the watched-list registry.
 - **Watched lists?** Which listing/search URL kinds are real, what fetch mode (`http_first`, `webview_first`, `api`) is required, which parser handles the page/feed, whether a provider feed can merge a second page, and what notification label/copy the store needs.
 - **Is the product page fetchable without login, captcha bypass or a browser-only session?** Qeemat does not bypass bot protection. A WebView fallback is acceptable only for pages that render normally in a normal browser; do not add CAPTCHA/login flows.
 - **What is the actual price?** One unambiguous price, or a "from" range? What currency? Is it per kg / per pack? Does a marketplace seller change the offer?
@@ -140,7 +140,7 @@ Most UI is registry-driven, but verify:
 - **Search coverage/progress:** store pills come from `buildSearchRequests`; the Coverage sheet reads source results. Excluded sources should be explained.
 - **Watchlist/Activity/product detail/compare:** `SiteIcon` and `getSiteByKey` cover the new key via the typed registries. Check names, icon fallback and price/basis labels on product cards, watched-list cards/new-product tiles/list rows, the store filter, Explore/search/compare, other-store offers and Activity.
 - **Tracking product:** check exact URL/variant used in detail, copy/open and later checks.
-- **Watched lists (when in scope):** Add-list mixed/store examples (2–4 real kinds), URL detection and product-link rejection, list detail rows, baseline/new-product flags, source notification label/deep link, `WATCHED_LIST_SOURCES` count (20 supported + experimental BFL) and the 8-list limit.
+- **Watched lists (when in scope):** Add-list mixed/store examples (2–4 real kinds), URL detection and product-link rejection, list detail rows, baseline/new-product flags, source notification label/deep link, `WATCHED_LIST_SOURCES` count (21 supported stores including BFL) and the 8-list limit.
 - **Web preview (when shared UI changes):** `npm run web:test`, `npm run web:build` + `npm run web:serve`, and responsive checks. Native WebView fallback, notifications, WorkManager and APK updates are Android-only; protected stores/BFL may fail honestly on web.
 
 ## 5. Reliability and safety requirements

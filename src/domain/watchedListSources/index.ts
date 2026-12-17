@@ -21,7 +21,7 @@ import sunSandSports from './sunSandSports';
 import theDeal from './theDeal';
 import zaraUae from './zaraUae';
 
-/** Registered watched-list sources: BFL first for historical defaults, then 20 supported stores. */
+/** Registered watched-list sources: BFL first for historical defaults, then the other 20 supported stores. */
 export const WATCHED_LIST_SOURCES: WatchedListSource[] = [
   brandsForLess,
   adidas,

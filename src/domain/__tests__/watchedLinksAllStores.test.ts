@@ -68,11 +68,11 @@ afterEach(() => {
 });
 
 describe('watched-list store registry', () => {
-  it('registers BFL plus every supported store with 2-4 distinct-kind examples', () => {
+  it('registers every supported store (including BFL) with 2-4 distinct-kind examples', () => {
     const keys = WATCHED_LIST_SOURCES.map((source) => source.siteKey);
-    const supported = SUPPORTED_SITES.map((site) => site.key).filter((key) => key !== 'brands_for_less');
+    const supported = SUPPORTED_SITES.map((site) => site.key);
     expect(keys[0]).toBe('brands_for_less');
-    expect(new Set(keys)).toEqual(new Set(['brands_for_less', ...supported]));
+    expect(new Set(keys)).toEqual(new Set(supported));
     expect(WATCHED_LIST_SOURCES).toHaveLength(21);
 
     for (const source of WATCHED_LIST_SOURCES) {

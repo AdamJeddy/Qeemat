@@ -6,7 +6,7 @@ Qeemat bundles a PNG favicon for every registered store and renders it through t
 
 ## Delivered
 
-- Twenty-one local PNG assets are bundled in `assets/site-icons/`, covering the 20 supported storefronts and the experimental Brands For Less integration.
+- Twenty-one local PNG assets are bundled in `assets/site-icons/`, covering all 21 supported storefronts, including Brands For Less.
 - `SupportedSite.iconAsset` registers each favicon in the site registry.
 - `src/components/SiteIcon.tsx` renders the requested icon and falls back to a coloured letter-circle if an asset cannot load. Faces uses its purpose-built compact mark rather than the bundled PNG at runtime.
 - Icons appear in product cards, watched-list cards and new-product tiles, list-detail rows, the add-flow store-detection row and chips, the product preview, Watchlist/Filter & sort store controls, Explore/search/compare rows and filters, other-store offers, source coverage and the settings store list.

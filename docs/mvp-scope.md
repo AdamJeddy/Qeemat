@@ -9,7 +9,7 @@ Qeemat is an Android-first, local-first shopping app. It helps a person track pr
 The core loop has three entry points:
 
 1. **Track something you found:** add a supported product URL (or share one from an Android browser), verify the parsed product, choose an exact variant when the retailer exposes one, and save it with a check preference and alerts.
-2. **Track a list:** paste a category, brand, sale, new-arrivals, filtered or search link (or pick a real example) for any of the 20 supported stores plus experimental BFL, and save it to watch for new products. No account is needed.
+2. **Track a list:** paste a category, brand, sale, new-arrivals, filtered or search link (or pick a real example) for any supported store, and save it to watch for new products. No account is needed.
 3. **Discover something worth tracking:** open Explore, browse a watchlist-shaped feed or search across stores, compare grouped offers, and track any verified source without pasting a URL.
 
 Then Qeemat keeps watching:
@@ -29,7 +29,7 @@ Then Qeemat keeps watching:
 
 ## Supported stores
 
-20 storefronts are supported for tracking, and the same 20 plus experimental Brands For Less are watched-list sources (21 registry entries, 2–4 real examples each). Discovery and search coverage varies by source; the source registry is `src/domain/sites.ts`, discovery maps live under `src/domain/discoverySources/`, and watched-list definitions live under `src/domain/watchedListSources/`.
+21 storefronts are supported for tracking, and all of them are watched-list sources (21 registry entries, 2–4 real examples each). Discovery and search coverage varies by source; the source registry is `src/domain/sites.ts`, discovery maps live under `src/domain/discoverySources/`, and watched-list definitions live under `src/domain/watchedListSources/`.
 
 | Store | Tracking notes |
 | --- | --- |
@@ -53,8 +53,9 @@ Then Qeemat keeps watching:
 | Sharaf DG UAE | Source-linked product configurations tracked exactly when exposed. |
 | H&M UAE | UAE product/size tracking with discovery categories and search. |
 | Zara UAE | UAE product/colour/size tracking with discovery categories and search. |
+| Brands For Less UAE | Rendered Next.js product/listing pages fetched through Android WebView because Cloudflare blocks non-browser requests. Product add/recheck, size options, watched lists and search are supported; some discovery categories can be slow or time out, and the browser preview has no WebView fallback. |
 
-Brands For Less UAE remains **experimental**: it is hidden from the product supported-store UI and store chips because Cloudflare blocks reliable fetching, but is available as the 21st experimental source in the watched-list registry/browser. Product/listing fetches try Android WebView first. See [the BFL integration notes](bfl-integration.md) and [watched-list sources](watched-list-sources.md).
+Brands For Less is supported on Android through the WebView-first fetch path. See [the BFL integration notes](bfl-integration.md) and [watched-list sources](watched-list-sources.md).
 
 ## In scope
 
@@ -71,7 +72,7 @@ Brands For Less UAE remains **experimental**: it is hidden from the product supp
 
 ### Watched lists
 
-- Watch store listings/searches for new products across 20 supported stores + experimental BFL, with a product-card-sized card in Watchlist: brand-logo tile, label, `N new` pill, up to four larger new-product images (plus `+N`); no-new cards show product count and last-check status; up to 8 lists.
+- Watch store listings/searches for new products across all 21 supported stores, with a product-card-sized card in Watchlist: brand-logo tile, label, `N new` pill, up to four larger new-product images (plus `+N`); no-new cards show product count and last-check status; up to 8 lists.
 - Track a list flow mirroring Track a product: detected store/link validation, mixed examples and 2–4 store-specific examples behind a collapsible Supported stores browser; product links are rejected and duplicates offer Open list.
 - First successful check stores a baseline; later checks diff product IDs, keep `NEW` rows first, record ignored/restored products, unread dot and Activity events. Provider feeds (Decathlon, Salomon, AYM) merge up to 2 pages with dedupe; HTML storefronts/search read the first returned page. Provider HTTP 429 can fall back to Android WebView JSON.
 - Watchlist cards mix with tracked products; Filter & sort supports All / Products / Watched lists, store logos and list search. Opens a list with 5 sort modes, **Check now**, **Track another list**, **Notify me about new products**, and **Track** on NEW rows (prefilled Add).
@@ -85,7 +86,7 @@ Brands For Less UAE remains **experimental**: it is hidden from the product supp
 - Department/store/category browsing and a source-details view with coverage and fetch state.
 - Cross-retailer grouping of compatible listings with a best-offer claim and a compare sheet sorted lowest price first.
 - Watchlist copies hidden unless another retailer is cheaper, with an honest saving annotation.
-- Product-name search across 20 storefronts (27 weighted requests; Sharaf DG excluded), streamed results and per-store progress.
+- Product-name search across 20 searchable storefronts (27 weighted requests; includes Brands For Less, Sharaf DG excluded), streamed results and per-store progress.
 - Filters for department, store, brand and maximum price; cached results retained when a source fails.
 - Direct tracking from a discovered offer with variant verification.
 
