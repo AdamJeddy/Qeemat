@@ -245,7 +245,7 @@ export function getSiteByKey(siteKey: SiteKey): SupportedSite {
 export function detectSupportedSite(urlValue: string): SupportedSite | undefined {
   const match = urlValue.trim().match(/^(?:https?:\/\/)?([^/?#]+)/i);
   if (match?.[1]) {
-    const hostname = match[1].toLowerCase().replace(/^m\./, '').replace(/^en-ae\./, 'en-ae.');
+    const hostname = match[1].toLowerCase().replace(/^m\./, '');
     return SUPPORTED_SITES.find((site) =>
       site.hostnames.some((candidate) =>
         hostname === candidate ||
