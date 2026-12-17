@@ -66,17 +66,14 @@ function normalizeHost(hostname) {
   return hostname.toLowerCase().replace(/^\[|\]$/g, '');
 }
 
-function isAllowedHost(hostname, allowedHosts) {
-  if (!allowedHosts || allowedHosts.size === 0) {
-    return true;
-  }
+function matchedAllowedHost(hostname, allowedHosts) {
   const host = normalizeHost(hostname);
   for (const allowed of allowedHosts) {
     if (host === allowed || host.endsWith(`.${allowed}`)) {
-      return true;
+      return allowed;
     }
   }
-  return false;
+  return undefined;
 }
 
 function publicLookup(hostname, options, callback) {
@@ -161,13 +158,17 @@ function validateProxyTarget(value, allowedHosts) {
   if (isPrivateHost(parsed.hostname)) {
     throw new Error('The preview proxy cannot reach local or private hosts.');
   }
-  if (!isAllowedHost(parsed.hostname, allowedHosts)) {
+  const allowedHost = matchedAllowedHost(parsed.hostname, allowedHosts);
+  if (!allowedHost) {
     throw new Error('The preview proxy only allows supported retailer hosts.');
   }
   if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
     throw new Error('The preview proxy only allows default HTTP(S) ports.');
   }
-  return parsed;
+  // Rebuild the request URL from the validated protocol, the matched
+  // allowlisted host and the parsed path/query only. This prevents an
+  // arbitrary hostname from reaching the upstream request.
+  return new URL(`${parsed.pathname}${parsed.search}`, `${parsed.protocol}//${allowedHost}`);
 }
 
 function proxyTargetFromLocation(location, current, allowedHosts) {
@@ -179,15 +180,16 @@ function proxyTargetFromLocation(location, current, allowedHosts) {
 }
 
 /**
- * @param {{ allowedHosts?: string[] | Set<string> }} [options]
- *   When allowedHosts is provided, only those hosts (and their subdomains) can
- *   be fetched or reached via redirects. The Vite dev server leaves it open to
- *   any public host; the standalone server restricts it to configured retailers.
+ * @param {{ allowedHosts: string[] | Set<string> }} options
+ *   Required explicit allowlist: only those hosts (and their subdomains) can
+ *   be fetched or reached via redirects. Both the Vite dev/preview server and
+ *   the standalone server derive it from the configured retailer hostnames.
  */
-export function createProxyMiddleware(options = {}) {
-  const allowedHosts = options.allowedHosts
-    ? new Set([...options.allowedHosts].map(normalizeHost).filter(Boolean))
-    : undefined;
+export function createProxyMiddleware(options) {
+  const allowedHosts = new Set([...(options?.allowedHosts ?? [])].map(normalizeHost).filter(Boolean));
+  if (allowedHosts.size === 0) {
+    throw new Error('The preview proxy requires an explicit allowed-host list.');
+  }
 
   return function proxyMiddleware(req, res, next) {
     if (!req.url?.startsWith('/__qeemat/proxy')) {

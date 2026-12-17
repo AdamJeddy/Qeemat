@@ -24,7 +24,7 @@ let seeds = {
   carrefour_uae: 'https://www.carrefouruae.com/mafuae/en/'
 };
 const root = '.tmp/discovery-navigation';
-const decode = value => value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ');
+const decode = value => value.replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 function extractNavigation(html, url) {
   const links = new Map();
   for (const match of html.matchAll(/<a\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/a>/gi)) {
@@ -33,7 +33,7 @@ function extractNavigation(html, url) {
     try {
       const target = new URL(decode(href), url);
       if (target.hostname !== new URL(url).hostname) continue;
-      const label = decode(match[2].replace(/<style\b[\s\S]*?<\/style>/gi, '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim() || match[1].match(/aria-label="([^"]+)"/)?.[1] || '';
+      const label = decode(match[2].replace(/<style\b[\s\S]*?<\/style\s*>/gi, '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim() || match[1].match(/aria-label="([^"]+)"/)?.[1] || '';
       if (!links.has(target.href) || label) links.set(target.href, {url:target.href, label});
     } catch { /* Ignore non-URL navigation controls. */ }
   }

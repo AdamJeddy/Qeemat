@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { loadTrackedAlternativesSearch, TrackedAlternativesSearchResult } from '../trackedAlternativesSearch';
 import { buildSearchRequests } from '../discoverySearch';
 
+const hostOf = (value: string) => /^https?:\/\/([^/?#]+)/i.exec(value)?.[1]?.toLowerCase() ?? '';
 const response = (name: string) => ({
   ok: true,
   json: async () => ({}),
@@ -74,7 +75,7 @@ describe('tracked alternatives search runner', () => {
     const pending = loadTrackedAlternativesSearch('shoes', {
       requests,
       htmlFetcher,
-      fetcher: jest.fn(async (url: string) => url.includes('puma.com')
+      fetcher: jest.fn(async (url: string) => hostOf(url) === 'ae.puma.com'
         ? response('Running shoes')
         : { ...response(''), ok: false, text: async () => 'Blocked' }),
       onUpdate: (value) => {

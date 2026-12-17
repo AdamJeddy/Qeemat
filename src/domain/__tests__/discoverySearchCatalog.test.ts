@@ -9,6 +9,7 @@ import { DISCOVERY_HISTORY_PREFIX } from '../../data/discoveryHistory';
 import { getProductSearchCache, listSavedSearchSources, rememberSearchSource } from '../../data/discoverySearch';
 import type { DiscoveryFetcher } from '../discoveryCatalog';
 
+const hostOf = (value: string) => /^https?:\/\/([^/?#]+)/i.exec(value)?.[1]?.toLowerCase() ?? '';
 const response = (name: string, price = 100) => ({ ok: true, json: async () => ({}), text: async () => `<script type="application/ld+json">${JSON.stringify({ '@type': 'Product', name, url: '/shoe.html', offers: { price } })}</script>` });
 
 describe('progressive retailer search', () => {
@@ -44,7 +45,7 @@ describe('progressive retailer search', () => {
   });
   it('keeps primary products ahead of accessories across different retailers', async () => {
     const requests = buildSearchRequests('iphone 16').filter((request) => ['namshi', 'noon'].includes(request.siteKey));
-    const fetcher = jest.fn(async (url: string) => ({ ...response(''), text: async () => `<script type="application/ld+json">${JSON.stringify({ '@type': 'ItemList', itemListElement: [0, 1].map((index) => ({ '@type': 'Product', name: url.includes('noon.com') ? `iPhone 16 ${index ? '256GB White' : '128GB Black'} International Version` : `iPhone 16 clear case with magnetic compatibility ${index}`, url: `/product-${index}`, offers: { price: 100 } })) })}</script>` }));
+    const fetcher = jest.fn(async (url: string) => ({ ...response(''), text: async () => `<script type="application/ld+json">${JSON.stringify({ '@type': 'ItemList', itemListElement: [0, 1].map((index) => ({ '@type': 'Product', name: hostOf(url) === 'www.noon.com' ? `iPhone 16 ${index ? '256GB White' : '128GB Black'} International Version` : `iPhone 16 clear case with magnetic compatibility ${index}`, url: `/product-${index}`, offers: { price: 100 } })) })}</script>` }));
     const result = await loadProductSearch('iphone 16', { requests, fetcher });
     expect(result.products).toHaveLength(4);
     expect(result.products.slice(0, 2).map((item) => item.siteKey)).toEqual(['noon', 'noon']);
@@ -53,7 +54,7 @@ describe('progressive retailer search', () => {
     let release!: () => void;
     (fetchPageHtmlViaWebView as jest.Mock).mockImplementationOnce(() => new Promise<null>((resolve) => { release = () => resolve(null); }));
     let fastProductShown = false;
-    const pending = loadProductSearch('shoes', { requests: buildSearchRequests('shoes').filter((request) => ['nike_uae', 'sun_sand_sports', 'adidas', 'puma_uae'].includes(request.siteKey)), fetcher: jest.fn(async (url: string) => url.includes('puma.com') ? response('Running shoes') : { ...response(''), ok: false, text: async () => 'Blocked' }), onUpdate: (value) => { if (value.products.some((item) => item.siteKey === 'puma_uae')) { fastProductShown = true; } } });
+    const pending = loadProductSearch('shoes', { requests: buildSearchRequests('shoes').filter((request) => ['nike_uae', 'sun_sand_sports', 'adidas', 'puma_uae'].includes(request.siteKey)), fetcher: jest.fn(async (url: string) => hostOf(url) === 'ae.puma.com' ? response('Running shoes') : { ...response(''), ok: false, text: async () => 'Blocked' }), onUpdate: (value) => { if (value.products.some((item) => item.siteKey === 'puma_uae')) { fastProductShown = true; } } });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const shownBeforeBrowserFinishes = fastProductShown;
     release(); await pending;
