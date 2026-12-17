@@ -546,9 +546,9 @@ function isExplicitEmptyListing(html: string): boolean {
   // grid has products (e.g. Sharaf DG's Algolia hit template), so only visible
   // markup decides whether a page intentionally reports no items.
   const visible = html
-    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<template\b[\s\S]*?<\/template>/gi, ' ')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ');
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<template\b[\s\S]*?<\/template\s*>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, ' ');
   return /\b0\s+(?:items|products|results)\b|no (?:products|results|items|matches)\b|did not match|couldn['’]t find|no products found|nothing (?:was )?found/i.test(visible);
 }
 

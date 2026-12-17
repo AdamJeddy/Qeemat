@@ -95,7 +95,10 @@ describe('OtherStoresSection storage isolation', () => {
 
     // The search ran against the other stores only.
     expect(fetchMock).toHaveBeenCalledTimes(26);
-    expect(fetchMock.mock.calls.every(([url]) => !String(url).includes('noon.com'))).toBe(true);
+    expect(fetchMock.mock.calls.every(([url]) => {
+      const host = /^https?:\/\/([^/?#]+)/i.exec(String(url))?.[1]?.toLowerCase() ?? '';
+      return host !== 'noon.com' && host !== 'www.noon.com';
+    })).toBe(true);
 
     // Shared Explore state and background saved sources are untouched.
     expect(await AsyncStorage.getItem(SHARED_SEARCH_CACHE_KEY)).toBe(sharedCache);

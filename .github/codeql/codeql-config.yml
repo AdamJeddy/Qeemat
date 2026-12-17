@@ -1,0 +1,6 @@
+name: Qeemat CodeQL configuration
+
+# The audit scripts under scripts/ are local developer tooling (fixture and
+# navigation audits); they are not shipped in the app or web builds.
+paths-ignore:
+  - scripts/**

@@ -66,7 +66,7 @@ export function extractProductMetadata(siteKey: SiteKey, html: string, title: st
     if (!sourceCategories.some((value) => value.toLowerCase() === category.toLowerCase())) { sourceCategories.push(category); }
   }
 
-  const heading = text(html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, ' ').replace(/&#(?:x27|39);|&apos;/gi, "'").replace(/&amp;/gi, '&').replace(/&quot;/gi, '"'));
+  const heading = text(html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, ' ').replace(/&#(?:x27|39);|&apos;/gi, "'").replace(/&quot;/gi, '"').replace(/&amp;/gi, '&'));
   const headingName = heading ? normalizedName(heading) : '';
   const displayName = heading && targetName.length >= 3 && headingName.length > targetName.length && ` ${headingName} `.includes(` ${targetName} `) ? heading : undefined;
 

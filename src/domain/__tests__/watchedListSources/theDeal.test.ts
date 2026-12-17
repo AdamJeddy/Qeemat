@@ -4,6 +4,7 @@ import { parseDiscoveryListing } from '../../discoveryListings';
 import { parseSearchPage } from '../../discoverySearch';
 import { getSiteByKey } from '../../sites';
 import source from '../../watchedListSources/theDeal';
+import { withoutComments } from '../../../testUtils/htmlComments';
 
 const fs = require('fs');
 const path = require('path');
@@ -11,7 +12,6 @@ const path = require('path');
 const observedAt = '2026-12-16T12:00:00.000Z';
 const FIXTURES = path.resolve(__dirname, '..', 'fixtures', 'watchedLists');
 const fixture = (name: string) => fs.readFileSync(path.resolve(FIXTURES, name), 'utf8');
-const withoutComments = (html: string) => html.replace(/<!--[\s\S]*?-->/g, '');
 const collectionFor = (url: string): DiscoveryCollection => ({
   id: 'watched-test',
   label: 'Watched test',
