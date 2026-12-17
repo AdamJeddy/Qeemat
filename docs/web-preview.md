@@ -86,9 +86,10 @@ URL so the existing parser and canonical-URL logic still work.
 The Vite dev/preview server mounts this proxy as local middleware. The
 standalone `npm run web:serve` server (`web/server.mjs` + `web/proxy.mjs`)
 mounts the same safeguards as a same-origin `/__qeemat/proxy` for self-hosting
-on a trusted LAN or behind an operator-managed HTTPS reverse proxy. Both only
-accept HTTP(S) URLs on default ports, restrict hosts to the retailer allowlist
-from `src/domain/sites.ts`, refuse credentials and local/private hosts
+on a trusted LAN or behind an operator-managed HTTPS reverse proxy. Both share
+the explicit retailer allowlist loaded by `web/retailerHosts.mjs` from
+`src/domain/sites.ts` (there is no permissive mode) and only accept HTTPS URLs
+on default ports, refuse credentials and local/private hosts
 (including names whose DNS resolution points at a private or loopback
 address), follow redirects with the same checks, and return responses as
 inert plain text so proxied HTML cannot execute on the app origin. Public
