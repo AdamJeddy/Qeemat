@@ -1,5 +1,4 @@
 import dns from 'node:dns';
-import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
@@ -103,10 +102,12 @@ function publicLookup(hostname, options, callback) {
 
 function requestUpstream(target, method, headers, signal) {
   return new Promise((resolve, reject) => {
-    const transport = target.protocol === 'https:' ? https : http;
-    const outgoing = transport.request(
-      target,
+    const outgoing = https.request(
       {
+        protocol: 'https:',
+        hostname: target.hostname,
+        port: 443,
+        path: `${target.pathname}${target.search}`,
         method,
         headers: { ...headers, 'accept-encoding': 'identity' },
         lookup: publicLookup,
@@ -158,6 +159,9 @@ function validateProxyTarget(value, allowedHosts) {
   if (isPrivateHost(parsed.hostname)) {
     throw new Error('The preview proxy cannot reach local or private hosts.');
   }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('The preview proxy only allows HTTPS retailer URLs.');
+  }
   const allowedHost = matchedAllowedHost(parsed.hostname, allowedHosts);
   if (!allowedHost) {
     throw new Error('The preview proxy only allows supported retailer hosts.');
@@ -165,10 +169,9 @@ function validateProxyTarget(value, allowedHosts) {
   if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
     throw new Error('The preview proxy only allows default HTTP(S) ports.');
   }
-  // Rebuild the request URL from the validated protocol, the matched
-  // allowlisted host and the parsed path/query only. This prevents an
-  // arbitrary hostname from reaching the upstream request.
-  return new URL(`${parsed.pathname}${parsed.search}`, `${parsed.protocol}//${allowedHost}`);
+  // Rebuild the request URL on the constant HTTPS origin of the matched
+  // allowlisted host; only the parsed path and query come from the request.
+  return new URL(`${parsed.pathname}${parsed.search}`, `https://${allowedHost}`);
 }
 
 function proxyTargetFromLocation(location, current, allowedHosts) {
