@@ -1,4 +1,5 @@
 import type { SiteKey, VariantSelection } from './types';
+import { htmlToText } from './htmlText';
 
 export type ProductMetadata = {
   /** Retailer's category labels, ordered from broadest to most specific. */
@@ -59,14 +60,14 @@ export function extractProductMetadata(siteKey: SiteKey, html: string, title: st
     .filter((item): item is string => Boolean(item) && item!.toLowerCase() !== title.trim().toLowerCase() && item!.toLowerCase() !== 'home' && item!.toLowerCase() !== text(product?.brand)?.toLowerCase());
   const wooBreadcrumb = siteKey === 'ay_accessories' ? html.match(/<nav\b(?=[^>]*\bclass=["'][^"']*\bwoocommerce-breadcrumb\b[^"']*["'])[^>]*>([\s\S]*?)<\/nav>/i)?.[1] : undefined;
   const wooCategories = wooBreadcrumb ? [...wooBreadcrumb.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)]
-    .map((match) => text(match[1].replace(/<[^>]*>/g, '').replace(/&amp;/g, '&')))
+    .map((match) => text(htmlToText(match[1]).replace(/&amp;/g, '&')))
     .filter((value): value is string => Boolean(value) && value!.toLowerCase() !== 'home' && value!.toLowerCase() !== 'shop') : [];
   const sourceCategories = wooCategories.length ? wooCategories : [...categoryPath];
   for (const category of categoryValues(product?.category)) {
     if (!sourceCategories.some((value) => value.toLowerCase() === category.toLowerCase())) { sourceCategories.push(category); }
   }
 
-  const heading = text(html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, ' ').replace(/&#(?:x27|39);|&apos;/gi, "'").replace(/&quot;/gi, '"').replace(/&amp;/gi, '&'));
+  const heading = text(htmlToText(html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? '').replace(/&#(?:x27|39);|&apos;/gi, "'").replace(/&quot;/gi, '"').replace(/&amp;/gi, '&'));
   const headingName = heading ? normalizedName(heading) : '';
   const displayName = heading && targetName.length >= 3 && headingName.length > targetName.length && ` ${headingName} `.includes(` ${targetName} `) ? heading : undefined;
 
@@ -86,7 +87,8 @@ export function extractProductMetadata(siteKey: SiteKey, html: string, title: st
     const allowed = new Set(['age_group', 'garment_length', 'sleeve_length', 'fit', 'style']);
     for (const match of html.matchAll(/<li\b[^>]*class=["'][^"']*pdp-product-description__attribute--([a-z_]+)[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi)) {
       const key = match[1].toLowerCase();
-      const value = text(match[2].match(/<span\b[^>]*>([\s\S]*?)<\/span>/i)?.[1]?.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&'));
+      const attributeHtml = match[2].match(/<span\b[^>]*>([\s\S]*?)<\/span>/i)?.[1];
+      const value = attributeHtml ? text(htmlToText(attributeHtml).replace(/&amp;/g, '&')) : undefined;
       if (!value) { continue; }
       if (key === 'presentation_product_type') { productType = value; }
       else if (allowed.has(key)) { attributes[key] = value; }

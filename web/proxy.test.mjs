@@ -75,6 +75,10 @@ test('blocks loopback, private and disallowed hosts', async () => {
   assert.equal(disallowed.status, 502);
   assert.match(disallowed.body, /only allows supported retailer hosts/);
 
+  const plainHttp = await invoke(middleware, { url: '/__qeemat/proxy?url=http%3A%2F%2Fwww.noon.com%2F' });
+  assert.equal(plainHttp.status, 502);
+  assert.match(plainHttp.body, /only allows HTTPS retailer URLs/);
+
   const customPort = await invoke(middleware, { url: '/__qeemat/proxy?url=https%3A%2F%2Fwww.noon.com%3A8443%2F' });
   assert.equal(customPort.status, 502);
   assert.match(customPort.body, /only allows default HTTP\(S\) ports/);
