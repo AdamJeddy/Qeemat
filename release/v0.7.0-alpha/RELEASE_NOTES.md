@@ -94,6 +94,7 @@ This is **self-hosted only** — there is no public hosting, account or cloud ba
 - **In-app updates:** the existing GitHub updater (download, size/SHA-256 check, Android install prompt, background “New Qeemat just dropped 🎉” notification) was re-verified end to end on 16 December. No code change was needed.
 
 - **Dependencies (December 2026 security review):** patched `semver` (6.3.2 / 7.8.6), upgraded the React Native CLI to 20.2.0 (`fast-xml-parser` 5.12.1) and overrode `css-what` to 8.1.0 for `react-native-svg`'s selector parser (API-compatible; verified by Jest, a production Android Metro bundle, the web build and CLI config). Build/test-only transitive advisories for `glob` 7.2.3 (Jest/ESLint/React Native codegen) and `image-size` 1.2.1 (Metro) have no patched compatible release — forcing `image-size` 2.0.3 breaks Metro bundling — are not present in the shipped bundle, and are tracked for a future framework upgrade.
+- **Code scanning:** added a least-privilege CodeQL workflow for Actions and JavaScript/TypeScript and explicit read-only CI token permissions; replaced Amazon currency suffix checks with an exact hostname map; fixed HTML-entity unescape order and single-decoding of Amazon titles; removed a no-op hostname replacement. Regression tests cover double-encoded entities, spoofed `notamazon.ca` currency inference and mobile Sun & Sand Sports host detection.
 
 ## Privacy, limits and alpha notes
 
@@ -108,7 +109,7 @@ This is **self-hosted only** — there is no public hosting, account or cloud ba
 
 - `npm run typecheck` — passed.
 - `npm run lint` — 0 errors; one pre-existing inline-style warning in `App.tsx`.
-- `npm test -- --runInBand` — **114 suites, 1,250 passed, 1 skipped**.
+- `npm test -- --runInBand` — **115 suites, 1,253 passed, 1 skipped**.
 - `npm run web:test` — **9 passed** (service worker and allowlisted proxy); `npm run web:build` succeeded.
 - Android arm64 release build passed: APK is **versionName `0.7.0-alpha`, versionCode 6** (26,927,164 bytes / 25.7 MiB), V2-signed with the **same certificate as `v0.6.5-alpha`** (certificate SHA-256 digest matches), so it can update an existing install. APK SHA-256: `c7c065a6dbe4b7795b5989c21cfd6934ba03dd49b8752ef3b38ba3d4318cedc2`. The APK is built separately and not committed.
 - **Device checks (Samsung SM-S928B, Android 17, 1440 × 3120, 16–17 December 2026):** 6 watched lists / 38 tracked items; **Check all** rechecked 38 prices then 6 lists with progress and finished “Checked 38 prices. Checked 6 lists with no errors. 46 new products found.”; watched-list notification deep links verified warm, cold and after process death; per-list **Notify me** toggled and persisted; Track from NEW, other-store prices, AYM search baseline (40 products across 2 API pages) and Decathlon Men's Footwear baseline (53 products via HTTP 429 → WebView JSON fallback) were exercised. Screenshots were captured from dev builds containing these changes; the version-bumped RC carries the same UI code.

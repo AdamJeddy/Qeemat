@@ -905,7 +905,9 @@ function parseAmazonProduct(siteKey: SiteKey, inputUrl: string, html: string): P
   return {
     siteKey,
     canonicalUrl,
-    title: cleanText(title ?? 'Amazon product'),
+    // matchString/extractMeta already decode entities once; only normalize
+    // whitespace here so an entity such as &amp;quot; is not decoded twice.
+    title: collapseText(title ?? 'Amazon product'),
     imageUrl,
     priceMinor: parsePriceToMinor(rawPriceText),
     currency,
@@ -3124,6 +3126,38 @@ function normalizeAmazonProductUrl(inputUrl: string): string {
   return inputUrl;
 }
 
+/**
+ * Explicit host-to-currency map for the Amazon storefronts registered in
+ * sites.ts. Exact hostname equality avoids suffix tricks such as
+ * "notamazon.com" being mistaken for amazon.com.
+ */
+const AMAZON_CURRENCY_BY_HOSTNAME: Record<string, string> = {
+  'amazon.ae': 'AED', 'www.amazon.ae': 'AED',
+  'amazon.ca': 'CAD', 'www.amazon.ca': 'CAD',
+  'amazon.com': 'USD', 'www.amazon.com': 'USD',
+  'amazon.com.au': 'AUD', 'www.amazon.com.au': 'AUD',
+  'amazon.com.be': 'EUR', 'www.amazon.com.be': 'EUR',
+  'amazon.com.br': 'BRL', 'www.amazon.com.br': 'BRL',
+  'amazon.com.mx': 'MXN', 'www.amazon.com.mx': 'MXN',
+  'amazon.com.sa': 'SAR', 'www.amazon.com.sa': 'SAR',
+  'amazon.com.tr': 'TRY', 'www.amazon.com.tr': 'TRY',
+  'amazon.co.jp': 'JPY', 'www.amazon.co.jp': 'JPY',
+  'amazon.co.uk': 'GBP', 'www.amazon.co.uk': 'GBP',
+  'amazon.de': 'EUR', 'www.amazon.de': 'EUR',
+  'amazon.eg': 'EGP', 'www.amazon.eg': 'EGP',
+  'amazon.es': 'EUR', 'www.amazon.es': 'EUR',
+  'amazon.fr': 'EUR', 'www.amazon.fr': 'EUR',
+  'amazon.it': 'EUR', 'www.amazon.it': 'EUR',
+  'amazon.nl': 'EUR', 'www.amazon.nl': 'EUR',
+  'amazon.pl': 'PLN', 'www.amazon.pl': 'PLN',
+  'amazon.se': 'SEK', 'www.amazon.se': 'SEK',
+  'amazon.sg': 'SGD', 'www.amazon.sg': 'SGD'
+};
+
+function amazonCurrencyForHostname(hostname: string | undefined): string | undefined {
+  return hostname ? AMAZON_CURRENCY_BY_HOSTNAME[hostname] : undefined;
+}
+
 function inferAmazonCurrency(inputUrl: string, rawPriceText?: string, fallbackCurrency?: string): string {
   const codeMatch = rawPriceText?.match(/(?:^|\b)([A-Z]{3})(?=\s|\d|$)/);
   if (codeMatch?.[1]) {
@@ -3150,60 +3184,19 @@ function inferAmazonCurrency(inputUrl: string, rawPriceText?: string, fallbackCu
     return 'PLN';
   }
 
-  if (rawPriceText?.includes('kr')) {
-    const hostname = safeHostname(inputUrl);
-    if (hostname?.endsWith('amazon.se')) {
-      return 'SEK';
-    }
+  if (rawPriceText?.includes('kr') && amazonCurrencyForHostname(safeHostname(inputUrl)) === 'SEK') {
+    return 'SEK';
   }
 
   if (rawPriceText?.includes('$')) {
-    const hostname = safeHostname(inputUrl);
-    if (hostname?.endsWith('amazon.ca')) {
-      return 'CAD';
-    }
-    if (hostname?.endsWith('amazon.com.au')) {
-      return 'AUD';
-    }
-    if (hostname?.endsWith('amazon.com.mx')) {
-      return 'MXN';
-    }
-    if (hostname?.endsWith('amazon.sg')) {
-      return 'SGD';
-    }
-    if (hostname?.endsWith('amazon.com.br')) {
-      return 'BRL';
+    const currency = amazonCurrencyForHostname(safeHostname(inputUrl));
+    if (currency === 'CAD' || currency === 'AUD' || currency === 'MXN' || currency === 'SGD' || currency === 'BRL') {
+      return currency;
     }
     return 'USD';
   }
 
-  const hostname = safeHostname(inputUrl);
-  if (!hostname) {
-    return fallbackCurrency ?? 'AED';
-  }
-
-  if (hostname.endsWith('amazon.ae')) return 'AED';
-  if (hostname.endsWith('amazon.co.uk')) return 'GBP';
-  if (hostname.endsWith('amazon.de')) return 'EUR';
-  if (hostname.endsWith('amazon.fr')) return 'EUR';
-  if (hostname.endsWith('amazon.it')) return 'EUR';
-  if (hostname.endsWith('amazon.es')) return 'EUR';
-  if (hostname.endsWith('amazon.nl')) return 'EUR';
-  if (hostname.endsWith('amazon.com.be')) return 'EUR';
-  if (hostname.endsWith('amazon.pl')) return 'PLN';
-  if (hostname.endsWith('amazon.se')) return 'SEK';
-  if (hostname.endsWith('amazon.eg')) return 'EGP';
-  if (hostname.endsWith('amazon.com.sa')) return 'SAR';
-  if (hostname.endsWith('amazon.com.tr')) return 'TRY';
-  if (hostname.endsWith('amazon.co.jp')) return 'JPY';
-  if (hostname.endsWith('amazon.sg')) return 'SGD';
-  if (hostname.endsWith('amazon.ca')) return 'CAD';
-  if (hostname.endsWith('amazon.com.au')) return 'AUD';
-  if (hostname.endsWith('amazon.com.mx')) return 'MXN';
-  if (hostname.endsWith('amazon.com.br')) return 'BRL';
-  if (hostname.endsWith('amazon.com')) return 'USD';
-
-  return fallbackCurrency ?? 'AED';
+  return amazonCurrencyForHostname(safeHostname(inputUrl)) ?? fallbackCurrency ?? 'AED';
 }
 
 function firstAmazonPriceText(...candidates: Array<string | undefined>): string | undefined {
@@ -3271,20 +3264,24 @@ function matchBoolean(html: string, pattern: RegExp): boolean | undefined {
 
 function decodeHtmlEntities(value: string): string {
   return value
-    .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .replace(/&#x27;/g, "'")
     .replace(/&#39;/g, "'")
     .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
 }
 
 function unescapeJsonString(value: string): string {
   return value.replace(/\\u0026/g, '&').replace(/\\\//g, '/').replace(/\\"/g, '"');
 }
 
+function collapseText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
 function cleanText(value: string): string {
-  return decodeHtmlEntities(value.replace(/\s+/g, ' ').trim());
+  return decodeHtmlEntities(collapseText(value));
 }
 
 function stripHtmlTags(value: string): string {
@@ -3315,7 +3312,10 @@ function buildOunassTitle(designerName?: string, productName?: string): string |
 }
 
 function safeHostname(value: string): string | undefined {
-  const match = value.match(/^(?:https?:\/\/)?([^/?#]+)/i);
+  // Extract only the host: ignore userinfo, port and any path/query/hash so
+  // currency and storefront checks compare an actual hostname, not a URL
+  // substring.
+  const match = value.trim().match(/^(?:https?:\/\/)?(?:[^@/?#]*@)?([^/?#:]+)(?::\d+)?/i);
   return match?.[1]?.toLowerCase();
 }
 
