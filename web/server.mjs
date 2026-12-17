@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createProxyMiddleware } from './proxy.mjs';
+import { readConfiguredRetailerHosts } from './retailerHosts.mjs';
 
 const webDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(webDir, '..');
@@ -31,40 +32,6 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8'
 };
-
-/**
- * Read the configured retailer hostnames from src/domain/sites.ts so the
- * standalone proxy is not an open public relay. Extra hosts can be added with
- * QEEMAT_PROXY_ALLOWED_HOSTS; setting QEEMAT_PROXY_ALLOW_ANY_PUBLIC=1 disables
- * the allowlist (only for local development).
- */
-function readAllowedHosts() {
-  if (process.env.QEEMAT_PROXY_ALLOW_ANY_PUBLIC === '1') {
-    return undefined;
-  }
-  const sitesSource = fs.readFileSync(path.join(projectRoot, 'src/domain/sites.ts'), 'utf8');
-  const hosts = new Set();
-  for (const match of sitesSource.matchAll(/hostnames:\s*\[([\s\S]*?)\]/g)) {
-    for (const value of match[1].matchAll(/['"]([a-z0-9.-]+)['"]/gi)) {
-      hosts.add(value[1].toLowerCase());
-    }
-  }
-  for (const match of sitesSource.matchAll(/AMAZON_SHORT_LINK_HOSTNAMES\s*=\s*\[([\s\S]*?)\]/g)) {
-    for (const value of match[1].matchAll(/['"]([a-z0-9.-]+)['"]/gi)) {
-      hosts.add(value[1].toLowerCase());
-    }
-  }
-  for (const extra of (process.env.QEEMAT_PROXY_ALLOWED_HOSTS || '').split(',')) {
-    const value = extra.trim().toLowerCase();
-    if (value) {
-      hosts.add(value);
-    }
-  }
-  if (hosts.size === 0) {
-    throw new Error('Could not read retailer hostnames from src/domain/sites.ts.');
-  }
-  return [...hosts];
-}
 
 function sendText(res, status, text, extraHeaders = {}) {
   res.statusCode = status;
@@ -147,7 +114,7 @@ function staticHandler(req, res) {
 }
 
 function createHandler() {
-  const allowedHosts = readAllowedHosts();
+  const allowedHosts = readConfiguredRetailerHosts(projectRoot);
   const proxy = createProxyMiddleware({ allowedHosts });
   return (req, res) => {
     try {
@@ -206,10 +173,7 @@ function main() {
         console.log('  Note: service worker/offline installation needs HTTPS or localhost; online use over LAN HTTP still works.');
       }
     }
-    const allowAny = process.env.QEEMAT_PROXY_ALLOW_ANY_PUBLIC === '1';
-    console.log(allowAny
-      ? 'Proxy: public HTTP(S) hosts allowed (QEEMAT_PROXY_ALLOW_ANY_PUBLIC=1).'
-      : 'Proxy: restricted to configured retailer hosts.');
+    console.log('Proxy: restricted to configured retailer hosts.');
     console.log('Press Ctrl+C to stop.');
   });
 

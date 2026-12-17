@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { defineConfig } from 'vite';
 import { createProxyMiddleware } from './proxy.mjs';
+import { readConfiguredRetailerHosts } from './retailerHosts.mjs';
 
 const projectRoot = process.cwd();
 const webDir = path.join(projectRoot, 'web');
@@ -23,10 +24,9 @@ function assetRequirePlugin() {
 }
 
 function qeematProxyPlugin() {
-  // The Vite preview stays permissive for public hosts so the full parser and
-  // supported-store registry can be exercised; the standalone web server
-  // restricts the same middleware to configured retailer hosts.
-  const proxyMiddleware = createProxyMiddleware();
+  // Both dev and preview use the same explicit retailer allowlist as the
+  // standalone server; the proxy cannot be used as an open public relay.
+  const proxyMiddleware = createProxyMiddleware({ allowedHosts: readConfiguredRetailerHosts(projectRoot) });
   return {
     name: 'qeemat-web-preview-proxy',
     configureServer(server) {

@@ -40,7 +40,7 @@ test('classifies private and public addresses', () => {
 });
 
 test('rejects missing targets and non-GET requests', async () => {
-  const middleware = createProxyMiddleware();
+  const middleware = createProxyMiddleware({ allowedHosts: ['noon.com'] });
   const missing = await invoke(middleware, { url: '/__qeemat/proxy' });
   assert.equal(missing.status, 400);
   assert.match(missing.body, /Missing url parameter/);
@@ -51,9 +51,14 @@ test('rejects missing targets and non-GET requests', async () => {
 });
 
 test('passes unrelated routes to the next handler', async () => {
-  const middleware = createProxyMiddleware();
+  const middleware = createProxyMiddleware({ allowedHosts: ['noon.com'] });
   const result = await invoke(middleware, { url: '/index.html' });
   assert.deepEqual(result, { next: true });
+});
+
+test('requires an explicit allowed-host list', () => {
+  assert.throws(() => createProxyMiddleware(), /requires an explicit allowed-host list/);
+  assert.throws(() => createProxyMiddleware({ allowedHosts: [] }), /requires an explicit allowed-host list/);
 });
 
 test('blocks loopback, private and disallowed hosts', async () => {

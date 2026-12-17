@@ -1,6 +1,7 @@
 import { DiscoveryCollection, DISCOVERY_SOURCE_PRODUCT_LIMIT, discoverySourceUrl, parseDecathlonListing } from './discovery';
 import { DiscoveryProduct } from './types';
 import { carrefourAvailability, carrefourOfferUrl, carrefourPrice, readCarrefourRecords } from './carrefour';
+import { htmlToText, stripHtmlBlocks } from './htmlText';
 
 type RecordValue = Record<string, unknown>;
 
@@ -128,9 +129,7 @@ export function parseDiscoveryListing(body: string, source: DiscoveryCollection,
   if (source.siteKey === 'sharaf_dg') {
     // The rendered page can include a script/template hit shell before the
     // real results grid, both with id="hits"; only the live grid should count.
-    const rendered = body
-      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-      .replace(/<template\b[\s\S]*?<\/template>/gi, '');
+    const rendered = stripHtmlBlocks(body, ['script', 'template']);
     const grid = readDivContents(rendered, 'hits');
     if (grid === undefined && /\/c\//.test(discoverySourceUrl(source))) { return []; }
     if (grid !== undefined) {
@@ -361,13 +360,14 @@ function attribute(tag: string, name: string): string | undefined {
 }
 export function decodeHtml(text: string): string {
   return text.replace(/&(?:quot|#34);/g, '"').replace(/&(?:apos|#39|#x27);/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
     .replace(/&#(x[\da-f]+|\d+);/gi, (_, code: string) => {
       const value = code[0].toLowerCase() === 'x' ? parseInt(code.slice(1), 16) : Number(code);
       return value > 0 && value <= 0x10FFFF ? String.fromCodePoint(value) : '';
-    });
+    })
+    .replace(/&amp;/g, '&');
 }
-function textContent(html: string): string { return decodeHtml(html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim(); }
+function textContent(html: string): string { return decodeHtml(htmlToText(html)).replace(/\s+/g, ' ').trim(); }
 function unique(products: DiscoveryProduct[]): DiscoveryProduct[] { return [...new Map(products.map((product) => [product.url, product])).values()].slice(0, DISCOVERY_SOURCE_PRODUCT_LIMIT); }
 function decodeFlight(html: string): string {
   return [...html.matchAll(/self\.__next_f\.push\((\[[\s\S]*?\])\)\s*;?\s*<\/script>/g)].map((match) => {

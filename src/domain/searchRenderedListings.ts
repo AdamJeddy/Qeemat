@@ -3,7 +3,7 @@ import { parseDiscoveryListing } from './discoveryListings';
 import { DISCOVERY_SOURCE_PRODUCT_LIMIT } from './discovery';
 
 const ORIGINS: Partial<Record<SiteKey, string>> = { centrepoint_uae: 'https://www.centrepointstores.com', sephora_uae: 'https://www.sephora.me', decathlon_uae: 'https://decathlon.ae', salomon_gcc: 'https://salomongcc.com', amazon_ae: 'https://www.amazon.ae' };
-const decode = (value: string) => value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ');
+const decode = (value: string) => value.replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 const text = (value: string) => decode(value.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 const attr = (tag: string, name: string) => tag.match(new RegExp(`\\b${name}=(["'])([\\s\\S]*?)\\1`, 'i'))?.[2];
 
