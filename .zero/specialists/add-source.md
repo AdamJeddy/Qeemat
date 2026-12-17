@@ -15,7 +15,7 @@ Start by determining scope and evidence. Do not write parser/production code unt
 ## Scope questions to settle first
 
 1. Is this a tracking-only source, discovered/search source, watched-list source, or which combination? A source can be supported for tracking with `discoveryAvailable: false`. Watched-list support is a separate registry (`src/domain/watchedListSources/`).
-2. Should it be `supported` or `experimental`? Experimental is hidden from the product supported-store UI/store chips; use it while validation is incomplete. Experimental BFL is still present in the 21-source watched-list registry.
+2. Should it be `supported` or `experimental`? Experimental is hidden from the product supported-store UI/store chips; use it while validation is incomplete. All 21 currently supported stores, including Brands For Less, are in the watched-list registry.
 2b. Watched lists: which real category/brand/sale/new-arrivals/filtered/search URLs work (2–4 examples), required fetch mode (`http_first`/`webview_first`/`api`), parser, whether provider pages can be merged (up to 2) and what notification label to use?
 3. Can a normal HTTP/browser request render the page without login, CAPTCHA solving or a special session? Qeemat does not bypass bot protection.
 4. Is the price a single buy-box price, a range, weighted, multipack or marketplace-seller price? What currency/price basis applies?

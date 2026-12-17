@@ -18,9 +18,9 @@ Qeemat is an Android-first, local-first shopping app for UAE retailers. It track
 
 ## Supported stores
 
-Noon, Carrefour, Nike, Sun & Sand Sports, Level Shoes, AYM Accessories, Ounass, Amazon (selected regions), Adidas, PUMA, Decathlon, Salomon, Sephora, Faces, Centrepoint, Namshi, The Deal, Sharaf DG, H&M and Zara.
+Noon, Carrefour, Nike, Sun & Sand Sports, Level Shoes, AYM Accessories, Ounass, Amazon (selected regions), Adidas, PUMA, Decathlon, Salomon, Sephora, Faces, Centrepoint, Namshi, The Deal, Sharaf DG, H&M, Zara and Brands For Less.
 
-Brands For Less is experimental: hidden from the product store UI, but available as the 21st watched-list source. Coverage varies by store; see the [watched-list source register](docs/watched-list-sources.md) and [current state](docs/current-state.md).
+21 storefronts support tracking. Brands For Less uses Android WebView (plain HTTP is blocked), some discovery categories may be slow or time out, and it is unavailable in the browser preview. Coverage varies by store; see the [watched-list source register](docs/watched-list-sources.md) and [current state](docs/current-state.md).
 
 ## Install
 
