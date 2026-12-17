@@ -1,9 +1,12 @@
 # Web preview for UI testing
 
-The app is Android-first, but the same React Native component tree can be run
-in a desktop browser with Vite and `react-native-web`. This is a local
-development harness only; it is not a shipped target and does not add a
-backend, analytics or a production web build.
+The app is Android-first, but the same React Native component tree also runs
+in a desktop/tablet browser with Vite and `react-native-web`. As of
+**v0.7.0-alpha** the responsive web preview, installable PWA shell and
+self-hosted server are included as a **self-hosted web preview**, not a public
+hosted app. There is no cloud backend, analytics or account; the optional
+server runs on your machine or trusted LAN and data stays in browser storage.
+Android remains the primary target and keeps the native capabilities below.
 
 ## Quick start
 
@@ -53,7 +56,7 @@ network; see [the PWA plan](web-pwa.md) for HTTPS and hosting notes.
   `localStorage`. Data therefore survives reloads for the same browser
   profile/origin and is cleared with **Settings -> Delete all local data** or
   browser storage tools.
-- The layout is responsive across three bands:
+- The browser layout is responsive across three bands (verified at 1440×900 desktop in the release screenshot):
   - up to 479px: full-width phone layout;
   - 480–699px: the preview is presented in a centred 430px handset frame;
   - 700px and wider: a large-screen web layout filling up to 1440px, with a
@@ -80,15 +83,20 @@ proxy fetches the requested page on the local machine (following up to eight
 redirects), returns the body with the upstream status, and reports the final
 URL so the existing parser and canonical-URL logic still work.
 
-The proxy is deliberately bound to the local dev server. It only accepts
-HTTP(S) URLs on default ports, refuses credentials and local/private hosts
+The Vite dev/preview server mounts this proxy as local middleware. The
+standalone `npm run web:serve` server (`web/server.mjs` + `web/proxy.mjs`)
+mounts the same safeguards as a same-origin `/__qeemat/proxy` for self-hosting
+on a trusted LAN or behind an operator-managed HTTPS reverse proxy. Both only
+accept HTTP(S) URLs on default ports, restrict hosts to the retailer allowlist
+from `src/domain/sites.ts`, refuse credentials and local/private hosts
 (including names whose DNS resolution points at a private or loopback
-address), follows redirects with the same checks, and returns responses as
-inert plain text so proxied HTML cannot execute on the preview origin. It is
-not intended for deployment. Retailers that block automated clients will
-still return 403/429/5xx responses; those are handled by the existing
+address), follow redirects with the same checks, and return responses as
+inert plain text so proxied HTML cannot execute on the app origin. Public
+hosting, rate limiting and access control are deferred; do not expose this
+proxy directly to the public internet. Retailers that block automated clients
+will still return 403/429/5xx responses; those are handled by the existing
 partial-failure UI. The Android WebView fallback is not available in the
-browser preview.
+browser, so WebView-dependent stores and BFL can fail honestly on web.
 
 ## What can and cannot be tested
 

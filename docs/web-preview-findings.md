@@ -1,5 +1,7 @@
 # Web preview test notes
 
+> **Dated preview QA notes (15 December 2026).** For current web capabilities, self-hosting and limits see [web-preview.md](web-preview.md), [web-pwa.md](web-pwa.md) and [current-state.md](current-state.md).
+
 Date: 15 December 2026
 Environment: Vite + react-native-web preview in headless Microsoft Edge,
 430 × 900 viewport. The preview was tested on a local integration branch with

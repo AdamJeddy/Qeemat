@@ -1,6 +1,6 @@
 # Adding a new source
 
-A **source** is a retailer/storefront Qeemat can use. Adding one is not only a parser branch: a source can participate in tracking, discovery, search, compare/grouping, variants, alerts and the release docs. Decide the scope first, prove the evidence, then wire each layer.
+A **source** is a retailer/storefront Qeemat can use. Adding one is not only a parser branch: a source can participate in tracking, watched lists, discovery, search, compare/grouping, variants, alerts, other-store alternatives and the release docs. Decide the scope first, prove the evidence, then wire each layer.
 
 Use this guide with the [`add-source` specialist](../.zero/specialists/add-source.md) and copy [`source-onboarding-template.md`](source-onboarding-template.md) for the decision/evidence record.
 
@@ -8,8 +8,9 @@ Use this guide with the [`add-source` specialist](../.zero/specialists/add-sourc
 
 Ask/answer these explicitly:
 
-- **Tracking only, discovery, search, or all three?** A source can be supported for tracking without a verified discovery/search map (`discoveryAvailable: false`); the Add flow and Settings still show it, Explore does not.
-- **Supported or experimental?** Experimental means hidden from the supported-store UI and not promised to users; use it while validation is incomplete.
+- **Tracking, watched lists, discovery, search, or which?** A source can be supported for tracking without a verified discovery/search map (`discoveryAvailable: false`); the Add flow and Settings still show it, Explore does not. Watched-list support is a separate registry (`src/domain/watchedListSources/`) and can be added for any supported store; BFL is the experimental exception.
+- **Supported or experimental?** Experimental means hidden from the product supported-store UI/store chips and not promised to users; use it while validation is incomplete. Experimental BFL is still present in the 21-source watched-list registry.
+- **Watched lists?** Which listing/search URL kinds are real, what fetch mode (`http_first`, `webview_first`, `api`) is required, which parser handles the page/feed, whether a provider feed can merge a second page, and what notification label/copy the store needs.
 - **Is the product page fetchable without login, captcha bypass or a browser-only session?** Qeemat does not bypass bot protection. A WebView fallback is acceptable only for pages that render normally in a normal browser; do not add CAPTCHA/login flows.
 - **What is the actual price?** One unambiguous price, or a "from" range? What currency? Is it per kg / per pack? Does a marketplace seller change the offer?
 - **What identifies the exact variant?** SKU / option ID / source URL / initial-page options. If none is reliable, track at page level and say so.
@@ -65,8 +66,8 @@ Write the answer in the onboarding template before editing code.
 ### 1.6 Background checks and rate limits
 
 - Check `minimumIntervalHours` against the retailer's tolerance.
-- Verify a manual check, a recheck-all and a background check all use the right URL/variant and report non-price failures honestly.
-- If the source needs a different worker/stagger or browser fallback, wire it through the existing checker/discovery infrastructure; do not add a second scheduler.
+- Verify **Check now**, the single **Check all** action (prices + watched lists) and a background check all use the right URL/variant and report non-price failures honestly.
+- If the source needs a different worker/stagger or browser fallback, wire it through the existing checker/discovery infrastructure; do not add a per-source scheduler. Price, discovery and dedicated watched-list workers already exist, and the web preview relies on the allowed proxy (no native WebView).
 
 ## 2. Discovery (Explore feed)
 
@@ -105,7 +106,7 @@ Only skip this section when the source is intentionally tracking-only (`discover
 - `src/domain/discoveryCatalog.ts` — confirm fetch/JSON handling, response body limits and error semantics; add a branch only if the provider is genuinely new.
 - If parser output/version semantics change for an existing source, bump `DISCOVERY_PARSER_VERSION` in `src/data/discovery.ts` so cached results are invalidated.
 - Ensure `recordDiscoveryObservations` can attach previous prices and price basis to the new listing shape.
-- Confirm source limits and pagination: one response is currently capped by `DISCOVERY_SOURCE_PRODUCT_LIMIT`; retailer pagination is not automatic unless the source has a verified next-page contract.
+- Confirm source limits and pagination: one response is currently capped by `DISCOVERY_SOURCE_PRODUCT_LIMIT`; discovery/Explore sources stay first-page unless a verified next-page contract exists. Watched-list provider feeds are separate: they may merge up to 2 pages with dedupe and WebView JSON fallback; HTML storefronts/search read the first page only.
 
 ### 2.4 Tests
 
@@ -137,8 +138,10 @@ Most UI is registry-driven, but verify:
 - **Settings → Supported stores:** live count and store list come from `SUPPORTED_SITES`; check the count changed.
 - **Explore Browse sheet:** stores and source maps come from `SUPPORTED_SITES`/`DISCOVERY_SOURCE_MAPS`.
 - **Search coverage/progress:** store pills come from `buildSearchRequests`; the Coverage sheet reads source results. Excluded sources should be explained.
-- **Watchlist/Activity/product detail/compare:** `SiteIcon` and `getSiteByKey` cover the new key via the typed registries. Check names, icon fallback and price/basis labels.
+- **Watchlist/Activity/product detail/compare:** `SiteIcon` and `getSiteByKey` cover the new key via the typed registries. Check names, icon fallback and price/basis labels on product cards, watched-list cards/new-product tiles/list rows, the store filter, Explore/search/compare, other-store offers and Activity.
 - **Tracking product:** check exact URL/variant used in detail, copy/open and later checks.
+- **Watched lists (when in scope):** Add-list mixed/store examples (2–4 real kinds), URL detection and product-link rejection, list detail rows, baseline/new-product flags, source notification label/deep link, `WATCHED_LIST_SOURCES` count (20 supported + experimental BFL) and the 8-list limit.
+- **Web preview (when shared UI changes):** `npm run web:test`, `npm run web:build` + `npm run web:serve`, and responsive checks. Native WebView fallback, notifications, WorkManager and APK updates are Android-only; protected stores/BFL may fail honestly on web.
 
 ## 5. Reliability and safety requirements
 
@@ -158,6 +161,8 @@ Update in the same branch/PR as the source:
 - `docs/current-state.md` — supported stores table, discovery counts, any search/source limit changes.
 - `docs/site-icons.md` — icon asset count/verification.
 - `docs/discovery-sources.md` — new map/source entries and historical evidence dates.
+- `docs/watched-list-sources.md` / `docs/watched-links.md` — watched-list registry, examples, fetch modes, provider pagination/fallback rules and limits when watched-list support is in scope.
+- `DESIGN.md` — new source-level cards/icons/status treatments when the shared visual language changes.
 - `docs/discovery-category-audit.md` — new categories/limits if the source expands mapping.
 - `docs/adding-a-source.md` if the workflow itself changed.
 - `release/vX.Y.Z-alpha/RELEASE_NOTES.md` — only when the source is actually included in a release; describe scope and limits.
@@ -172,10 +177,11 @@ Update in the same branch/PR as the source:
 - [ ] Variant selection and later checks use the same exact source identity; price basis/range handled.
 - [ ] Discovery maps (or `discoveryAvailable: false`), listing parser, categories and cache/parser version verified.
 - [ ] Search request/parse/no-results/pagination handled or the source explicitly excluded with a reason.
-- [ ] Add flow, Settings, Explore, search coverage, icons and counts verified in the device build.
-- [ ] Unit/component tests added; `npm run typecheck`, `npm run lint`, `npm test -- --runInBand` pass.
-- [ ] ARM64 release build succeeds; real-device checks recorded (not just unit tests).
-- [ ] README/current-state/site-icons/source docs updated.
+- [ ] Watched lists (if in scope): registry entry + 2–4 examples + parser dispatch; baseline/new-product diff, provider 2-page merge or first-page limit, HTTP 429 WebView fallback where needed, notification label/deep-link target and source register/tests complete.
+- [ ] Add flow, Settings, Explore, search coverage, watched-list surfaces, icons and counts verified in the device build.
+- [ ] Unit/component tests added; `npm run typecheck`, `npm run lint`, `npm test -- --runInBand`, `npm run web:test` pass.
+- [ ] ARM64 release build succeeds; real-device checks recorded (not just unit tests); web build/serve checked when shared UI changed.
+- [ ] README/current-state/site-icons/source/watched-list/DESIGN docs updated.
 - [ ] Supported vs experimental is honest; every remaining limitation is documented.
 
 ## Quick file map
@@ -190,9 +196,12 @@ Update in the same branch/PR as the source:
 | Listing parser | `src/domain/discoveryListings.ts`, `src/domain/searchRenderedListings.ts` |
 | Catalog/cache | `src/domain/discoveryCatalog.ts`, `src/data/discovery.ts`, `src/data/discoveryHistory.ts` |
 | Search | `src/domain/discoverySearch.ts`, `src/domain/discoverySearchCatalog.ts`, `src/data/discoverySearch.ts`, `src/components/DiscoverySearch.tsx` |
+| Watched lists | `src/domain/watchedListSources/<site>.ts` + `index.ts`, `src/domain/watchedLinks.ts`, `src/domain/watchedLinksChecker.ts`, `src/data/watchedLinks.ts`, `src/domain/watchedActivity.ts`, `src/data/watchedActivity.ts` |
+| Other-store prices | `src/domain/trackedAlternatives.ts`, `src/domain/trackedAlternativesSearch.ts`, `src/data/trackedAlternativesCache.ts`, `src/components/OtherStoresSection.tsx` |
+| Web preview / PWA | `web/main.tsx`, `web/vite.config.mjs`, `web/server.mjs`, `web/proxy.mjs`, `web/public/sw.js`, `web/public/manifest.webmanifest` |
 | Background checks | `src/domain/checker.ts`, `src/domain/backgroundScheduler.ts`, `android/.../QeematBackground*` |
 | UI exposure | `App.tsx`, `src/components/DiscoveryBrowseSheet.tsx`, `src/components/DiscoverySearch.tsx` |
 | Tests | `src/domain/__tests__/`, `src/components/__tests__/`, `App.test.tsx` |
-| Docs | `README.md`, `docs/current-state.md`, `docs/site-icons.md`, `docs/discovery-*.md`, `release/` |
+| Docs | `README.md`, `DESIGN.md`, `docs/current-state.md`, `docs/site-icons.md`, `docs/discovery-*.md`, `docs/watched-*.md`, `release/` |
 
 See the reusable [`source onboarding template`](source-onboarding-template.md) before starting.

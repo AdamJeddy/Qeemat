@@ -2,7 +2,7 @@
 
 **Issue:** #9  
 **Status:** Experimental — product add/recheck and watched-list checks Android-device verified on 16 December 2026; remains hidden from supported-store UI until broader validation
-**Last reconciled with the repo:** 2026-12-16
+**Last reconciled with the repo:** 2026-12-17
 
 ## Fetch-order update — 16 December 2026 (issue #122)
 
@@ -20,9 +20,10 @@ request first, receive the challenge, and only then open the WebView. The
 product fetch and BFL discovery-listing refresh now try Android's native
 WebView first and keep the HTTP fetch as a fallback when the WebView is
 unavailable. This avoids sending a non-browser request immediately before the
-browser request and gives each check a single browser attempt. This is a
-browser-observation and unit-test based change; Android device verification is
-still required on #122 before treating BFL as reliable.
+browser request and gives each check a single browser attempt. The 16 December
+Android pass later verified product add/recheck and watched-list checks; broader
+validation (all categories/listing kinds and long-term reliability) remains open,
+so BFL stays experimental.
 
 The same rendered listing cards now back the watched-list feature
 ([watched lists](watched-links.md)): the example filtered New Arrivals link
@@ -63,10 +64,12 @@ After rebuilding with that fix, device testing on the SM-S928B succeeded:
 - Adding the filtered New Arrivals link as a watched list saved a baseline of
   **48 products**; a later Check now reported “No new products. 48 products are
   currently listed.”
-- In the background discovery headless task (started while the app was
-  backgrounded), the watched-list check ran after the three discovery sources
-  and posted a local notification: `2 new BFL products` with the filtered link
-  label and first new product title.
+- Earlier in the session, in the shared discovery headless task (started while
+  the app was backgrounded), a watched-list check ran after the three discovery
+  sources and posted a local notification: `2 new BFL products` with the filtered
+  link label and first new product title. That was the old shared-task path;
+  watched lists now use their own 3-hourly due-only worker and discovery no
+  longer checks lists (see [watched lists](watched-links.md)).
 
 One remaining observation: a BFL discovery category that never exposes the
 expected `hover_view_content` cards can consume the WebView timeout (and the
@@ -77,7 +80,7 @@ not product add or watched-list results. It is a follow-up candidate.
 
 The user supplied working category URLs. Browser research mapped 292 listings and confirmed 48 shoes cards. `src/domain/bfl.ts` parses current size labels, sizing systems and availability; IDs derive from the source product and choice, with no invented SKU or selection URL. `discoveryListings.ts` reads rendered product cards. HTTP application shells fall back to the native browser, which waits for actual listing/PDP content. Ordinary Turnstile widgets are no longer mistaken for blocking interstitials.
 
-Browser selection on product 2078248 confirmed sizes and unchanged page URL/price. This is browser evidence, not Android validation; Android phone testing remains incomplete. See [the category audit](discovery-category-audit.md) for current evidence and limits.
+Browser selection on product 2078248 confirmed sizes and unchanged page URL/price. This was browser evidence at the time; Android phone testing was incomplete then. See the 16 December device findings above for later verification, and [current-state.md](current-state.md) for current limits. See [the category audit](discovery-category-audit.md) for current evidence and limits.
 
 The sections below retain the historical August investigation; its parked-state conclusions do not describe the new implementation.
 
@@ -178,7 +181,7 @@ Configure OkHttp with Chrome-matching cipher suites and TLS extensions:
 
 ## Current state
 
-- BFL is marked as `status: 'experimental'` in `sites.ts` — hidden from UI (store chips, supported count)
+- BFL is marked as `status: 'experimental'` in `sites.ts` — hidden from the product supported-store UI (store chips, supported count), but present as the 21st experimental source in the watched-list registry/browser
 - All parser code, site config, icon, and tests remain intact
 - To re-enable: change status back to `'supported'` in `sites.ts`
 - The `_bfl*.js`, `_fetch_bfl.js`, `_save_icon.js` scratch scripts were deleted (experimentation helpers)

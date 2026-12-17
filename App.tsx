@@ -2774,7 +2774,7 @@ const WATCHED_LIST_KIND_LABELS: Record<WatchedListExampleKind, string> = {
 
 /**
  * A mixed set shown before any store is chosen, so the examples are not just
- * BFL or any single store. Covers every example kind across nine stores.
+ * BFL or any single store. Covers every example kind across ten stores.
  */
 const MIXED_WATCHED_LIST_EXAMPLES = ([
   ['noon', 'category'],

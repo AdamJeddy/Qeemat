@@ -2,6 +2,8 @@
 
 Qeemat can download and install a newer GitHub release without leaving the app. The flow shipped in [v0.6.5-alpha](https://github.com/AdamJeddy/Qeemat/releases/tag/v0.6.5-alpha); this document records the shipped flow, its constraints and the device verification for issue #83, plus the background notification copy.
 
+**Status for v0.7.0-alpha (17 December 2026):** the updater flow is unchanged; the live verification below is dated 16 December 2026 (before the v0.7.0-alpha build) and is kept as evidence. Publish the v0.7.0-alpha APK asset so this flow can offer it over v0.6.5-alpha.
+
 ## Flow
 
 1. On launch Qeemat asks the GitHub releases API for a newer version. For the chosen release it selects an APK asset compatible with the device ABIs reported by Android (`Build.SUPPORTED_ABIS`): a build for the primary ABI wins, then a universal build, then another supported ABI. If the release has no compatible asset, the update is still offered with a link to the GitHub release page instead of downloading the wrong APK.
