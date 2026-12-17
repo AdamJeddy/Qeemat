@@ -56,7 +56,7 @@ The Add-list screen shows these examples when the store is picked or detected, a
 
 ## Live verification (16 December 2026)
 
-Automated gate on the final v0.7.0-alpha release: **114 suites, 1,250 passed, 1 skipped**; `npx tsc --noEmit` clean; ESLint clean apart from the pre-existing inline-style warning in `App.tsx`; `npm run web:test` **9 passed**. Coverage includes the earlier rollout/feedback tests plus dedicated watched-list cadence (due selection, budget, status), notification target deep links, per-list notification preference, the single Check all action (prices + lists), watched-list Activity events and mixed timeline, Track from NEW, provider pagination/dedupe/failure, WebView JSON fallback/unwrapping, and the latest residual store captures.
+Automated gate on the final v0.7.0-alpha release: **116 suites, 1,256 passed, 1 skipped**; `npx tsc --noEmit` clean; ESLint clean apart from the pre-existing inline-style warning in `App.tsx`; `npm run web:test` **10 passed**. Coverage includes the earlier rollout/feedback tests plus dedicated watched-list cadence (due selection, budget, status), notification target deep links, per-list notification preference, the single Check all action (prices + lists), watched-list Activity events and mixed timeline, Track from NEW, provider pagination/dedupe/failure, WebView JSON fallback/unwrapping, and the latest residual store captures.
 
 Host probes used a mobile Chrome user-agent with a short timeout; Android probes used the release/debug app's native `QeematWebViewFetcher` on the connected SM-S928B. Raw captures remain under `.tmp/` and are not committed; trimmed real fixtures are under `src/domain/__tests__/fixtures/watchedLists/`.
 
