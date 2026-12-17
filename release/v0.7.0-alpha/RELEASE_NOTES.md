@@ -2,13 +2,13 @@
 
 **Release notes draft** · 17 December 2026 · Planned release **v0.7.0-alpha**
 
-**Scope:** changes merged into `dev` through commit `e58d676` since the [v0.6.5-alpha release](https://github.com/AdamJeddy/Qeemat/releases/tag/v0.6.5-alpha). The planned release is `v0.7.0-alpha`. [Compare changes](https://github.com/AdamJeddy/Qeemat/compare/v0.6.5-alpha...dev).
+**Scope:** changes merged into `dev` since the [v0.6.5-alpha release](https://github.com/AdamJeddy/Qeemat/releases/tag/v0.6.5-alpha), plus the v0.7.0-alpha release preparation, dependency/code-scanning security follow-ups and Brands For Less promotion (17 December 2026). The planned release is `v0.7.0-alpha`. [Compare changes](https://github.com/AdamJeddy/Qeemat/compare/v0.6.5-alpha...dev).
 
-Qeemat no longer only watches the products you picked — it can watch a whole store listing for you. This release brings **watched lists to all 20 supported stores plus experimental Brands For Less**, a single **Check all** action for prices and lists, notifications that open the right list, and new-product discoveries in Activity. Product detail now shows the same item at other stores, Explore gets faster and clearer, and Qeemat can run in a browser as a responsive, self-hostable PWA. Everything still stays on your device.
+Qeemat no longer only watches the products you picked — it can watch a whole store listing for you. This release brings **watched lists to all 21 supported stores, including Brands For Less**, a single **Check all** action for prices and lists, notifications that open the right list, and new-product discoveries in Activity. Product detail now shows the same item at other stores, Explore gets faster and clearer, and Qeemat can run in a browser as a responsive, self-hostable PWA. Everything still stays on your device.
 
 ## Highlights
 
-- **Watch any store listing:** category, brand, sale, new-arrivals, filtered and search pages across 20 stores + BFL, with a Track-a-list flow that mirrors Track a product.
+- **Watch any store listing:** category, brand, sale, new-arrivals, filtered and search pages across all 21 supported stores, with a Track-a-list flow that mirrors Track a product.
 - **One check action:** the Watchlist toolbar now has a single **Check all** that rechecks every active price and every watched list, with progress and one honest summary.
 - **Notifications that take you there:** new-product alerts open the exact watched list; each list has its own **Notify me about new products** switch.
 - **A dedicated refresh for lists:** a separate 3-hourly Android background job checks due lists (6-hour due interval, oldest first, up to 2 per run), independent of discovery.
@@ -28,7 +28,7 @@ The toolbar keeps one bordered **Check all** button. It rechecks every active tr
 
 ## Track a list, then open it
 
-**Track a list** mirrors **Track a product**. Paste a category, brand, sale, new-arrivals, filtered listing, collection or search link and Qeemat detects the store; product links are rejected with a **Track it as a product instead** action, and a duplicate offers **Open list**. Before a store is chosen, a mixed set of real examples spans ten stores and every kind; the full 21-source browser (20 supported stores + experimental BFL) sits behind **Supported stores**, with 2–4 real examples for each.
+**Track a list** mirrors **Track a product**. Paste a category, brand, sale, new-arrivals, filtered listing, collection or search link and Qeemat detects the store; product links are rejected with a **Track it as a product instead** action, and a duplicate offers **Open list**. Before a store is chosen, a mixed set of real examples spans ten stores and every kind; the full 21-store browser (all supported, including BFL) sits behind **Supported stores**, with 2–4 real examples for each.
 
 <img width="300" alt="Track a list with real example watch lists from several stores" src="screenshots/03-track-list.png" />
 
@@ -43,8 +43,6 @@ Open a list to sort by New first, price, or when added; remove or restore produc
 Watched lists have their own **3-hourly Android WorkManager job**, separate from the ~6-hourly discovery refresh. Each run checks **due** lists only (6-hour due interval), **oldest/never-checked first**, at most **2 per run**, within a **180-second** start budget; a first fallback runs 15 minutes after scheduling, and opening or foregrounding the app queues a due-only catch-up. With 8 lists, every list is covered within 24 hours (typically every 6–12 hours). Discovery no longer checks watched lists. Settings → **Background checks → Run diagnostics** shows the watched-list cadence, last refresh and last result alongside the product job.
 
 When a background check finds new products, Qeemat posts one notification per list using that store's label — for example **“16 new Zara products”** / **“Women — Dresses: CONTRAST ZIP-UP SHORT DRESS +15 more”**. Tapping it opens the exact list, whether the app is warm, cold, or recovering with the task preserved after process death. Notifications require Android permission and are Android-only; WorkManager runs remain best effort under battery and vendor restrictions.
-
-<img width="300" alt="Background check diagnostics showing the watched-list cadence and last result" src="screenshots/07-background-checks.png" />
 
 ## One product, many stores — now on product detail
 
@@ -82,11 +80,11 @@ The same React Native component tree now runs as a **responsive web preview** wi
 
 This is **self-hosted only** — there is no public hosting, account or cloud backend. Android WorkManager, local notifications, share-sheet receiving, native WebView fallback, `amzn.eu` resolution and APK updates are not available on web; onboarding/Settings still show Android wording; WebView-dependent stores and BFL may fail honestly on web. Public hosting, rate limiting/access control and an iPad HTTPS install/offline smoke test are deferred to a later release.
 
-<img width="300" alt="Qeemat web app at desktop width in the self-hosted PWA build" src="screenshots/08-web.png" />
+<img width="300" alt="Qeemat web app at desktop width in the self-hosted PWA build" src="screenshots/07-web.png" />
 
 ## Reliability and platform fixes
 
-- **Brands For Less (experimental):** product and listing fetches now try Android Chrome/WebView first and fall back to HTTP when the WebView is unavailable; mobile WebView size controls parse; watched-list cards and checks work with the BFL filtered list. BFL stays hidden from the product supported-store UI/chips but is the 21st watched-list source.
+- **Brands For Less is now supported:** product and listing fetches try Android Chrome/WebView first and fall back to HTTP only when the WebView is unavailable; mobile WebView size controls parse; watched-list cards and checks work with the BFL filtered list. BFL now appears in the Add/Settings supported-store UI, tracking, search and watched lists (21 stores total). Android WebView is still required, some discovery categories can be slow or time out, and BFL is unavailable in the web preview.
 - **Amazon:** `amzn.eu` short links resolve through at most five HTTPS hops to the right Amazon marketplace, while Renewed/return offers normalize to checkable `/dp/` URLs and checkpoint interstitials become honest `blocked` results.
 - **Carrefour:** an explicit OutOfStock page without the tracked seller offer now records out-of-stock with the last known price instead of a parser failure; an InStock page with no offer still fails rather than guessing.
 - **Background prices:** due trackers rotate oldest-first, Daily trackers get a 10-minute grace so a run seconds before 24h does not skip a day, and the 3-hourly worker starts up to 10 due trackers within a 180-second budget. The 16 December pass confirmed the oldest due trackers were chosen.
@@ -103,7 +101,7 @@ This is **self-hosted only** — there is no public hosting, account or cloud ba
 - Watched lists: max 8; provider feeds read up to 2 pages, HTML storefronts/search the first returned page; background refresh and notifications are best effort. WorkManager scheduling and a due-only queued run were verified on device, not a multi-hour unattended cadence.
 - In-app watched-list baselines are sampled across six lists (Noon, Zara, Centrepoint, AYM, Decathlon, BFL); every store's examples have host-HTTP or Android-WebView parser verification, with representative fixtures.
 - Other-store matching and “cheaper/lowest” claims are conservative local inferences; unmatched or incomparable offers stay visible with their reason and no claim. They are not a guarantee that every retailer or variant is covered.
-- Brands For Less is experimental. Dark mode, TalkBack speech-quality parity and maintained iOS native support are not part of this release. Qeemat remains alpha.
+- Brands For Less requires Android WebView (plain HTTP is blocked), some discovery categories can be slow or time out, and it is unavailable in the web preview. Dark mode, TalkBack speech-quality parity and maintained iOS native support are not part of this release. Qeemat remains alpha.
 
 ## Validation
 
@@ -111,8 +109,8 @@ This is **self-hosted only** — there is no public hosting, account or cloud ba
 - `npm run lint` — 0 errors; one pre-existing inline-style warning in `App.tsx`.
 - `npm test -- --runInBand` — **115 suites, 1,253 passed, 1 skipped**.
 - `npm run web:test` — **9 passed** (service worker and allowlisted proxy); `npm run web:build` succeeded.
-- Android arm64 release build passed: APK is **versionName `0.7.0-alpha`, versionCode 6** (26,927,164 bytes / 25.7 MiB), V2-signed with the **same certificate as `v0.6.5-alpha`** (certificate SHA-256 digest matches), so it can update an existing install. APK SHA-256: `c7c065a6dbe4b7795b5989c21cfd6934ba03dd49b8752ef3b38ba3d4318cedc2`. The APK is built separately and not committed.
+- Android arm64 release build passed: APK is **versionName `0.7.0-alpha`, versionCode 6** (26,927,324 bytes / 25.7 MiB), V2-signed with the **same certificate as `v0.6.5-alpha`** (certificate SHA-256 digest matches), so it can update an existing install. APK SHA-256: `1919eb55bc8eb389dae19ec2f6ba4903c8ca2a4e0a186ce3aa5865587dd72fcc`. The APK is built separately and not committed.
 - **Device checks (Samsung SM-S928B, Android 17, 1440 × 3120, 16–17 December 2026):** 6 watched lists / 38 tracked items; **Check all** rechecked 38 prices then 6 lists with progress and finished “Checked 38 prices. Checked 6 lists with no errors. 46 new products found.”; watched-list notification deep links verified warm, cold and after process death; per-list **Notify me** toggled and persisted; Track from NEW, other-store prices, AYM search baseline (40 products across 2 API pages) and Decathlon Men's Footwear baseline (53 products via HTTP 429 → WebView JSON fallback) were exercised. Screenshots were captured from dev builds containing these changes; the version-bumped RC carries the same UI code.
-- Screenshots are 1440 × 3120 phone captures from the SM-S928B unless noted; `08-web.png` is a 1440 × 900 desktop capture from the self-hosted web build on 17 December 2026. Prices, counts and availability are examples from those moments and may have changed.
+- Screenshots are 1440 × 3120 phone captures from the SM-S928B unless noted; `07-web.png` is a 1440 × 900 desktop capture from the self-hosted web build on 17 December 2026. Prices, counts and availability are examples from those moments and may have changed.
 
 The APK for this release is attached separately as `qeemat-v0_7_0_alpha.apk`; the screenshots in this folder are the ones referenced above.

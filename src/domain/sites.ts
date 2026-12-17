@@ -213,8 +213,8 @@ export const SUPPORTED_SITES: SupportedSite[] = [
     displayName: 'Brands For Less UAE',
     shortName: 'BFL',
     hostnames: ['brandsforless.com', 'www.brandsforless.com'],
-    status: 'experimental',
-    notes: 'Next.js product pages with __NEXT_DATA__ SSR payloads and meta tags. Cloudflare protection blocks non-browser HTTP clients (TLS fingerprint mismatch). Parser implemented but fetch path blocked — see docs/bfl-integration.md.',
+    status: 'supported',
+    notes: 'Next.js product pages with __NEXT_DATA__ SSR payloads and meta tags. Cloudflare blocks non-browser HTTP clients, so product and listing fetches use Android WebView first; product add/recheck, size options and watched lists were verified on Android on 16 December 2026. Some discovery categories can be slow or time out, and the browser preview has no WebView fallback.',
     iconAsset: require('../../assets/site-icons/brands_for_less.png')
   },
   {
