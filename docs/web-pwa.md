@@ -107,7 +107,7 @@ server (or an equivalent Cloudflare Pages Function) and who can access it.
    - Allowlist retailer hostnames from `src/domain/sites.ts` (and update the
      allowlist via a normal code change); reject arbitrary URLs and redirects
      to non-allowlisted hosts.
-   - GET/HEAD only, no credentials/cookies, HTTP(S) only, no custom ports,
+   - GET/HEAD only, no credentials/cookies, HTTPS only, no custom ports,
      no private/loopback/link-local targets, redirect cap, 30-second timeout
      and response-size cap.
    - Return inert `text/plain` with `X-Content-Type-Options: nosniff` and a
