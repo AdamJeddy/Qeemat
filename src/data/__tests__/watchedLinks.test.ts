@@ -16,6 +16,7 @@ import {
   markWatchedLinksSeen,
   removeWatchedLink,
   restoreWatchedLinkProduct,
+  restoreWatchedLinkProductWithRecovery,
   saveWatchedLink,
   setWatchedLinkNotifications
 } from '../watchedLinks';
@@ -24,6 +25,7 @@ import {
   MAX_WATCHED_LINKS,
   WatchedLink,
   WatchedLinkProduct,
+  captureWatchedProductRemovalRecovery,
   isWatchedLinkUnread,
   watchedLinkUnreadCount
 } from '../../domain/watchedLinks';
@@ -539,4 +541,50 @@ test('persists the per-list new-product notification preference and defaults old
   await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([{ url: exampleUrl, createdAt: t09 }]));
   const [legacy] = await listWatchedLinks();
   expect(legacy.notifyNewProducts).toBeUndefined();
+});
+
+test('restores an immediate removal with its NEW state and timestamps, but never touches other lists', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const p2 = product('brands_for_less:2', 'Shoe two', { firstSeenAt: t12 });
+  const p3 = product('brands_for_less:3', 'Shoe three', { firstSeenAt: t12 });
+  const withNew: WatchedLink = {
+    ...first,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [p1.id, p2.id, p3.id],
+    products: [p1, p2, p3],
+    newProductIds: [p2.id, p3.id],
+    newDetectedAt: t12,
+    newAcknowledgedAt: t13,
+    ignoredProductIds: []
+  };
+  await saveWatchedLink(withNew);
+  await saveWatchedLink({
+    ...second,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [p1.id],
+    products: [p1],
+    newProductIds: []
+  });
+
+  const recovery = captureWatchedProductRemovalRecovery(withNew, p2.id);
+  const ignored = await ignoreWatchedLinkProduct(first.id, p2.id);
+  expect(ignored!.ignoredProductIds).toEqual([p2.id]);
+  expect(ignored!.newProductIds).toEqual([p3.id]);
+
+  const restored = await restoreWatchedLinkProductWithRecovery(first.id, recovery);
+  expect(restored).toBeDefined();
+  expect(restored!.ignoredProductIds).toEqual([]);
+  expect(restored!.newProductIds).toEqual([p2.id, p3.id]);
+  expect(restored!.newDetectedAt).toBe(t12);
+  expect(restored!.newAcknowledgedAt).toBe(t13);
+  expect(restored!.products).toEqual([p1, p2, p3]);
+  expect(await getWatchedLink(first.id)).toEqual(restored);
+  expect((await getWatchedLink(second.id))!.ignoredProductIds).toEqual([]);
+  expect((await getWatchedLink(second.id))!.newProductIds).toEqual([]);
+
+  await expect(restoreWatchedLinkProductWithRecovery('bfl-missing', recovery)).resolves.toBeUndefined();
 });

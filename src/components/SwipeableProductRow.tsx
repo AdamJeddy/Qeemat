@@ -35,10 +35,13 @@ export function isSwipeArmed(offset: number, direction: SwipeDirection): boolean
 }
 
 type SwipeableProductRowProps = {
-  productId: number;
+  productId: number | string;
   disabled?: boolean;
   checking?: boolean;
   recheckBlocked?: boolean;
+  recheckLabel?: string;
+  checkingLabel?: string;
+  blockedLabel?: string;
   onRecheck: () => void;
   onDelete: () => void;
   children: React.ReactNode;
@@ -55,6 +58,9 @@ export function SwipeableProductRow({
   disabled = false,
   checking = false,
   recheckBlocked = false,
+  recheckLabel: recheckLabelProp = 'Recheck',
+  checkingLabel = 'Checking…',
+  blockedLabel = 'Checking all…',
   onRecheck,
   onDelete,
   children
@@ -198,7 +204,7 @@ export function SwipeableProductRow({
   const animatedStyle = useMemo(() => ({ transform: [{ translateX }] }), [translateX]);
   const recheckArmed = armed && activeSide === 'right';
   const deleteArmed = armed && activeSide === 'left';
-  const recheckLabel = checking ? 'Checking…' : recheckBlocked ? 'Checking all…' : armed ? 'Release' : 'Recheck';
+  const recheckLabel = checking ? checkingLabel : recheckBlocked ? blockedLabel : armed ? 'Release' : recheckLabelProp;
   const deleteLabel = armed ? 'Release' : 'Remove';
 
   return (

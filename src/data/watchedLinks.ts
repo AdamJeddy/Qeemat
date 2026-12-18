@@ -11,7 +11,9 @@ import {
   ignoreWatchedLinkProduct as ignoreProductInLink,
   isWatchedLinkUnread,
   normalizeWatchedLinkUrl,
+  restoreWatchedProductWithRecovery,
   restoreWatchedLinkProduct as restoreProductInLink,
+  WatchedProductRemovalRecovery,
   watchedLinkId
 } from '../domain/watchedLinks';
 import type { SiteKey } from '../domain/types';
@@ -265,6 +267,21 @@ export async function restoreWatchedLinkProduct(linkId: string, productId: strin
     const index = links.findIndex((link) => link.id === linkId);
     if (index < 0) { return undefined; }
     const updated = restoreProductInLink(links[index], productId);
+    links[index] = updated;
+    await writeAll(links);
+    return updated;
+  });
+}
+
+export async function restoreWatchedLinkProductWithRecovery(
+  linkId: string,
+  recovery: WatchedProductRemovalRecovery
+): Promise<WatchedLink | undefined> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === linkId);
+    if (index < 0) { return undefined; }
+    const updated = restoreWatchedProductWithRecovery(links[index], recovery);
     links[index] = updated;
     await writeAll(links);
     return updated;

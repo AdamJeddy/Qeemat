@@ -875,6 +875,56 @@ export function restoreWatchedLinkProduct(link: WatchedLink, productId: string):
   };
 }
 
+export type WatchedProductRemovalRecovery = {
+  productId: string;
+  wasNew: boolean;
+  newProductIndex: number;
+  newDetectedAt?: string;
+  newAcknowledgedAt?: string;
+};
+
+/** Snapshot the visibility and NEW state removed by an immediate undoable ignore. */
+export function captureWatchedProductRemovalRecovery(
+  link: Pick<WatchedLink, 'newProductIds' | 'newDetectedAt' | 'newAcknowledgedAt'>,
+  productId: string
+): WatchedProductRemovalRecovery {
+  const newProductIndex = link.newProductIds.indexOf(productId);
+  return {
+    productId,
+    wasNew: newProductIndex >= 0,
+    newProductIndex,
+    newDetectedAt: link.newDetectedAt,
+    newAcknowledgedAt: link.newAcknowledgedAt
+  };
+}
+
+/**
+ * Undo an immediate removal. Unlike the "Restore removed products" row, an
+ * Undo puts the product back in the New section and restores the NEW
+ * timestamps when no newer discoveries exist. Current discoveries made while
+ * the product was hidden are preserved.
+ */
+export function restoreWatchedProductWithRecovery(
+  link: WatchedLink,
+  recovery: WatchedProductRemovalRecovery
+): WatchedLink {
+  const ignoredProductIds = (link.ignoredProductIds ?? []).filter((id) => id !== recovery.productId);
+  if (!recovery.wasNew) {
+    return { ...link, ignoredProductIds };
+  }
+  const hadNewItems = link.newProductIds.length > 0;
+  const newProductIds = link.newProductIds.filter((id) => id !== recovery.productId);
+  const insertionIndex = Math.max(0, Math.min(recovery.newProductIndex, newProductIds.length));
+  newProductIds.splice(insertionIndex, 0, recovery.productId);
+  return {
+    ...link,
+    ignoredProductIds,
+    newProductIds,
+    newDetectedAt: hadNewItems ? link.newDetectedAt : recovery.newDetectedAt,
+    newAcknowledgedAt: hadNewItems ? link.newAcknowledgedAt : recovery.newAcknowledgedAt
+  };
+}
+
 function priceValue(priceMinor: number | undefined): number | undefined {
   return typeof priceMinor === 'number' && Number.isFinite(priceMinor) ? priceMinor : undefined;
 }

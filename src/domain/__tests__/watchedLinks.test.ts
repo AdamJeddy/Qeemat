@@ -6,6 +6,7 @@ import {
   WatchedProductSort,
   acknowledgeWatchedLink,
   applyWatchedLinkCheck,
+  captureWatchedProductRemovalRecovery,
   getWatchedListSource,
   ignoreWatchedLinkProduct,
   isWatchedLinkUnread,
@@ -16,6 +17,7 @@ import {
   orderedWatchedLinkProducts,
   parseWatchedLinkHtml,
   restoreWatchedLinkProduct,
+  restoreWatchedProductWithRecovery,
   sortWatchedLinkProducts,
   sortWatchedListsForDisplay,
   totalNewWatchedProducts,
@@ -599,6 +601,74 @@ describe('ignored watched products', () => {
     expect(restored.knownProductIds).toEqual([p1.id, p2.id, p3.id]);
     expect(orderedWatchedLinkProducts(restored).map((entry) => entry.id)).toEqual([p3.id, p2.id, p1.id]);
     expect(restored.products.find((entry) => entry.id === p2.id)?.firstSeenAt).toBe(t12);
+  });
+
+  it('captures and restores the NEW state for an immediate undoable removal', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const checked = applyWatchedLinkCheck(baseline, [p1, p2, p3], t12).link;
+    const acknowledged = acknowledgeWatchedLink(checked, t13);
+    const recoveryP2 = captureWatchedProductRemovalRecovery(acknowledged, p2.id);
+    const recoveryP3 = captureWatchedProductRemovalRecovery(acknowledged, p3.id);
+    expect(recoveryP2).toEqual({ productId: p2.id, wasNew: true, newProductIndex: 0, newDetectedAt: t12, newAcknowledgedAt: t13 });
+
+    const ignoredP2 = ignoreWatchedLinkProduct(acknowledged, p2.id);
+    const ignoredBoth = ignoreWatchedLinkProduct(ignoredP2, p3.id);
+    expect(ignoredBoth.newProductIds).toEqual([]);
+    expect(ignoredBoth.newDetectedAt).toBeUndefined();
+    expect(ignoredBoth.newAcknowledgedAt).toBeUndefined();
+
+    const restoredP2 = restoreWatchedProductWithRecovery(ignoredBoth, recoveryP2);
+    expect(restoredP2.ignoredProductIds).toEqual([p3.id]);
+    expect(restoredP2.newProductIds).toEqual([p2.id]);
+    expect(restoredP2.newDetectedAt).toBe(t12);
+    expect(restoredP2.newAcknowledgedAt).toBe(t13);
+    expect(watchedLinkUnreadCount(restoredP2)).toBe(0);
+
+    const restoredBoth = restoreWatchedProductWithRecovery(restoredP2, recoveryP3);
+    expect(restoredBoth.ignoredProductIds).toEqual([]);
+    expect(restoredBoth.newProductIds).toEqual([p2.id, p3.id]);
+    expect(restoredBoth.newDetectedAt).toBe(t12);
+    expect(restoredBoth.newAcknowledgedAt).toBe(t13);
+    expect(visibleWatchedLinkProducts(restoredBoth).map((entry) => entry.id)).toEqual([p2.id, p3.id, p1.id]);
+  });
+
+  it('keeps newer discoveries and acknowledgement state when undoing a removal later', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const checked = applyWatchedLinkCheck(baseline, [p1, p2], t12).link;
+    const acknowledged = acknowledgeWatchedLink(checked, t13);
+    const recovery = captureWatchedProductRemovalRecovery(acknowledged, p2.id);
+    const ignored = ignoreWatchedLinkProduct(acknowledged, p2.id);
+    const later = {
+      ...ignored,
+      newProductIds: [p4.id],
+      newDetectedAt: t16,
+      newAcknowledgedAt: undefined
+    };
+    const restored = restoreWatchedProductWithRecovery(later, recovery);
+    expect(restored.newProductIds).toEqual([p2.id, p4.id]);
+    expect(restored.newDetectedAt).toBe(t16);
+    expect(restored.newAcknowledgedAt).toBeUndefined();
+    expect(watchedLinkUnreadCount(restored)).toBe(2);
+
+    const laterAcknowledged = { ...later, newAcknowledgedAt: t16 };
+    const restoredAcknowledged = restoreWatchedProductWithRecovery(laterAcknowledged, recovery);
+    expect(restoredAcknowledged.newProductIds).toEqual([p2.id, p4.id]);
+    expect(restoredAcknowledged.newDetectedAt).toBe(t16);
+    expect(restoredAcknowledged.newAcknowledgedAt).toBe(t16);
+  });
+
+  it('does not invent NEW state when undoing removal of an earlier product', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1, p2], t10).link;
+    const checked = applyWatchedLinkCheck(baseline, [p1, p2, p3], t12).link;
+    const recovery = captureWatchedProductRemovalRecovery(checked, p1.id);
+    expect(recovery.wasNew).toBe(false);
+    expect(recovery.newProductIndex).toBe(-1);
+    const ignored = ignoreWatchedLinkProduct(checked, p1.id);
+    const restored = restoreWatchedProductWithRecovery(ignored, recovery);
+    expect(restored.ignoredProductIds).toEqual([]);
+    expect(restored.newProductIds).toEqual(checked.newProductIds);
+    expect(restored.newDetectedAt).toBe(checked.newDetectedAt);
+    expect(restored.newAcknowledgedAt).toBe(checked.newAcknowledgedAt);
   });
 });
 

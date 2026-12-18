@@ -216,4 +216,21 @@ describe('SwipeableProductRow', () => {
     act(() => { config.onPanResponderRelease?.(event, gesture(-SWIPE_ARM_DISTANCE)); });
     expect(onDelete).not.toHaveBeenCalled();
   });
+
+  it('supports custom recheck labels for watched-list rows and string product ids', () => {
+    const { config, tree, onRecheck } = setup({
+      productId: 'sku-42',
+      recheckLabel: 'Check list',
+      checkingLabel: 'Checking list…',
+      blockedLabel: 'Checking list…'
+    });
+    expect(tree.root.findAllByProps({ testID: 'watchlist-swipe-row-sku-42' }).length).toBeGreaterThan(0);
+    start(config, 20);
+    move(config, 40);
+    expect(textOf(tree)).toContain('Check list');
+    move(config, SWIPE_ARM_DISTANCE);
+    expect(textOf(tree)).toContain('Release');
+    act(() => { config.onPanResponderRelease?.(event, gesture(SWIPE_ARM_DISTANCE)); });
+    expect(onRecheck).toHaveBeenCalledTimes(1);
+  });
 });
