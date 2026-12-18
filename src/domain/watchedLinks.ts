@@ -395,6 +395,13 @@ export function watchedLinkLabel(normalizedUrl: string): string {
 
 const PRODUCT_LINK_MESSAGE = 'That is a product link. Paste a category, search or filtered listing link, or track it as a product instead.';
 
+function unsupportedListingMessage(source: WatchedListSource, unsupportedQuery = false): string {
+  if (unsupportedQuery) {
+    return `That listing link from ${source.displayName} includes filters, sorting or pagination Qeemat can't reproduce. Paste a plain category, brand, sale, search or listing link — for example ${source.exampleUrl}.`;
+  }
+  return `That page isn't a category, brand, sale, search or other product listing Qeemat can watch. Paste a category, brand, sale, search or listing link from ${source.displayName} — for example ${source.exampleUrl}.`;
+}
+
 /**
  * Validate and normalize a store listing or search link. Filters are preserved;
  * only tracking parameters and fragments are removed. BFL keeps its historical
@@ -451,10 +458,13 @@ export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
     if (bfl) {
       return { ok: false, message: 'Paste a BFL new-arrivals or category link with filters.' };
     }
-    return { ok: false, message: `Paste a ${source.displayName} category, brand, sale, search or listing link.` };
+    return { ok: false, message: unsupportedListingMessage(source, source.listingPath.test(pathname) && Boolean(search)) };
   }
 
-  const normalizedUrl = `https://${source.host}${pathname}${search ? `?${search}` : ''}`;
+  const rawNormalizedUrl = `https://${source.host}${pathname}${search ? `?${search}` : ''}`;
+  const normalizedUrl = !searchQuery && source.canonicalListingUrl
+    ? source.canonicalListingUrl(rawNormalizedUrl)
+    : rawNormalizedUrl;
   const label = bfl
     ? watchedLinkLabel(normalizedUrl)
     : watchedListLabelFor(source, normalizedUrl, searchQuery);
