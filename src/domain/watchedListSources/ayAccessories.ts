@@ -84,11 +84,13 @@ const source: WatchedListSource = {
     const search = queryParam(query, 's') ?? queryParam(query, 'search');
     const postType = queryParam(query, 'post_type');
     if (path === '' && search && (!postType || postType === 'product')) {
-      return `${STORE_API}?per_page=20&search=${encodeURIComponent(search)}`;
+      return `${STORE_API}?per_page=100&search=${encodeURIComponent(search)}`;
     }
     throw new Error('Unsupported Al Yousuf Accessories listing link');
   },
-  pagination: { maxPages: 2 },
+  // WooCommerce's per_page ceiling is 100. Search accepted 100/page too, which
+  // takes the helmet search from 40 to 196 parsed products across two pages.
+  pagination: { maxPages: 2, search: true },
   examples: [
     { kind: 'category', label: 'Helmets', url: 'https://ay-accessories.com/product-category/on-road/helmets/' },
     { kind: 'sale', label: 'Big Deals', url: 'https://ay-accessories.com/product-category/big-deals/' },

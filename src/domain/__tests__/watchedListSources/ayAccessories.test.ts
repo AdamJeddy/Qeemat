@@ -127,7 +127,7 @@ describe('Al Yousuf Accessories watched-list source', () => {
     for (const example of ayAccessories.examples) {
       if (example.kind === 'search') {
         // Defensive support only; the shared search path resolves AY search before fetchUrl.
-        expect(resolve(example.url)).toBe(`${STORE_API}?per_page=20&search=helmet`);
+        expect(resolve(example.url)).toBe(`${STORE_API}?per_page=100&search=helmet`);
         continue;
       }
       const requestUrl = resolve(example.url);
@@ -137,10 +137,10 @@ describe('Al Yousuf Accessories watched-list source', () => {
   });
 
   it('resolves a clean search URL to the Store API search feed when fetchUrl is called directly', () => {
-    expect(resolve('https://ay-accessories.com/?s=helmet&post_type=product')).toBe(`${STORE_API}?per_page=20&search=helmet`);
-    expect(resolve('https://ay-accessories.com/?post_type=product&s=helmet')).toBe(`${STORE_API}?per_page=20&search=helmet`);
-    expect(resolve('https://ay-accessories.com/?s=riding+boots&post_type=product')).toBe(`${STORE_API}?per_page=20&search=riding%20boots`);
-    expect(resolve('https://ay-accessories.com/?s=riding%20boots&post_type=product')).toBe(`${STORE_API}?per_page=20&search=riding%20boots`);
+    expect(resolve('https://ay-accessories.com/?s=helmet&post_type=product')).toBe(`${STORE_API}?per_page=100&search=helmet`);
+    expect(resolve('https://ay-accessories.com/?post_type=product&s=helmet')).toBe(`${STORE_API}?per_page=100&search=helmet`);
+    expect(resolve('https://ay-accessories.com/?s=riding+boots&post_type=product')).toBe(`${STORE_API}?per_page=100&search=riding%20boots`);
+    expect(resolve('https://ay-accessories.com/?s=riding%20boots&post_type=product')).toBe(`${STORE_API}?per_page=100&search=riding%20boots`);
   });
 
   it('refuses to fetch the Store API for filtered, paginated, product or unknown URLs', () => {

@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Zara UAE storefront. Listing pages answer plain HTTP with an Akamai
@@ -28,6 +29,12 @@ const source: WatchedListSource = {
   listingPath: /^\/ae\/en\/[a-z0-9][a-z0-9-]*-l\d+\.html(?:\?[^#]*)?$/,
   // /ae/en/<product-slug>-p<id>.html (colour/size selections live in the query)
   productPath: /^\/ae\/en\/[a-z0-9][a-z0-9-]*-p\d+\.html$/,
+  pagination: {
+    maxPages: 3,
+    // Listing pagination verified live; Zara search paging was not verified.
+    search: false,
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['page']) : replaceWatchedListQueryParams(url, [['page', page]])
+  },
   examples: [
     { kind: 'category', label: 'Women — Dresses', url: 'https://www.zara.com/ae/en/woman-dresses-l1066.html' },
     { kind: 'new_arrivals', label: 'Men — New In', url: 'https://www.zara.com/ae/en/man-new-in-l711.html?v1=2627676' },

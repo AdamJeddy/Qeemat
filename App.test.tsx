@@ -45,7 +45,7 @@ jest.mock('./src/domain/watchedLinksChecker', () => ({
   hasDueWatchedListChecks: jest.fn()
 }));
 
-import { AddListScreen, AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen, WatchedListDetailScreen } from './App';
+import { AddListScreen, AddScreen, buildProductShareMessage, DetailScreen, getTrackedProductLink, OpportunityScreen, rotateDiscoveryProducts, sameTrackedProducts, TabsScreen, WatchedListDetailScreen, WatchedProductDetailScreen } from './App';
 import { AppText } from './src/components/AppText';
 import { DiscoveryFilterChip } from './src/components/Discovery';
 import { SearchCompareSheet } from './src/components/SearchCompareSheet';
@@ -67,6 +67,7 @@ import { saveDiscoveryFeedSnapshot } from './src/data/discoveryFeedSnapshot';
 import { getDiscoveryWatch } from './src/data/discoveryWatch';
 import { addWatchedLink, listWatchedLinks, markWatchedLinkSeen, saveWatchedLink } from './src/data/watchedLinks';
 import { getWatchedListViewMode, saveWatchedListViewMode } from './src/data/watchedListView';
+import { getWatchedProductHistory, recordWatchedProductHistory } from './src/data/watchedProductHistory';
 import { createTrackedProduct, deleteAllLocalData, getTrackedProduct, recordSuccessfulCheck } from './src/data/database';
 import type { DeletedTrackedProduct } from './src/data/database';
 import { isDiscoveryForegroundActive } from './src/domain/discoveryForeground';
@@ -2853,6 +2854,9 @@ describe('Watchlist watched lists', () => {
   const flush = async () => {
     await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
   };
+  const settle = async () => {
+    for (let index = 0; index < 5; index += 1) { await flush(); }
+  };
   const textOf = (tree: renderer.ReactTestRenderer) =>
     tree.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
 
@@ -3714,7 +3718,7 @@ describe('Watchlist watched lists', () => {
       await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
       await flush();
       const findLink = (title: string) => tree!.root.findAll((node) =>
-        node.props.accessibilityRole === 'link' &&
+        node.props.accessibilityRole === 'button' &&
         typeof node.props.accessibilityLabel === 'string' &&
         node.props.accessibilityLabel.startsWith(title) &&
         typeof node.props.onAccessibilityAction === 'function'
@@ -3973,13 +3977,14 @@ describe('Watchlist watched lists', () => {
       expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: oldProduct.url, autoParse: true, returnTab: 'watchlist' });
 
       const oldCardLink = tree!.root.findAll((node) =>
-        node.props.accessibilityRole === 'link' &&
+        node.props.accessibilityRole === 'button' &&
         typeof node.props.accessibilityLabel === 'string' &&
         node.props.accessibilityLabel.startsWith('Shoe old grid') &&
         typeof node.props.onPress === 'function'
       )[0];
+      expect(oldCardLink).toBeDefined();
       act(() => oldCardLink.props.onPress());
-      expect(openUrl).toHaveBeenCalledWith(oldProduct.url);
+      expect(navigate).toHaveBeenCalledWith({ name: 'watchedProduct', linkId: added.link.id, productId: oldProduct.id });
 
       const moreOld = tree!.root.findAll((node) => node.props.testID === `watched-more-${oldProduct.id}` && typeof node.props.onPress === 'function')[0];
       act(() => moreOld.props.onPress());
@@ -4321,6 +4326,321 @@ describe('Watchlist watched lists', () => {
       expect(tree!.root.findAllByType(SwipeableProductRow).map((node) => node.props.productId).sort()).toEqual([firstProduct.id, secondProduct.id].sort());
     } finally {
       restoreAllSpy.mockRestore();
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('opens a watched product page from a row and shows snapshot, list-check history and opt-in Track', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const oldProduct = watchedProduct('701', 'Shoe page old', { firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    const newProduct = watchedProduct('702', 'Shoe page new', { firstSeenAt: '2026-12-16T10:00:00.000Z' });
+    const savedLink = {
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [oldProduct.id, newProduct.id],
+      products: [oldProduct, newProduct],
+      newProductIds: [newProduct.id],
+      newDetectedAt: '2026-12-16T10:00:00.000Z',
+      ignoredProductIds: []
+    };
+    await saveWatchedLink(savedLink);
+    await recordWatchedProductHistory(added.link.id, [oldProduct, newProduct], '2026-12-16T10:00:00.000Z');
+    const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      const row = tree!.root.findAll((node) =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.accessibilityLabel === 'string' &&
+        node.props.accessibilityLabel.startsWith('New: Shoe page new') &&
+        typeof node.props.onPress === 'function'
+      )[0];
+      expect(row).toBeDefined();
+      act(() => row.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'watchedProduct', linkId: added.link.id, productId: newProduct.id });
+      expect(openUrl).not.toHaveBeenCalled();
+
+      await act(async () => tree?.unmount());
+      tree = undefined;
+      navigate.mockClear();
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId={added.link.id} productId={newProduct.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-screen' }).length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByProps({ testID: 'watched-new-pill' }).length).toBeGreaterThan(0);
+      expect(textOf(tree!)).toContain('Shoe page new');
+      expect(textOf(tree!)).toContain('Puma');
+      expect(textOf(tree!)).toContain('Price from watched list');
+      expect(textOf(tree!)).toContain('AED 159');
+      expect(textOf(tree!)).toContain('From “');
+      expect(textOf(tree!)).toContain('List checked');
+      expect(textOf(tree!)).toContain('First seen');
+      expect(textOf(tree!)).toContain('Recorded from a watched-list check');
+      expect(textOf(tree!)).toContain('1 recorded price');
+      expect(textOf(tree!)).toContain('Lowest price');
+      expect(textOf(tree!)).toContain('Track price');
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-tracked-card' })).toHaveLength(0);
+      const findProductImage = () => tree!.root.findAllByType(Image).find((node) => node.props.resizeMode === 'contain' && typeof node.props.onError === 'function');
+      expect(findProductImage()).toBeDefined();
+      act(() => findProductImage()!.props.onError());
+      expect(findProductImage()).toBeUndefined();
+
+      const trackButton = tree!.root.findAll((node) => node.props.label === 'Track price' && typeof node.props.onPress === 'function')[0];
+      expect(trackButton).toBeDefined();
+      act(() => trackButton.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: newProduct.url, autoParse: true, returnTab: 'watchlist' });
+      navigate.mockClear();
+
+      const openButtons = tree!.root.findAll((node) => node.props.label === 'Open in store' && typeof node.props.onPress === 'function');
+      expect(openButtons.length).toBeGreaterThan(0);
+      act(() => openButtons[0].props.onPress());
+      expect(openUrl).toHaveBeenCalledWith(newProduct.url);
+
+      const updatedNew = { ...newProduct, priceMinor: 14900, imageUrl: 'https://f.bflcdn.com/702-updated.jpg' };
+      const updatedLink = {
+        ...savedLink,
+        lastCheckedAt: '2026-12-16T12:00:00.000Z',
+        lastSuccessAt: '2026-12-16T12:00:00.000Z',
+        products: [oldProduct, updatedNew],
+        newProductIds: [],
+        newDetectedAt: undefined,
+        newAcknowledgedAt: undefined
+      };
+      mockCheckWatchedLinkNow.mockImplementation(async () => {
+        await saveWatchedLink(updatedLink);
+        await recordWatchedProductHistory(added.link.id, updatedLink.products, updatedLink.lastCheckedAt);
+        return { ok: true, link: updatedLink, products: updatedLink.products, newProducts: [], firstCheck: false, notified: false };
+      });
+      const checkButton = tree!.root.findAll((node) => node.props.label === 'Check list now' && typeof node.props.onPress === 'function')[0];
+      expect(checkButton).toBeDefined();
+      await act(async () => {
+        await checkButton.props.onPress();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      await settle();
+      expect(mockCheckWatchedLinkNow).toHaveBeenCalledWith(added.link.id);
+      expect(textOf(tree!)).toContain('No new products. 2 products are currently listed.');
+      expect(textOf(tree!)).toContain('AED 149');
+      expect(textOf(tree!)).toContain('lower');
+      expect(textOf(tree!)).toContain('2 recorded prices');
+      expect(tree!.root.findAllByProps({ testID: 'watched-new-pill' })).toHaveLength(0);
+      // A successful check with a fresh image URL clears the old ImageOff fallback.
+      expect(findProductImage()).toBeDefined();
+      expect((await getWatchedProductHistory(added.link.id))[newProduct.id].map((point) => point.priceMinor)).toEqual([15900, 14900]);
+    } finally {
+      openUrl.mockRestore();
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('shows tracked status with View tracked product when the watched product is already tracked', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const product = watchedProduct('711', 'Shoe tracked match', {
+      url: 'https://www.brandsforless.com/en-ae/711/p/',
+      firstSeenAt: '2026-12-10T10:00:00.000Z'
+    });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: []
+    });
+    const trackedId = await createTrackedProduct({
+      sourceUrl: product.url,
+      checkPreference: 'daily',
+      alertMode: 'price_drop',
+      parsed: {
+        siteKey: 'brands_for_less',
+        canonicalUrl: product.url,
+        title: 'Shoe tracked match',
+        priceMinor: 14900,
+        currency: 'AED',
+        availability: 'in_stock'
+      }
+    });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId={added.link.id} productId={product.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-tracked-card' }).length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-track-card' })).toHaveLength(0);
+      expect(textOf(tree!)).toContain('Tracked individually');
+      expect(textOf(tree!)).toContain('Tracked separately at');
+      expect(textOf(tree!)).toContain('View tracked product');
+      expect(textOf(tree!)).not.toContain('Track this product’s price');
+      const viewButton = tree!.root.findAll((node) => node.props.label === 'View tracked product' && typeof node.props.onPress === 'function')[0];
+      expect(viewButton).toBeDefined();
+      act(() => viewButton.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'detail', id: trackedId });
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('shows a missing state when a watched product is hidden or no longer in the snapshot', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const product = watchedProduct('721', 'Shoe hidden product', { firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: [],
+      ignoredProductIds: [product.id]
+    });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId={added.link.id} productId={product.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-missing' }).length).toBeGreaterThan(0);
+      expect(textOf(tree!)).toContain('This product is no longer in the watched list');
+      expect(textOf(tree!)).toContain('It is hidden from this list');
+      await act(async () => tree?.unmount());
+      tree = undefined;
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId={added.link.id} productId="brands_for_less:missing" navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-missing' }).length).toBeGreaterThan(0);
+      expect(textOf(tree!)).toContain('The latest list snapshot no longer includes it.');
+      const backButton = tree!.root.findAll((node) => node.props.label === 'Back to watched list' && typeof node.props.onPress === 'function')[0];
+      expect(backButton).toBeDefined();
+      act(() => backButton.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'watchedList', id: added.link.id });
+      await act(async () => tree?.unmount());
+      tree = undefined;
+      navigate.mockClear();
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId="removed-list-id" productId={product.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(tree!.root.findAllByProps({ testID: 'watched-product-missing-list' }).length).toBeGreaterThan(0);
+      expect(textOf(tree!)).toContain('This watched list no longer exists');
+      const watchlistButton = tree!.root.findAll((node) => node.props.label === 'Back to Watchlist' && typeof node.props.onPress === 'function')[0];
+      expect(watchlistButton).toBeDefined();
+      act(() => watchlistButton.props.onPress());
+      expect(navigate).toHaveBeenCalledWith({ name: 'tabs', tab: 'watchlist' });
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('shows the verified scan depth and truncation hint from the last check', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const product = watchedProduct('731', 'Shoe scanned page', { firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: [],
+      scanPages: 3,
+      scanTruncated: true
+    });
+    const navigate = jest.fn();
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={navigate} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(tree!.root.findAllByProps({ testID: 'watched-scan-info' }).length).toBeGreaterThan(0);
+      expect(textOf(tree!)).toContain('Scanned 3 pages · more may be available');
+      expect(textOf(tree!)).toContain('Qeemat scanned 3 pages on the last check; more products may be available. Scan depth is capped at 150 products.');
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('labels a failed attempt honestly and qualifies the last successful scan metadata', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const product = watchedProduct('741', 'Shoe failed attempt', { firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T12:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      lastError: 'Could not read page 2 of this BFL listing. Try again later.',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: [],
+      scanPages: 3,
+      scanTruncated: true
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(textOf(tree!)).toContain('Last attempt');
+      expect(textOf(tree!)).not.toContain('Checked Just now');
+      expect(textOf(tree!)).toContain('Last successful scan 3 pages · more may be available');
+      expect(textOf(tree!)).toContain('The last successful scan read 3 pages; more products may be available. The latest check failed, so the previous snapshot is kept.');
+      expect(textOf(tree!)).not.toContain('Qeemat scanned 3 pages on the last check');
+      expect(textOf(tree!)).toContain('Last successful check:');
+      await act(async () => tree?.unmount());
+      tree = undefined;
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId={added.link.id} productId={product.id} navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(textOf(tree!)).toContain('Last attempt');
+      expect(textOf(tree!)).toContain('Last successful check');
+      expect(textOf(tree!)).not.toContain('List checked');
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('keeps watched-product insights and chart to the current currency after a currency switch', async () => {
+    const added = await addWatchedLink(watchedUrl);
+    if (!added.ok) { throw new Error(added.message); }
+    const product = watchedProduct('751', 'Shoe currency switch', { priceMinor: 10000, currency: 'AED', firstSeenAt: '2026-12-10T10:00:00.000Z' });
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T12:00:00.000Z',
+      lastSuccessAt: '2026-12-16T12:00:00.000Z',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: []
+    });
+    await recordWatchedProductHistory(added.link.id, [product], '2026-12-16T10:00:00.000Z');
+    await recordWatchedProductHistory(added.link.id, [{ ...product, currency: 'USD' }], '2026-12-16T12:00:00.000Z');
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedProductDetailScreen linkId={added.link.id} productId={product.id} navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(textOf(tree!)).toContain('1 recorded price');
+      expect(textOf(tree!)).toContain('AED 100');
+      expect(textOf(tree!)).not.toContain('2 recorded prices');
+      expect(textOf(tree!)).toContain('1 observation in another currency is kept separately and not mixed into these insights.');
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
+  it('keeps first-page wording for a legacy search link whose source paginates other URL kinds', async () => {
+    const added = await addWatchedLink('https://www.nike.ae/en/search?q=shoes');
+    if (!added.ok) { throw new Error(added.message); }
+    const product = { ...watchedProduct('761', 'Nike search shoe'), id: 'nike_uae:search-test', url: 'https://www.nike.ae/en/search-shoe/NK123456-001.html' };
+    await saveWatchedLink({
+      ...added.link,
+      lastCheckedAt: '2026-12-16T10:00:00.000Z',
+      lastSuccessAt: '2026-12-16T10:00:00.000Z',
+      knownProductIds: [product.id],
+      products: [product],
+      newProductIds: []
+    });
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<WatchedListDetailScreen linkId={added.link.id} navigate={jest.fn()} />); await new Promise<void>((resolve) => setImmediate(resolve)); });
+      await settle();
+      expect(textOf(tree!)).toContain('is read from its first page only; Qeemat does not follow pagination for this link.');
+      expect(textOf(tree!)).not.toContain('supports verified pagination');
+    } finally {
       await act(async () => tree?.unmount());
     }
   });

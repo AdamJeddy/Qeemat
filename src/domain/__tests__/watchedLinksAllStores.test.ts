@@ -106,7 +106,12 @@ describe('watched-list store registry', () => {
             expect(requestUrl).not.toBe(validation.url);
             expect(existsApiRequest(source.siteKey, requestUrl)).toBe(true);
           } else {
-            expect(requestUrl).toBe(validation.url);
+            // Verified HTML page builders may force a page-size window on page 1
+            // (for example Nike/Adidas start=0&sz=48); the path must stay the same.
+            expect(requestUrl.split('?')[0]).toBe(validation.url.split('?')[0]);
+            if (!source.pagination?.pageUrl) {
+              expect(requestUrl).toBe(validation.url);
+            }
           }
         }
       }
@@ -151,7 +156,7 @@ describe('multi-store watched link normalization', () => {
     expect(first.ok && second.ok && first.id).toBe(second.ok ? second.id : undefined);
     if (!first.ok) { throw new Error(first.message); }
     expect(first.url).toBe('https://ay-accessories.com/?post_type=product&s=helmet');
-    expect(watchedListRequestUrl(first.url, 'ay_accessories')).toBe('https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=20&search=helmet');
+    expect(watchedListRequestUrl(first.url, 'ay_accessories')).toBe('https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&search=helmet');
 
     const ay = linkFor('https://ay-accessories.com/product-category/on-road/helmets/');
     expect(watchedListRequestUrl(ay.url, ay.siteKey)).toBe('https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&category=helmets');
@@ -263,7 +268,8 @@ describe('watched-list checker across fetch modes', () => {
       notifier: jest.fn().mockResolvedValue(true)
     });
     expect(result.ok).toBe(true);
-    expect(mockWebView).toHaveBeenCalledWith('https://www.adidas.ae/en/men-shoes');
+    expect(mockWebView).toHaveBeenCalledWith('https://www.adidas.ae/en/men-shoes?start=0&sz=48');
+    expect(mockWebView).toHaveBeenCalledWith('https://www.adidas.ae/en/men-shoes?start=48&sz=48');
     expect(saves[0].products).toHaveLength(6);
     expect(saves[0].products[0].firstSeenAt).toBe(t10);
   });

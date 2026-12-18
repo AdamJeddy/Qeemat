@@ -13,7 +13,7 @@ export { WATCHED_LIST_SOURCES } from './watchedListSources';
 export type { WatchedListExample, WatchedListExampleKind, WatchedListSource } from './watchedListSources';
 
 export const MAX_WATCHED_LINKS = 8;
-/** Up to two provider-feed pages (2 × 100) can be merged for watched lists. */
+/** Storage/parser ceiling for one watched snapshot (scan cap is 150, see checker). */
 export const MAX_WATCHED_LINK_PRODUCTS = 240;
 export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
 export const DEFAULT_WATCHED_LIST_SITE_KEY: SiteKey = 'brands_for_less';
@@ -66,6 +66,10 @@ export type WatchedLink = {
    * Activity events but skips the local system notification.
    */
   notifyNewProducts?: boolean;
+  /** Pages that contributed products in the latest successful scan (1 when first-page only). */
+  scanPages?: number;
+  /** True when the latest successful scan stopped at a page/item cap; more products may be available. */
+  scanTruncated?: boolean;
 };
 
 export type WatchedLinkValidation =
@@ -478,30 +482,34 @@ export function watchedListSearchQueryForUrl(normalizedUrl: string, siteKey?: Si
 }
 
 /**
- * URL requested by the checker. API listings resolve to their provider
- * endpoint; searches stay on the storefront HTML except AY, whose storefront
- * search is resolved to its WooCommerce Store API search feed.
+ * URL requested by the checker. Verified paginated sources build their own
+ * page URL (page/p/currentPage/start+sz/fh_start_index); API listings resolve
+ * to their provider endpoint; other searches stay on the storefront HTML
+ * except AY, whose storefront search is resolved to its WooCommerce Store API
+ * search feed.
  */
 export function watchedListRequestUrl(normalizedUrl: string, siteKey: SiteKey, page = 1): string {
   const source = getWatchedListSource(siteKey);
   if (!source) {
     return normalizedUrl;
   }
+  const requestedPage = Math.max(1, Math.floor(page));
+  if (source.pagination?.pageUrl) {
+    return source.pagination.pageUrl(normalizedUrl, requestedPage);
+  }
   const parsed = parseLink(normalizedUrl);
   const searchQuery = parsed ? watchedSearchQuery(parsed, source) : undefined;
   const base = searchQuery
     ? (source.siteKey === 'ay_accessories'
-      ? `https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=20&search=${encodeURIComponent(searchQuery)}`
+      ? `https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&search=${encodeURIComponent(searchQuery)}`
       : normalizedUrl)
     : source.fetchMode === 'api' && source.fetchUrl ? source.fetchUrl(normalizedUrl) : normalizedUrl;
   // Provider feeds (Shopify products.json, Woo Store API) accept `page=N`.
-  // Storefront HTML searches are not paginated here; their parser reads the
-  // returned page only.
-  const paginatedApi = source.fetchMode === 'api' && base !== normalizedUrl && !(searchQuery && source.siteKey !== 'ay_accessories');
-  if (page <= 1 || !paginatedApi) {
+  const paginatedApi = source.fetchMode === 'api' && base !== normalizedUrl && (!searchQuery || source.pagination?.search === true);
+  if (requestedPage <= 1 || !paginatedApi) {
     return base;
   }
-  return `${base}${base.includes('?') ? '&' : '?'}page=${Math.floor(page)}`;
+  return `${base}${base.includes('?') ? '&' : '?'}page=${requestedPage}`;
 }
 
 function isBlockedPage(html: string): boolean {
@@ -518,6 +526,11 @@ function isBlockedPage(html: string): boolean {
 function isChallengePage(html: string): boolean {
   return isBlockedPage(html) ||
     /reference&#|access denied|robot check|id=["']captchacharacters["']|\/errors\/validateCaptcha|verify (?:that )?you are (?:a )?human|request blocked|datadome/i.test(html);
+}
+
+/** True when later-page handling must treat the body as a challenge, never as an empty end-of-list page. */
+export function isWatchedListChallengeHtml(html: string): boolean {
+  return isChallengePage(html);
 }
 
 /**
@@ -687,7 +700,8 @@ export function parseWatchedLinkHtml(
 export function applyWatchedLinkCheck(
   link: WatchedLink,
   products: WatchedLinkProduct[],
-  checkedAt: string
+  checkedAt: string,
+  scan?: { pagesScanned?: number; truncated?: boolean }
 ): { link: WatchedLink; newProducts: WatchedLinkProduct[]; firstCheck: boolean } {
   const firstCheck = !link.lastSuccessAt;
   const known = new Set(link.knownProductIds);
@@ -722,7 +736,9 @@ export function applyWatchedLinkCheck(
       products: enrichedProducts,
       newProductIds: newProducts.map((product) => product.id),
       newDetectedAt: newProducts.length ? checkedAt : undefined,
-      newAcknowledgedAt: undefined
+      newAcknowledgedAt: undefined,
+      scanPages: scan?.pagesScanned ?? 1,
+      scanTruncated: scan?.truncated ?? false
     }
   };
 }
