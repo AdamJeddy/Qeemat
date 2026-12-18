@@ -25,6 +25,7 @@ import {
   WatchedLink,
   WatchedLinkProduct,
   isWatchedLinkUnread,
+  watchedLinkId,
   watchedLinkUnreadCount
 } from '../../domain/watchedLinks';
 
@@ -454,6 +455,70 @@ test('migrates legacy records: default siteKey and product firstSeenAt fallbacks
   expect(epoch.ignoredProductIds).toEqual([]);
   expect(epoch.products[0].firstSeenAt).toBe(EPOCH);
   expect(epoch.newAcknowledgedAt).toBeUndefined();
+});
+
+test('preserves legacy AYM archive ids while canonicalizing only the protector landing alias', async () => {
+  const shortcutUrl = 'https://ay-accessories.com/product-category/protector/';
+  const canonicalUrl = 'https://ay-accessories.com/product-category/on-road/safety-gear/protector/';
+  const shortcutId = watchedLinkId(shortcutUrl, 'ay_accessories');
+  const canonicalId = watchedLinkId(canonicalUrl, 'ay_accessories');
+  expect(shortcutId).not.toBe(canonicalId);
+  const shortcutProduct = {
+    id: 'ay_accessories:20189',
+    title: 'Oxford Insert Protector Level 2 Shoulder (Pair)',
+    url: 'https://ay-accessories.com/product/oxford-insert-protector-level-2-shoulder/',
+    currency: 'AED',
+    priceMinor: 5600
+  };
+  const canonicalProduct = {
+    id: 'ay_accessories:26808',
+    title: 'ALPINESTARS Nucleon Kr-Celli Insertable Back Protector',
+    url: 'https://ay-accessories.com/product/alpinestars-nucleon-kr-celli-back-protection-insert/',
+    currency: 'AED',
+    priceMinor: 27600
+  };
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([
+    {
+      id: shortcutId,
+      siteKey: 'ay_accessories',
+      url: shortcutUrl,
+      label: 'Legacy shortcut',
+      createdAt: t09,
+      knownProductIds: [shortcutProduct.id],
+      products: [shortcutProduct],
+      newProductIds: []
+    },
+    {
+      id: canonicalId,
+      siteKey: 'ay_accessories',
+      url: canonicalUrl,
+      label: 'Legacy canonical',
+      createdAt: t10,
+      knownProductIds: [canonicalProduct.id],
+      products: [canonicalProduct],
+      newProductIds: []
+    }
+  ]));
+
+  const stored = await listWatchedLinks();
+  expect(stored).toHaveLength(2);
+  expect(stored.find((link) => link.id === shortcutId)).toEqual(expect.objectContaining({
+    url: shortcutUrl,
+    label: 'Legacy shortcut',
+    products: [expect.objectContaining(shortcutProduct)]
+  }));
+  expect(stored.find((link) => link.id === canonicalId)).toEqual(expect.objectContaining({
+    url: canonicalUrl,
+    label: 'Legacy canonical',
+    products: [expect.objectContaining(canonicalProduct)]
+  }));
+
+  // A newly pasted landing link joins the existing canonical archive list.
+  await expect(addWatchedLink('https://ay-accessories.com/protector/')).resolves.toEqual({
+    ok: false,
+    message: 'This link is already being watched.',
+    existingId: canonicalId
+  });
 });
 
 test('preserves newAcknowledgedAt and new items when reading an acknowledged list', async () => {
