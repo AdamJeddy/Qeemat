@@ -16,7 +16,9 @@ import {
   markWatchedLinksSeen,
   removeWatchedLink,
   restoreWatchedLinkProduct,
+  restoreWatchedLinkProductWithRecovery,
   saveWatchedLink,
+  saveWatchedLinkCheck,
   setWatchedLinkNotifications
 } from '../watchedLinks';
 import {
@@ -24,9 +26,11 @@ import {
   MAX_WATCHED_LINKS,
   WatchedLink,
   WatchedLinkProduct,
+  captureWatchedProductRemovalRecovery,
   isWatchedLinkUnread,
   watchedLinkUnreadCount
 } from '../../domain/watchedLinks';
+import { getWatchedProductHistory, recordWatchedProductHistory } from '../watchedProductHistory';
 
 const exampleUrl = 'https://www.brandsforless.com/en-ae/new-arrivals/?max=300&min=125&size=men+shoe-size+eu+445&sub_cat=men+shoes+sports-shoes';
 const EPOCH = new Date(0).toISOString();
@@ -539,4 +543,96 @@ test('persists the per-list new-product notification preference and defaults old
   await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([{ url: exampleUrl, createdAt: t09 }]));
   const [legacy] = await listWatchedLinks();
   expect(legacy.notifyNewProducts).toBeUndefined();
+});
+
+test('restores an immediate removal with its NEW state and timestamps, but never touches other lists', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const p2 = product('brands_for_less:2', 'Shoe two', { firstSeenAt: t12 });
+  const p3 = product('brands_for_less:3', 'Shoe three', { firstSeenAt: t12 });
+  const withNew: WatchedLink = {
+    ...first,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [p1.id, p2.id, p3.id],
+    products: [p1, p2, p3],
+    newProductIds: [p2.id, p3.id],
+    newDetectedAt: t12,
+    newAcknowledgedAt: t13,
+    ignoredProductIds: []
+  };
+  await saveWatchedLink(withNew);
+  await saveWatchedLink({
+    ...second,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [p1.id],
+    products: [p1],
+    newProductIds: []
+  });
+
+  const recovery = captureWatchedProductRemovalRecovery(withNew, p2.id);
+  const ignored = await ignoreWatchedLinkProduct(first.id, p2.id);
+  expect(ignored!.ignoredProductIds).toEqual([p2.id]);
+  expect(ignored!.newProductIds).toEqual([p3.id]);
+
+  const restored = await restoreWatchedLinkProductWithRecovery(first.id, recovery);
+  expect(restored).toBeDefined();
+  expect(restored!.ignoredProductIds).toEqual([]);
+  expect(restored!.newProductIds).toEqual([p2.id, p3.id]);
+  expect(restored!.newDetectedAt).toBe(t12);
+  expect(restored!.newAcknowledgedAt).toBe(t13);
+  expect(restored!.products).toEqual([p1, p2, p3]);
+  expect(await getWatchedLink(first.id)).toEqual(restored);
+  expect((await getWatchedLink(second.id))!.ignoredProductIds).toEqual([]);
+  expect((await getWatchedLink(second.id))!.newProductIds).toEqual([]);
+
+  await expect(restoreWatchedLinkProductWithRecovery('bfl-missing', recovery)).resolves.toBeUndefined();
+});
+
+test('clears a list’s product history when the list is removed or all watched links are cleared', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  await recordWatchedProductHistory(first.id, [p1], t10);
+  await recordWatchedProductHistory(second.id, [p1], t10);
+  expect((await getWatchedProductHistory(first.id))[p1.id]?.[0]?.priceMinor).toBe(p1.priceMinor);
+
+  await removeWatchedLink(first.id);
+  expect(await getWatchedProductHistory(first.id)).toEqual({});
+  expect((await getWatchedProductHistory(second.id))[p1.id]).toHaveLength(1);
+
+  await clearWatchedLinks();
+  expect(await getWatchedProductHistory(second.id)).toEqual({});
+});
+
+test('saves a check and its history atomically and never recreates history after a list is removed', async () => {
+  const link = await addExample(130);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const checked = {
+    ...link,
+    lastCheckedAt: t10,
+    lastSuccessAt: t10,
+    knownProductIds: [p1.id],
+    products: [p1],
+    newProductIds: []
+  };
+  const writer = jest.fn().mockResolvedValue(undefined);
+  await expect(saveWatchedLinkCheck(checked, writer)).resolves.toBe(true);
+  expect(writer).toHaveBeenCalledWith(link.id, [p1], t10);
+  expect((await listWatchedLinks())[0].products).toHaveLength(1);
+
+  // Default path records history through the real writer.
+  const checkedAgain = { ...checked, lastCheckedAt: t12, lastSuccessAt: t12 };
+  await expect(saveWatchedLinkCheck(checkedAgain)).resolves.toBe(true);
+  expect((await getWatchedProductHistory(link.id))[p1.id]).toHaveLength(1);
+
+  await removeWatchedLink(link.id);
+  expect(await getWatchedProductHistory(link.id)).toEqual({});
+  const lateWriter = jest.fn().mockResolvedValue(undefined);
+  await expect(saveWatchedLinkCheck({ ...checkedAgain, lastCheckedAt: t13, lastSuccessAt: t13 }, lateWriter)).resolves.toBe(false);
+  expect(lateWriter).not.toHaveBeenCalled();
+  expect(await listWatchedLinks()).toEqual([]);
+  expect(await getWatchedProductHistory(link.id)).toEqual({});
 });

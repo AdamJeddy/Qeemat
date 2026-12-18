@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /** BFL keeps its original webview-first fetcher and label rules. */
 const source: WatchedListSource = {
@@ -13,6 +14,18 @@ const source: WatchedListSource = {
   fetchMode: 'webview_first',
   listingPath: /^\/en-ae\/.+/,
   productPath: /\/p(?:\/|$)/i,
+  pagination: {
+    maxPages: 3,
+    search: true,
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['page']) : replaceWatchedListQueryParams(url, [['page', page]]),
+    // BFL's Algolia grid renders an empty product-listing shell beyond the
+    // last page (still showing the total item count). The normal parser treats
+    // that as unreadable, so only a later page without product cards and
+    // without a Cloudflare challenge counts as end-of-list.
+    isEmptyPageHtml: (html) => /<[^>]+\bid=["']product-listing["']/i.test(html) &&
+      !/\bhover_view_content\b/.test(html) &&
+      !/just a moment|cf-browser-verify|performing security verification|attention required/i.test(html)
+  },
   examples: [
     { kind: 'new_arrivals', label: 'New Arrivals', url: 'https://www.brandsforless.com/en-ae/new-arrivals/' },
     {

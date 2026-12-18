@@ -11,10 +11,13 @@ import {
   ignoreWatchedLinkProduct as ignoreProductInLink,
   isWatchedLinkUnread,
   normalizeWatchedLinkUrl,
+  restoreWatchedProductWithRecovery,
   restoreWatchedLinkProduct as restoreProductInLink,
+  WatchedProductRemovalRecovery,
   watchedLinkId
 } from '../domain/watchedLinks';
 import type { SiteKey } from '../domain/types';
+import { clearAllWatchedProductHistory, clearWatchedProductHistory, recordWatchedProductHistory } from './watchedProductHistory';
 
 export const WATCHED_LINKS_KEY = 'qeemat.watched.links.v1';
 
@@ -75,6 +78,9 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
   const lastError = nonEmptyString(record.lastError);
   const newDetectedAt = nonEmptyString(record.newDetectedAt);
   const newAcknowledgedAt = nonEmptyString(record.newAcknowledgedAt);
+  const scanPages = typeof record.scanPages === 'number' && Number.isFinite(record.scanPages) && record.scanPages >= 1
+    ? Math.floor(record.scanPages)
+    : undefined;
 
   const parsedProducts = Array.isArray(record.products)
     ? record.products.map(normalizeProduct).filter((entry): entry is ParsedProduct => Boolean(entry)).slice(0, MAX_WATCHED_LINK_PRODUCTS)
@@ -119,6 +125,7 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
     newProductIds,
     newDetectedAt,
     newAcknowledgedAt,
+    ...(scanPages !== undefined ? { scanPages, scanTruncated: record.scanTruncated === true } : {}),
     ...(typeof record.notifyNewProducts === 'boolean' ? { notifyNewProducts: record.notifyNewProducts } : {})
   };
 }
@@ -200,10 +207,39 @@ export async function saveWatchedLink(link: WatchedLink): Promise<void> {
   });
 }
 
+/**
+ * Save a successful check and record its per-product history in the same
+ * watched-links mutation queue. If the list was removed (or all data cleared)
+ * while the check was in flight, neither the snapshot nor history is written
+ * back — a late check can never recreate an orphan history key after removal.
+ */
+export async function saveWatchedLinkCheck(
+  link: WatchedLink,
+  recordHistory: (linkId: string, products: WatchedLinkProduct[], checkedAt: string) => Promise<unknown> = recordWatchedProductHistory
+): Promise<boolean> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((entry) => entry.id === link.id);
+    if (index < 0) { return false; }
+    links[index] = link;
+    await writeAll(links);
+    const checkedAt = link.lastCheckedAt ?? link.lastSuccessAt;
+    if (checkedAt) {
+      try {
+        await recordHistory(link.id, link.products, checkedAt);
+      } catch {
+        // History is best-effort; a history write failure must never fail the check.
+      }
+    }
+    return true;
+  });
+}
+
 export async function removeWatchedLink(id: string): Promise<void> {
   return enqueue(async () => {
     const links = await readAll();
     await writeAll(links.filter((link) => link.id !== id));
+    await clearWatchedProductHistory(id).catch(() => undefined);
   });
 }
 
@@ -271,8 +307,24 @@ export async function restoreWatchedLinkProduct(linkId: string, productId: strin
   });
 }
 
+export async function restoreWatchedLinkProductWithRecovery(
+  linkId: string,
+  recovery: WatchedProductRemovalRecovery
+): Promise<WatchedLink | undefined> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === linkId);
+    if (index < 0) { return undefined; }
+    const updated = restoreWatchedProductWithRecovery(links[index], recovery);
+    links[index] = updated;
+    await writeAll(links);
+    return updated;
+  });
+}
+
 export async function clearWatchedLinks(): Promise<void> {
   return enqueue(async () => {
     await AsyncStorage.removeItem(WATCHED_LINKS_KEY);
+    await clearAllWatchedProductHistory().catch(() => undefined);
   });
 }

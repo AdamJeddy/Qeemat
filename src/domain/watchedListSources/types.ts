@@ -54,11 +54,29 @@ export type WatchedListSource = {
   /** Maps a normalized listing URL to the provider request URL for api sources. */
   fetchUrl?: (normalizedUrl: string) => string;
   /**
-   * Provider feeds can expose subsequent pages deterministically (`&page=N`).
-   * Only set this for sources whose first-page parser also understands the
-   * feed responses; HTML storefronts remain first-page unless they declare it.
+   * Bounded scan depth for sources whose later pages have been verified live.
+   * Only set this after checking distinct pages with the existing parser.
+   * maxPages counts the first page (3 = pages 1, 2, 3).
    */
-  pagination?: { maxPages: number };
+  pagination?: {
+    maxPages: number;
+    /**
+     * Builds the request URL for a 1-based page. Provider API feeds may omit
+     * this and use the default `&page=N` mapping. HTML stores declare their
+     * verified page parameter (page/p/currentPage/start+sz/fh_start_index).
+     */
+    pageUrl?: (normalizedUrl: string, page: number) => string;
+    /** Whether search URLs can use the same page builder (verified separately). */
+    search?: boolean;
+    /** Optional per-URL opt-out (e.g. Amazon /deals has no working page 2). */
+    supports?: (normalizedUrl: string) => boolean;
+    /**
+     * True when a later-page response is a valid empty end-of-list page whose
+     * markup makes the normal parser throw (e.g. BFL/Centrepoint/SFCC empty grid).
+     * Never called for a security/challenge page.
+     */
+    isEmptyPageHtml?: (html: string) => boolean;
+  };
   /**
    * 2–4 verified examples of different kinds where possible. The first entry
    * must equal exampleUrl. Search URLs are parsed by the shared search path;

@@ -1,23 +1,25 @@
-import { listWatchedLinks, saveWatchedLink } from '../data/watchedLinks';
+import { listWatchedLinks, saveWatchedLink, saveWatchedLinkCheck } from '../data/watchedLinks';
 import { recordWatchedListActivity } from '../data/watchedActivity';
+import { recordWatchedProductHistory } from '../data/watchedProductHistory';
 import { fetchDiscoveryHtmlViaWebView } from './discoveryCatalog';
 import { notifyWatchedListAlert } from './notifications';
 import {
   WatchedLink,
   WatchedLinkNotification,
   WatchedLinkProduct,
-  MAX_WATCHED_LINK_PRODUCTS,
   applyWatchedLinkCheck,
   areWatchedLinkNotificationsEnabled,
   getWatchedListSource,
+  isWatchedListChallengeHtml,
   markWatchedLinkFailed,
   notificationForWatchedLink,
   parseWatchedLinkHtml,
   watchedListRequestUrl,
-  watchedListSearchQueryForUrl
 } from './watchedLinks';
 import type { WatchedListActivityEvent } from './watchedActivity';
 import type { SiteKey, SnapshotSource } from './types';
+import { WATCHED_LIST_SCAN_MAX_PAGES, WATCHED_LIST_SCAN_MAX_PRODUCTS } from './watchedListPagination';
+import { watchedListFirstPageUrl, watchedListPaginationActive } from './watchedListScan';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
 /**
@@ -52,6 +54,8 @@ export type WatchedLinkCheckDependencies = {
   activitySource?: SnapshotSource;
   /** Optional page fetcher for API pagination tests; receives the storefront URL and 1-based page. */
   fetchPageHtml?: (url: string, page: number) => Promise<string | null>;
+  /** Optional history writer; defaults to the local watched-product history store. */
+  recordHistory?: (linkId: string, products: WatchedLinkProduct[], checkedAt: string) => Promise<unknown>;
 };
 
 export type WatchedLinkCheckResult =
@@ -141,13 +145,19 @@ export async function checkWatchedLink(
       ? notifyWatchedListAlert(notification.title, notification.message, notification.notificationId, notification.watchedListId)
       : Promise.resolve(false));
   const checkedAt = now();
+  const source = getWatchedListSource(link.siteKey);
+  const sourcePagination = source?.pagination;
+  // An injected first-page fetcher without a page fetcher is a single-page
+  // test/simulation harness; real checks always go through fetchWatchedLinkHtml.
+  const paginationActive = watchedListPaginationActive(link.url, link.siteKey) && !(dependencies.fetchHtml && !dependencies.fetchPageHtml);
+  const firstPageUrl = watchedListFirstPageUrl(link.url, link.siteKey);
 
   let products: WatchedLinkProduct[] | undefined;
   let failureMessage = 'Could not load the link. Check your connection or try again.';
   if (dependencies.fetchHtml) {
     let html: string | null = null;
     try {
-      html = await dependencies.fetchHtml(link.url);
+      html = await dependencies.fetchHtml(firstPageUrl);
     } catch {
       html = null;
     }
@@ -159,7 +169,6 @@ export async function checkWatchedLink(
       }
     }
   } else {
-    const source = getWatchedListSource(link.siteKey);
     // webview_first: one adaptive attempt (native browser, then HTTP).
     // api listings: HTTP JSON endpoint first, then the native WebView when the
     // host rejects/limits HTTP (Cloudflare 429 on Decathlon/Salomon); WebView
@@ -172,7 +181,7 @@ export async function checkWatchedLink(
     for (const strategy of strategies) {
       let html: string | null = null;
       try {
-        html = await fetchWatchedLinkHtml(link.url, { siteKey: link.siteKey, mode: strategy });
+        html = await fetchWatchedLinkHtml(firstPageUrl, { siteKey: link.siteKey, mode: strategy, rawUrl: true });
       } catch {
         html = null;
       }
@@ -187,61 +196,96 @@ export async function checkWatchedLink(
       }
     }
   }
+  let scanPages = 1;
+  let scanTruncated = false;
   if (products) {
-    const source = getWatchedListSource(link.siteKey);
-    const searchQuery = watchedListSearchQueryForUrl(link.url, link.siteKey);
-    // Provider feeds expose deterministic `page=N` pages. Storefront HTML
-    // listings/searches remain first-page only; pagination is skipped there.
-    const maxPages = source?.fetchMode === 'api' && source.pagination && (!searchQuery || source.siteKey === 'ay_accessories')
-      ? Math.max(1, Math.min(source.pagination.maxPages, 4))
-      : 1;
-    for (let page = 2; page <= maxPages; page += 1) {
-      let pageHtml: string | null = null;
-      const pageUrl = watchedListRequestUrl(link.url, link.siteKey, page);
-      try {
+    if (products.length > WATCHED_LIST_SCAN_MAX_PRODUCTS) {
+      products = products.slice(0, WATCHED_LIST_SCAN_MAX_PRODUCTS);
+      scanTruncated = true;
+    }
+    if (paginationActive && sourcePagination && products.length > 0) {
+      const maxPages = Math.max(1, Math.min(sourcePagination.maxPages, WATCHED_LIST_SCAN_MAX_PAGES));
+      let endedNaturally = false;
+      for (let page = 2; page <= maxPages && products.length < WATCHED_LIST_SCAN_MAX_PRODUCTS; page += 1) {
+        let pageProducts: WatchedLinkProduct[] | undefined;
+        let lastParseError: unknown;
         if (dependencies.fetchPageHtml) {
-          pageHtml = await dependencies.fetchPageHtml(link.url, page);
+          let pageHtml: unknown;
+          try {
+            pageHtml = await dependencies.fetchPageHtml(link.url, page);
+          } catch {
+            pageHtml = null;
+          }
+          if (typeof pageHtml !== 'string') {
+            products = undefined;
+            failureMessage = `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
+            break;
+          }
+          try {
+            pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
+          } catch (error) {
+            if (!isWatchedListChallengeHtml(pageHtml) && sourcePagination.isEmptyPageHtml?.(pageHtml)) {
+              pageProducts = [];
+            } else {
+              products = undefined;
+              failureMessage = messageFor(error, `Could not read page ${page} of this listing. Try again later.`);
+              break;
+            }
+          }
         } else {
-          pageHtml = await fetchWatchedLinkHtml(pageUrl, {
-            siteKey: link.siteKey,
-            mode: 'http',
-            rawUrl: true
-          });
-          if (pageHtml === null && source?.fetchMode === 'api') {
-            pageHtml = await fetchWatchedLinkHtml(pageUrl, {
-              siteKey: link.siteKey,
-              mode: 'webview',
-              rawUrl: true
-            });
+          const pageUrl = watchedListRequestUrl(link.url, link.siteKey, page);
+          const strategies: Array<'http' | 'webview' | undefined> = source?.fetchMode === 'webview_first'
+            ? [undefined]
+            : ['http', 'webview'];
+          for (const strategy of strategies) {
+            let pageHtml: string | null = null;
+            try {
+              pageHtml = await fetchWatchedLinkHtml(pageUrl, { siteKey: link.siteKey, mode: strategy, rawUrl: true });
+            } catch {
+              pageHtml = null;
+            }
+            if (pageHtml === null) {
+              continue;
+            }
+            try {
+              pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
+              lastParseError = undefined;
+              break;
+            } catch (error) {
+              lastParseError = error;
+              if (!isWatchedListChallengeHtml(pageHtml) && sourcePagination.isEmptyPageHtml?.(pageHtml)) {
+                pageProducts = [];
+                lastParseError = undefined;
+                break;
+              }
+            }
+          }
+          if (pageProducts === undefined) {
+            products = undefined;
+            failureMessage = lastParseError
+              ? messageFor(lastParseError, `Could not read page ${page} of this listing. Try again later.`)
+              : `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
+            break;
           }
         }
-      } catch {
-        pageHtml = null;
+        if (!pageProducts.length) {
+          endedNaturally = true;
+          break;
+        }
+        const seen: Set<string> = new Set(products.map((product) => product.id));
+        const additions: WatchedLinkProduct[] = pageProducts.filter((product) => !seen.has(product.id));
+        if (!additions.length) {
+          endedNaturally = true;
+          break;
+        }
+        scanPages = page;
+        products = [...products, ...additions].slice(0, WATCHED_LIST_SCAN_MAX_PRODUCTS);
       }
-      if (pageHtml === null) {
-        products = undefined;
-        failureMessage = `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
-        break;
-      }
-      let pageProducts: WatchedLinkProduct[];
-      try {
-        pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
-      } catch (error) {
-        products = undefined;
-        failureMessage = messageFor(error, `Could not read page ${page} of this listing. Try again later.`);
-        break;
-      }
-      if (!pageProducts.length) {
-        break;
-      }
-      const seen: Set<string> = new Set(products.map((product) => product.id));
-      const additions: WatchedLinkProduct[] = pageProducts.filter((product) => !seen.has(product.id));
-      if (!additions.length) {
-        break;
-      }
-      products = [...products, ...additions].slice(0, MAX_WATCHED_LINK_PRODUCTS);
-      if (products.length >= MAX_WATCHED_LINK_PRODUCTS) {
-        break;
+      if (products && products.length >= WATCHED_LIST_SCAN_MAX_PRODUCTS) {
+        scanTruncated = true;
+      } else if (products && !endedNaturally && maxPages > 1 && scanPages >= maxPages) {
+        // The last allowed page still contributed products; more pages may exist.
+        scanTruncated = true;
       }
     }
   }
@@ -252,8 +296,30 @@ export async function checkWatchedLink(
     return { ok: false, link: failed, message };
   }
 
-  const outcome = applyWatchedLinkCheck(link, products, checkedAt);
-  await saveLink(outcome.link);
+  const outcome = applyWatchedLinkCheck(link, products, checkedAt, { pagesScanned: scanPages, truncated: scanTruncated });
+  if (dependencies.saveLink) {
+    await saveLink(outcome.link);
+    try {
+      const recordHistory = dependencies.recordHistory ?? recordWatchedProductHistory;
+      await recordHistory(outcome.link.id, outcome.link.products, outcome.link.lastCheckedAt ?? checkedAt);
+    } catch {
+      // Price history is best-effort; a history write failure must never fail the check.
+    }
+  } else {
+    const saved = await saveWatchedLinkCheck(outcome.link, dependencies.recordHistory);
+    if (!saved) {
+      // The list was removed/cleared while this check was in flight. Do not
+      // write history, Activity or notifications for a list that no longer exists.
+      return {
+        ok: true,
+        link: outcome.link,
+        products: outcome.link.products,
+        newProducts: outcome.newProducts,
+        firstCheck: outcome.firstCheck,
+        notified: false
+      };
+    }
+  }
 
   // Activity records each new-product discovery (never baseline or no-new
   // checks) independently of whether the per-list notification is muted.
