@@ -65,6 +65,8 @@ import { PriceChart } from './src/components/PriceChart';
 import { PriceDirectionBadge } from './src/components/PriceDirectionBadge';
 import { PrimaryButton } from './src/components/PrimaryButton';
 import { ProductCard } from './src/components/ProductCard';
+import { SwipeableProductRow } from './src/components/SwipeableProductRow';
+import { WatchlistItemActionsSheet } from './src/components/WatchlistItemActionsSheet';
 import { ProductCategoryPicker } from './src/components/ProductCategoryPicker';
 import { OtherStoresSection } from './src/components/OtherStoresSection';
 import { SearchCompareSheet } from './src/components/SearchCompareSheet';
@@ -93,14 +95,17 @@ import {
   deleteAllLocalData,
   deleteTrackedProduct,
   deleteTrackedProducts,
+  deleteTrackedProductWithRecovery,
   getProductWithSnapshots,
   getTrackedProduct,
   initializeDatabase,
   listActivityEvents,
   listTrackedProducts,
+  restoreDeletedTrackedProduct,
   updateTrackedProducts,
   updateTrackingSettings
 } from './src/data/database';
+import type { DeletedTrackedProduct } from './src/data/database';
 import {
   advanceDiscoveryOffset,
   clearDiscoveryData,
@@ -904,6 +909,12 @@ function watchedLinkActivityTime(link: WatchedLink): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const UNDO_WINDOW_MS = 6000;
+
+type UndoNotice =
+  | { kind: 'undo'; record: DeletedTrackedProduct; title: string; error?: string }
+  | { kind: 'error'; message: string };
+
 function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { navigate: (route: Route) => void; refreshKey?: number; showUpdateDot?: boolean }) {
   const [products, setProducts] = useState<TrackedProduct[]>([]);
   const [watchedLinks, setWatchedLinks] = useState<WatchedLink[]>([]);
@@ -923,18 +934,41 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddChooser, setShowAddChooser] = useState(false);
+  const [checkingProductIds, setCheckingProductIds] = useState<Set<number>>(new Set());
+  const [checkErrors, setCheckErrors] = useState<Record<number, string>>({});
+  const [actionProductId, setActionProductId] = useState<number>();
+  const [undoNotice, setUndoNotice] = useState<UndoNotice>();
+  const [undoing, setUndoing] = useState(false);
   const mounted = useRef(true);
+  const checkingIdsRef = useRef<Set<number>>(new Set());
+  const loadSequenceRef = useRef(0);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const undoingRef = useRef(false);
+  const undoRecordRef = useRef<DeletedTrackedProduct | undefined>(undefined);
+  const pendingUndoRef = useRef<{ record: DeletedTrackedProduct; title: string } | undefined>(undefined);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      if (undoTimerRef.current !== undefined) {
+        clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = undefined;
+      }
+      undoRecordRef.current = undefined;
+      pendingUndoRef.current = undefined;
+    };
   }, []);
 
   const loadProducts = useCallback(async () => {
+    const sequence = ++loadSequenceRef.current;
     const [items, links] = await Promise.all([
       listTrackedProducts(),
       listWatchedLinks().catch(() => [])
     ]);
+    if (!mounted.current || sequence !== loadSequenceRef.current) {
+      return;
+    }
     setProducts(items);
     setWatchedLinks(sortWatchedListsForDisplay(links));
     setLoading(false);
@@ -956,12 +990,13 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
    * progress; the final notice reports both phases honestly.
    */
   async function checkAll() {
-    if (checkingAll || loading) { return; }
+    if (checkingAll || loading || checkingIdsRef.current.size > 0) { return; }
     const productCount = products.length;
     const listCount = watchedLinks.length;
     if (!productCount && !listCount) { return; }
     setCheckingAll(true);
     setCheckNotice(undefined);
+    setCheckErrors({});
     let priceFailed = false;
     let listResult: { total: number; checked: number; failed: number; newProducts: number } | undefined;
     try {
@@ -1015,18 +1050,195 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
     }
   }
 
-  function handleRemoveProduct(product: TrackedProduct) {
-    Alert.alert('Remove product?', `Remove "${product.title}" from your watchlist?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: async () => {
-          await deleteTrackedProduct(product.id);
-          await loadProducts();
+  function clearUndoTimer() {
+    if (undoTimerRef.current !== undefined) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = undefined;
+    }
+  }
+
+  function showUndoNotice(next: UndoNotice) {
+    clearUndoTimer();
+    undoRecordRef.current = next.kind === 'undo' ? next.record : undefined;
+    setUndoNotice(next);
+    undoTimerRef.current = setTimeout(() => {
+      undoTimerRef.current = undefined;
+      if (mounted.current) {
+        undoRecordRef.current = undefined;
+        setUndoNotice(undefined);
+      }
+    }, UNDO_WINDOW_MS);
+  }
+
+  function dismissUndoNotice() {
+    clearUndoTimer();
+    undoRecordRef.current = undefined;
+    setUndoNotice(undefined);
+  }
+
+  async function checkOne(product: TrackedProduct) {
+    if (checkingAll || loading || checkingIdsRef.current.has(product.id)) {
+      return;
+    }
+    checkingIdsRef.current.add(product.id);
+    setCheckingProductIds(new Set(checkingIdsRef.current));
+    setCheckErrors((current) => {
+      if (!(product.id in current)) { return current; }
+      const next = { ...current };
+      delete next[product.id];
+      return next;
+    });
+    let checkFailed = false;
+    try {
+      await checkProductById(product.id);
+    } catch {
+      checkFailed = true;
+    }
+    let reloadFailed = false;
+    try {
+      await loadProducts();
+    } catch {
+      reloadFailed = true;
+    }
+    if (!mounted.current) {
+      return;
+    }
+    checkingIdsRef.current.delete(product.id);
+    setCheckingProductIds(new Set(checkingIdsRef.current));
+    if (checkFailed || reloadFailed) {
+      setCheckErrors((current) => ({
+        ...current,
+        [product.id]: reloadFailed && !checkFailed
+          ? "Couldn't refresh this product. Try again."
+          : "Couldn't check price. Try again."
+      }));
+    }
+  }
+
+  async function removeProductWithUndo(product: TrackedProduct) {
+    if (undoingRef.current) {
+      return;
+    }
+    let record: DeletedTrackedProduct | undefined;
+    try {
+      record = await deleteTrackedProductWithRecovery(product.id);
+    } catch {
+      if (mounted.current) {
+        showUndoNotice({ kind: 'error', message: 'Could not remove the product. Try again.' });
+      }
+      return;
+    }
+    if (!mounted.current) {
+      return;
+    }
+    if (!record) {
+      await loadProducts().catch(() => undefined);
+      return;
+    }
+    if (undoingRef.current) {
+      // An Undo started while this delete was in flight. Roll this removal
+      // back rather than replacing the active recovery notice; if the
+      // rollback fails, surface it once the active Undo has settled.
+      const rolledBack = await restoreDeletedTrackedProduct(record).catch(() => false);
+      if (rolledBack) {
+        await loadProducts().catch(() => undefined);
+        return;
+      }
+      pendingUndoRef.current = { record, title: product.title };
+    }
+    setProducts((current) => current.filter((entry) => entry.id !== product.id));
+    setCheckErrors((current) => {
+      if (!(product.id in current)) { return current; }
+      const next = { ...current };
+      delete next[product.id];
+      return next;
+    });
+    setSelectedProductIds((current) => {
+      if (!current.has(product.id)) { return current; }
+      const next = new Set(current);
+      next.delete(product.id);
+      return next;
+    });
+    setActionProductId(undefined);
+    if (!pendingUndoRef.current) {
+      showUndoNotice({ kind: 'undo', record, title: product.title });
+    }
+    await loadProducts().catch(() => undefined);
+  }
+
+  async function undoLastRemoval() {
+    const currentNotice = undoNotice;
+    if (!currentNotice || currentNotice.kind !== 'undo' || undoingRef.current) {
+      return;
+    }
+    undoingRef.current = true;
+    setUndoing(true);
+    clearUndoTimer();
+    const { record, title } = currentNotice;
+    try {
+      const restored = await restoreDeletedTrackedProduct(record);
+      if (!mounted.current) { return; }
+      let reloadFailed = false;
+      try {
+        await loadProducts();
+      } catch {
+        reloadFailed = true;
+      }
+      if (!mounted.current) { return; }
+      if (undoRecordRef.current !== record) {
+        return;
+      }
+      if (restored) {
+        if (reloadFailed) {
+          showUndoNotice({ kind: 'error', message: "Product restored, but the list couldn't refresh. Pull to refresh." });
+        } else {
+          undoRecordRef.current = undefined;
+          setUndoNotice(undefined);
+        }
+      } else {
+        // restoreDeletedTrackedProduct returns false for any occupant of the
+        // ID, so only treat it as recovered if the exact product is back.
+        if (reloadFailed) {
+          if (undoRecordRef.current === record) {
+            showUndoNotice({ kind: 'undo', record, title, error: "Couldn't refresh. Tap Retry." });
+          }
+        } else {
+          const existing = await getTrackedProduct(record.product.id).catch(() => undefined);
+          if (!mounted.current) { return; }
+          if (undoRecordRef.current === record) {
+            if (existing && existing.createdAt === record.product.createdAt) {
+              undoRecordRef.current = undefined;
+              setUndoNotice(undefined);
+            } else {
+              showUndoNotice({ kind: 'undo', record, title, error: "Couldn't restore: that product ID is already in use." });
+            }
+          }
         }
       }
-    ]);
+    } catch {
+      if (mounted.current && undoRecordRef.current === record) {
+        showUndoNotice({ kind: 'undo', record, title, error: "Couldn't restore. Tap Retry." });
+      }
+    } finally {
+      if (pendingUndoRef.current && mounted.current) {
+        const pending = pendingUndoRef.current;
+        pendingUndoRef.current = undefined;
+        if (undoRecordRef.current) {
+          // The active Undo still needs its Retry notice; roll back the
+          // queued removal so it is not silently lost.
+          const rolledBack = await restoreDeletedTrackedProduct(pending.record).catch(() => false);
+          if (rolledBack) {
+            await loadProducts().catch(() => undefined);
+          }
+        } else {
+          showUndoNotice({ kind: 'undo', record: pending.record, title: pending.title });
+        }
+      }
+      undoingRef.current = false;
+      if (mounted.current) {
+        setUndoing(false);
+      }
+    }
   }
 
   const [oosExpanded, setOosExpanded] = useState(false);
@@ -1123,10 +1335,11 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
   const hasAnyItems = products.length > 0 || watchedLinks.length > 0;
   const hasVisibleItems = filteredProducts.length > 0 || filteredWatchedLinks.length > 0;
   const watchingListOnly = itemTypeFilter === 'watched_lists';
-  const checkAllDisabled = loading || checkingAll || !hasAnyItems;
+  const checkAllDisabled = loading || checkingAll || checkingProductIds.size > 0 || !hasAnyItems;
   const checkingAllLabel = checkProgress?.phase === 'lists'
     ? `Checking lists ${checkProgress.done}/${checkProgress.total}…`
     : checkProgress?.phase === 'prices' ? 'Checking prices…' : 'Checking…';
+  const actionProduct = actionProductId === undefined ? undefined : products.find((product) => product.id === actionProductId);
 
   function clearControls() {
     setItemTypeFilter('all');
@@ -1146,6 +1359,35 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
 
   function startSelection(id: number) {
     setSelectedProductIds((selected) => new Set(selected).add(id));
+  }
+
+  function renderProductRow(product: TrackedProduct) {
+    const selecting = selectedProductIds.size > 0;
+    const isChecking = checkingProductIds.has(product.id);
+    const canRecheck = !selecting && !isChecking && !checkingAll && !loading;
+    return (
+      <SwipeableProductRow
+        key={`product-${product.id}`}
+        productId={product.id}
+        disabled={selecting}
+        checking={isChecking}
+        recheckBlocked={checkingAll || loading}
+        onRecheck={() => { checkOne(product).catch(() => undefined); }}
+        onDelete={() => { removeProductWithUndo(product).catch(() => undefined); }}
+      >
+        <ProductCard
+          product={product}
+          onPress={() => selecting ? toggleSelection(product.id) : navigate({ name: 'detail', id: product.id })}
+          onLongPress={() => startSelection(product.id)}
+          selected={selectedProductIds.has(product.id)}
+          checking={isChecking}
+          checkError={checkErrors[product.id]}
+          onRecheck={canRecheck ? () => { checkOne(product).catch(() => undefined); } : undefined}
+          onRemove={selecting ? undefined : () => { removeProductWithUndo(product).catch(() => undefined); }}
+          onMore={selecting ? undefined : () => setActionProductId(product.id)}
+        />
+      </SwipeableProductRow>
+    );
   }
 
   async function applyBulk(update: Parameters<typeof updateTrackedProducts>[1]) {
@@ -1395,15 +1637,7 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
 
         {!watchingListOnly && oos.length > 0 && oosExpanded ? (
           <View testID="watchlist-list" style={styles.watchlistCardList}>
-            {oos.map((product) => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                onPress={() => selectedProductIds.size ? toggleSelection(product.id) : navigate({ name: 'detail', id: product.id })}
-                onLongPress={() => startSelection(product.id)} selected={selectedProductIds.has(product.id)}
-                onRemove={selectedProductIds.size ? undefined : () => handleRemoveProduct(product)}
-              />
-            ))}
+            {oos.map(renderProductRow)}
           </View>
         ) : null}
 
@@ -1411,10 +1645,48 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
           {displayItems.map((item) => (
             item.kind === 'watched_list'
               ? <WatchedListTile key={`list-${item.link.id}`} link={item.link} onOpen={() => navigate({ name: 'watchedList', id: item.link.id })} />
-              : <ProductCard key={`product-${item.product.id}`} product={item.product} onPress={() => selectedProductIds.size ? toggleSelection(item.product.id) : navigate({ name: 'detail', id: item.product.id })} onLongPress={() => startSelection(item.product.id)} selected={selectedProductIds.has(item.product.id)} />
+              : renderProductRow(item.product)
           ))}
         </View>
       </ScrollView>
+      {undoNotice ? (
+        <View pointerEvents="box-none" style={styles.undoSnackbarWrap}>
+          <View testID="watchlist-undo-bar" accessibilityLiveRegion="polite" style={styles.undoSnackbar}>
+            {undoNotice.kind === 'undo' ? (
+              <>
+                <Trash2 size={17} color={colors.red} />
+                <View style={styles.undoSnackbarCopy}>
+                  <AppText weight="semibold" numberOfLines={1} style={styles.undoSnackbarTitle}>{undoNotice.title}</AppText>
+                  <AppText muted style={[styles.undoSnackbarSubtitle, undoNotice.error && styles.undoSnackbarSubtitleError]}>
+                    {undoNotice.error ?? 'Removed from watchlist'}
+                  </AppText>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={undoNotice.error ? `Retry restoring ${undoNotice.title}` : `Undo removing ${undoNotice.title}`}
+                  accessibilityState={{ disabled: undoing, busy: undoing }}
+                  disabled={undoing}
+                  onPress={() => { undoLastRemoval().catch(() => undefined); }}
+                  style={({ pressed }) => [styles.undoButton, pressed && styles.storeFilterButtonPressed]}
+                >
+                  {undoing ? <ActivityIndicator size="small" color={colors.primary} /> : <AppText weight="bold" style={styles.undoButtonText}>{undoNotice.error ? 'Retry' : 'Undo'}</AppText>}
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel="Dismiss removal notice" onPress={dismissUndoNotice} hitSlop={8} style={styles.undoDismiss}>
+                  <X size={16} color={colors.textMuted} />
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <CircleAlert size={17} color={colors.red} />
+                <AppText style={styles.undoSnackbarError}>{undoNotice.message}</AppText>
+                <Pressable accessibilityRole="button" accessibilityLabel="Dismiss error" onPress={dismissUndoNotice} hitSlop={8} style={styles.undoDismiss}>
+                  <X size={16} color={colors.textMuted} />
+                </Pressable>
+              </>
+            )}
+          </View>
+        </View>
+      ) : null}
       {selectedProductIds.size > 0 ? <View style={styles.bulkActionBar}>
         <BulkActionButton label="Move" icon={<FolderInput size={20} color={colors.primary} />} onPress={() => setShowBulkFolderPicker(true)} />
         <BulkActionButton label={shouldPauseSelected ? 'Pause' : 'Resume'} icon={<Pause size={20} color={colors.primary} />} onPress={() => applyBulk({ isActive: !shouldPauseSelected })} />
@@ -1428,6 +1700,25 @@ function WatchlistScreen({ navigate, refreshKey = 0, showUpdateDot = false }: { 
         onClose={() => setShowAddChooser(false)}
         onTrackProduct={() => { setShowAddChooser(false); navigate({ name: 'add' }); }}
         onTrackList={() => { setShowAddChooser(false); navigate({ name: 'addList' }); }}
+      />
+      <WatchlistItemActionsSheet
+        visible={Boolean(actionProduct)}
+        title={actionProduct?.title ?? ''}
+        checking={actionProduct ? checkingProductIds.has(actionProduct.id) : false}
+        recheckDisabled={checkingAll || loading}
+        onClose={() => setActionProductId(undefined)}
+        onRecheck={() => {
+          if (actionProduct) {
+            setActionProductId(undefined);
+            checkOne(actionProduct).catch(() => undefined);
+          }
+        }}
+        onRemove={() => {
+          if (actionProduct) {
+            setActionProductId(undefined);
+            removeProductWithUndo(actionProduct).catch(() => undefined);
+          }
+        }}
       />
       <BulkEditSheet visible={showBulkFolderPicker} folders={folders} selectedCount={selectedProductIds.size} onClose={() => setShowBulkFolderPicker(false)} onApply={applyBulk} />
     </View>
@@ -5105,6 +5396,68 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
     ...shadow
+  },
+  undoSnackbarWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 86,
+    alignItems: 'center',
+    zIndex: 10,
+    elevation: 10
+  },
+  undoSnackbar: {
+    width: '100%',
+    maxWidth: 520,
+    minHeight: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    ...shadow
+  },
+  undoSnackbarCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1
+  },
+  undoSnackbarTitle: {
+    fontSize: 13,
+    lineHeight: 18
+  },
+  undoSnackbarSubtitle: {
+    fontSize: 11,
+    lineHeight: 15
+  },
+  undoSnackbarSubtitleError: {
+    color: colors.red
+  },
+  undoSnackbarError: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18
+  },
+  undoButton: {
+    minWidth: 56,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6
+  },
+  undoButtonText: {
+    color: colors.primary,
+    fontSize: 15
+  },
+  undoDismiss: {
+    width: 32,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center'
   },
   bulkActionButton: {
     flex: 1,

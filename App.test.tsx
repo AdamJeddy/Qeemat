@@ -58,6 +58,7 @@ import { recordDiscoveryObservations } from './src/data/discoveryHistory';
 import { getDiscoverySeenBaseline, getDiscoverySeenBaselines, recordDiscoverySeen } from './src/data/discoverySeen';
 import { DISCOVERY_SOURCE_MAPS } from './src/domain/discoverySources';
 import { ProductCard } from './src/components/ProductCard';
+import { SwipeableProductRow } from './src/components/SwipeableProductRow';
 import { ProductCategoryPicker } from './src/components/ProductCategoryPicker';
 import { SiteIcon } from './src/components/SiteIcon';
 import { VariantSelector } from './src/components/VariantSelector';
@@ -65,6 +66,8 @@ import { clearDiscoveryData, DISCOVERY_PARSER_VERSION } from './src/data/discove
 import { saveDiscoveryFeedSnapshot } from './src/data/discoveryFeedSnapshot';
 import { getDiscoveryWatch } from './src/data/discoveryWatch';
 import { addWatchedLink, listWatchedLinks, markWatchedLinkSeen, saveWatchedLink } from './src/data/watchedLinks';
+import { createTrackedProduct, deleteAllLocalData, getTrackedProduct, recordSuccessfulCheck } from './src/data/database';
+import type { DeletedTrackedProduct } from './src/data/database';
 import { isDiscoveryForegroundActive } from './src/domain/discoveryForeground';
 import { CheckStatus, TrackedProduct } from './src/domain/types';
 
@@ -3512,6 +3515,402 @@ describe('Watchlist watched lists', () => {
       listTracked.mockRestore();
       await act(async () => tree?.unmount());
     }
+  });
+});
+
+describe('Watchlist product swipe and menu actions', () => {
+  const flush = async (rounds = 3) => {
+    for (let index = 0; index < rounds; index += 1) {
+      await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+    }
+  };
+  const textOf = (tree: renderer.ReactTestRenderer) =>
+    tree.root.findAllByType(AppText).map((node) => [node.props.children].flat().join('')).join(' ');
+  let tree: renderer.ReactTestRenderer | undefined;
+
+  async function seedProduct(title: string, priceMinor: number, slug: string): Promise<number> {
+    return createTrackedProduct({
+      sourceUrl: `https://www.noon.com/uae-en/example/${slug}/p/`,
+      checkPreference: 'daily',
+      alertMode: 'price_drop',
+      parsed: {
+        siteKey: 'noon',
+        canonicalUrl: `https://www.noon.com/uae-en/example/${slug}/p/`,
+        title,
+        priceMinor,
+        currency: 'AED',
+        availability: 'in_stock'
+      }
+    });
+  }
+
+  beforeEach(async () => {
+    await deleteAllLocalData();
+  });
+
+  afterEach(async () => {
+    if (tree) {
+      await act(async () => { tree?.unmount(); });
+      tree = undefined;
+    }
+    jest.restoreAllMocks();
+  });
+
+  it('rechecks one product from the overflow sheet, shows inline progress and updates in place', async () => {
+    const firstId = await seedProduct('Example headphones', 19900, 'N77');
+    const secondId = await seedProduct('Second headphones', 25000, 'N88');
+    let releaseCheck!: () => void;
+    const checkGate = new Promise<void>((resolve) => { releaseCheck = resolve; });
+    const checkSpy = jest.spyOn(require('./src/domain/checker'), 'checkProductById').mockImplementation(async (productId) => {
+      const id = Number(productId);
+      await checkGate;
+      const product = await getTrackedProduct(id);
+      if (!product) { return; }
+      await recordSuccessfulCheck(product, {
+        siteKey: product.siteKey,
+        canonicalUrl: product.canonicalUrl || product.url,
+        title: product.title,
+        priceMinor: 14900,
+        currency: 'AED',
+        availability: 'in_stock'
+      }, 'manual_single');
+    });
+
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    expect(tree!.root.findAllByType(SwipeableProductRow)).toHaveLength(2);
+
+    const more = tree!.root.findAll((node) =>
+      node.props.accessibilityLabel === 'More actions for Example headphones' && typeof node.props.onPress === 'function'
+    )[0];
+    expect(more).toBeDefined();
+    await act(async () => { more.props.onPress(); });
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-item-actions-sheet' }).length).toBeGreaterThan(0);
+
+    const recheck = tree!.root.findAllByProps({ testID: 'watchlist-action-recheck' })
+      .find((node) => typeof node.props.onPress === 'function');
+    expect(recheck).toBeDefined();
+    await act(async () => {
+      recheck!.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(checkSpy).toHaveBeenCalledWith(firstId);
+    const checkingCard = tree!.root.findAllByProps({ testID: `product-card-${firstId}` })[0];
+    expect(checkingCard.props.accessibilityState).toMatchObject({ busy: true });
+    expect(textOf(tree!)).toContain('Checking price');
+    const checkAll = tree!.root.findAll((node) => node.props.testID === 'watchlist-check-all' && typeof node.props.onPress === 'function')[0];
+    expect(checkAll.props.disabled).toBe(true);
+
+    await act(async () => {
+      releaseCheck();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+
+    expect(textOf(tree!)).toContain('AED 149');
+    expect(textOf(tree!)).toContain('Second headphones');
+    expect(textOf(tree!)).not.toContain('Checking price');
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(checkSpy).not.toHaveBeenCalledWith(secondId);
+    expect(tree!.root.findAllByProps({ testID: `product-card-${firstId}` })[0].props.accessibilityState.busy).toBe(false);
+  }, 20000);
+
+  it('removes a product via the swipe row action and restores it with Undo', async () => {
+    const id = await seedProduct('Swipe remove product', 19900, 'N77');
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+
+    const row = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === id)!;
+    expect(row.props.disabled).toBe(false);
+    await act(async () => {
+      row.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+
+    expect(await getTrackedProduct(id)).toBeUndefined();
+    expect(tree!.root.findAllByType(SwipeableProductRow)).toHaveLength(0);
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' }).length).toBeGreaterThan(0);
+    const undo = tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' &&
+      node.props.accessibilityLabel.startsWith('Undo removing') &&
+      typeof node.props.onPress === 'function'
+    )[0];
+    expect(undo).toBeDefined();
+
+    await act(async () => {
+      undo.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+
+    expect(await getTrackedProduct(id)).toBeDefined();
+    expect(tree!.root.findAllByType(SwipeableProductRow)).toHaveLength(1);
+    expect(textOf(tree!)).toContain('Swipe remove product');
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' })).toHaveLength(0);
+  }, 20000);
+
+  it('keeps a failed Undo recoverable so Retry can restore the product', async () => {
+    const id = await seedProduct('Retry product', 19900, 'N77');
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const row = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === id)!;
+    await act(async () => {
+      row.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    expect(await getTrackedProduct(id)).toBeUndefined();
+    const restoreSpy = jest.spyOn(require('./src/data/database'), 'restoreDeletedTrackedProduct')
+      .mockRejectedValueOnce(new Error('storage unavailable'));
+
+    const undo = tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' &&
+      node.props.accessibilityLabel.startsWith('Undo removing') &&
+      typeof node.props.onPress === 'function'
+    )[0];
+    await act(async () => {
+      undo.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(4);
+    expect(restoreSpy).toHaveBeenCalledTimes(1);
+    expect(await getTrackedProduct(id)).toBeUndefined();
+    expect(textOf(tree!)).toContain("Couldn't restore. Tap Retry.");
+    const retry = tree!.root.findAll((node) =>
+      node.props.accessibilityLabel === 'Retry restoring Retry product' && typeof node.props.onPress === 'function'
+    )[0];
+    expect(retry).toBeDefined();
+
+    await act(async () => {
+      retry.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    expect(restoreSpy).toHaveBeenCalledTimes(2);
+    expect(await getTrackedProduct(id)).toBeDefined();
+    expect(tree!.root.findAllByType(SwipeableProductRow)).toHaveLength(1);
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' })).toHaveLength(0);
+  }, 20000);
+
+  it('clears a per-item check error on removal so Undo does not restore stale error text', async () => {
+    const id = await seedProduct('Error product', 19900, 'N77');
+    const checkSpy = jest.spyOn(require('./src/domain/checker'), 'checkProductById').mockRejectedValue(new Error('network down'));
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const row = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === id)!;
+    await act(async () => {
+      row.props.onRecheck();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(4);
+    expect(checkSpy).toHaveBeenCalledWith(id);
+    expect(textOf(tree!)).toContain("Couldn't check price. Try again.");
+
+    const rowAfterError = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === id)!;
+    await act(async () => {
+      rowAfterError.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    const undo = tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' &&
+      node.props.accessibilityLabel.startsWith('Undo removing') &&
+      typeof node.props.onPress === 'function'
+    )[0];
+    await act(async () => {
+      undo.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    expect(textOf(tree!)).toContain('Error product');
+    expect(textOf(tree!)).not.toContain("Couldn't check price. Try again.");
+  }, 20000);
+
+  it('blocks a new removal while an Undo is restoring so neither recovery is lost', async () => {
+    const firstId = await seedProduct('First racing product', 19900, 'N77');
+    const secondId = await seedProduct('Second racing product', 25000, 'N88');
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const firstRow = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === firstId)!;
+    await act(async () => {
+      firstRow.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+
+    let releaseRestore!: () => void;
+    const restoreGate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    const databaseModule = require('./src/data/database');
+    const originalRestore = databaseModule.restoreDeletedTrackedProduct;
+    jest.spyOn(databaseModule, 'restoreDeletedTrackedProduct').mockImplementation(async (record) => {
+      await restoreGate;
+      return originalRestore(record as DeletedTrackedProduct);
+    });
+    const undo = tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' &&
+      node.props.accessibilityLabel.startsWith('Undo removing') &&
+      typeof node.props.onPress === 'function'
+    )[0];
+    await act(async () => {
+      undo.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    const secondRow = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === secondId)!;
+    await act(async () => {
+      secondRow.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    expect(await getTrackedProduct(secondId)).toBeDefined();
+
+    await act(async () => {
+      releaseRestore();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    expect(await getTrackedProduct(firstId)).toBeDefined();
+    expect(await getTrackedProduct(secondId)).toBeDefined();
+    expect(tree!.root.findAllByType(SwipeableProductRow)).toHaveLength(2);
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' })).toHaveLength(0);
+  }, 20000);
+
+  it('rolls back a removal that finishes while an earlier Undo is still in flight', async () => {
+    const firstId = await seedProduct('Paused undo product', 19900, 'N77');
+    const secondId = await seedProduct('Slow delete product', 25000, 'N88');
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const firstRow = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === firstId)!;
+    await act(async () => {
+      firstRow.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+
+    const databaseModule = require('./src/data/database');
+    const originalDelete = databaseModule.deleteTrackedProductWithRecovery;
+    const originalRestore = databaseModule.restoreDeletedTrackedProduct;
+    let releaseDelete!: () => void;
+    const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+    const deleteSpy = jest.spyOn(databaseModule, 'deleteTrackedProductWithRecovery').mockImplementationOnce(async (id) => {
+      await deleteGate;
+      return originalDelete(id);
+    });
+    let releaseRestore!: () => void;
+    const restoreGate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    jest.spyOn(databaseModule, 'restoreDeletedTrackedProduct').mockImplementation(async (record) => {
+      const deleted = record as DeletedTrackedProduct;
+      if (deleted.product.id === firstId) {
+        await restoreGate;
+      }
+      return originalRestore(deleted);
+    });
+
+    const secondRow = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === secondId)!;
+    await act(async () => {
+      secondRow.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    expect(deleteSpy).toHaveBeenCalledWith(secondId);
+
+    const undo = tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' &&
+      node.props.accessibilityLabel.startsWith('Undo removing') &&
+      typeof node.props.onPress === 'function'
+    )[0];
+    await act(async () => {
+      undo.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    // Let the slow delete finish while Undo is still waiting to restore.
+    await act(async () => {
+      releaseDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(4);
+    expect(await getTrackedProduct(secondId)).toBeDefined();
+    expect(await getTrackedProduct(firstId)).toBeUndefined();
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' }).length).toBeGreaterThan(0);
+
+    await act(async () => {
+      releaseRestore();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    expect(await getTrackedProduct(firstId)).toBeDefined();
+    expect(await getTrackedProduct(secondId)).toBeDefined();
+    expect(tree!.root.findAllByType(SwipeableProductRow)).toHaveLength(2);
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' })).toHaveLength(0);
+  }, 20000);
+
+  it('does not silently clear Undo when restore returns false without the exact product', async () => {
+    const id = await seedProduct('Collision product', 19900, 'N77');
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const row = tree!.root.findAllByType(SwipeableProductRow).find((node) => node.props.productId === id)!;
+    await act(async () => {
+      row.props.onDelete();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    jest.spyOn(require('./src/data/database'), 'restoreDeletedTrackedProduct').mockResolvedValue(false);
+    const undo = tree!.root.findAll((node) =>
+      typeof node.props.accessibilityLabel === 'string' &&
+      node.props.accessibilityLabel.startsWith('Undo removing') &&
+      typeof node.props.onPress === 'function'
+    )[0];
+    await act(async () => {
+      undo.props.onPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush(6);
+    expect(await getTrackedProduct(id)).toBeUndefined();
+    expect(tree!.root.findAllByProps({ testID: 'watchlist-undo-bar' }).length).toBeGreaterThan(0);
+    expect(textOf(tree!)).toContain("Couldn't restore: that product ID is already in use.");
+    expect(tree!.root.findAll((node) =>
+      node.props.accessibilityLabel === 'Retry restoring Collision product' && typeof node.props.onPress === 'function'
+    )[0]).toBeDefined();
+  }, 20000);
+
+  it('keeps long-press selection and disables swipe and overflow actions while selecting', async () => {
+    const id = await seedProduct('Selection product', 19900, 'N77');
+    await act(async () => {
+      tree = renderer.create(<TabsScreen tab="watchlist" navigate={jest.fn()} />);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    const card = tree!.root.findAllByProps({ testID: `product-card-${id}` })[0];
+    await act(async () => {
+      card.props.onLongPress();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+
+    expect(tree!.root.findAllByType(SwipeableProductRow)[0].props.disabled).toBe(true);
+    expect(tree!.root.findAll((node) => node.props.accessibilityLabel === 'More actions for Selection product')).toHaveLength(0);
+    expect(textOf(tree!)).toContain('1 selected');
+    expect(card.props.onAccessibilityAction).toBeUndefined();
   });
 });
 
