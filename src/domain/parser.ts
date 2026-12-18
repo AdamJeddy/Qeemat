@@ -8,6 +8,7 @@ import { withBflSizeVariants } from './bfl';
 import { parseHmCatalogue } from './hm';
 import { extractProductMetadata, mergeProductMetadata, metadataForVariant } from './productMetadata';
 import { isAmazonShortLink, resolveAmazonShortLink } from './amazonShortLinks';
+import { htmlToText, stripHtmlBlocks } from './htmlText';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -123,7 +124,7 @@ async function parseProductViaWebView(
     return undefined;
   }
 
-  if (isBlockedHtml(webViewHtml)) {
+  if (isBlockedHtml(webViewHtml) || (siteKey === 'amazon_ae' && isAmazonCheckpointHtml(webViewHtml))) {
     return {
       ok: false,
       code: 'blocked',
@@ -869,22 +870,105 @@ function parseAymProduct(siteKey: SiteKey, inputUrl: string, html: string): Pars
   };
 }
 
+const AMAZON_OUT_OF_STOCK_MARKERS = [
+  'currently unavailable',
+  'temporarily out of stock',
+  'out of stock',
+  'not in stock',
+  'not available to ship',
+  "we don't know when or if this item will be back in stock",
+  'sold out'
+] as const;
+
+const AMAZON_IN_STOCK_MARKERS = [
+  'in stock',
+  'usually ships within'
+] as const;
+
+function includesAnyAmazonPhrase(value: string, markers: readonly string[]): boolean {
+  const normalized = value.toLowerCase();
+  return markers.some((marker) => normalized.includes(marker));
+}
+
+function extractAmazonTitle(html: string): string | undefined {
+  return (
+    matchString(html, /id=["']productTitle["'][^>]*>\s*([^<]+?)\s*<\/span>/i) ??
+    matchString(
+      html,
+      /<h1\b[^>]*\bdata-feature-name=["']title["'][^>]*>[\s\S]{0,600}?<span\b[^>]*\bid=["']title["'][^>]*>\s*([^<]+?)\s*<\/span>/i
+    )
+  );
+}
+
+function cleanAmazonMetaTitle(title: string | undefined): string | undefined {
+  if (!title) {
+    return undefined;
+  }
+  const normalized = collapseText(title);
+  if (!normalized) {
+    return undefined;
+  }
+  return normalized.replace(/\s+:\s+Amazon(?:\.[a-z]{2,3}){1,2}\s*:\s*[^:]{1,40}$/i, '').trim() || normalized;
+}
+
+function extractAmazonLandingImageTag(html: string): string | undefined {
+  return /<img\b[^>]*\sid=["']landingImage["'][^>]*>/i.exec(html)?.[0];
+}
+
+function extractAmazonMobileImageUrl(visibleHtml: string, rawHtml: string): string | undefined {
+  const imageBlock = extractHtmlElementById(visibleHtml, 'imageBlock_feature_div');
+  if (!imageBlock) {
+    return matchString(rawHtml, /"landingImageUrl"\s*:\s*"([^"]+)"/i);
+  }
+  for (const tag of imageBlock.match(/<img\b[^>]*>/gi) ?? []) {
+    const classes = (htmlAttribute(tag, 'class') ?? '').split(/\s+/);
+    const isProductImage = classes.includes('product-image') || htmlAttribute(tag, 'id') === 'main-image';
+    if (!isProductImage) {
+      continue;
+    }
+    const candidate =
+      htmlAttribute(tag, 'data-a-hires') ??
+      htmlAttribute(tag, 'data-src') ??
+      htmlAttribute(tag, 'src');
+    if (candidate && /^https?:\/\//i.test(candidate) && !/grey-pixel|transparent-pixel/i.test(candidate)) {
+      return candidate;
+    }
+  }
+  return matchString(rawHtml, /"landingImageUrl"\s*:\s*"([^"]+)"/i);
+}
+
+function extractAmazonAvailabilityRegions(
+  visibleHtml: string
+): { markup: string; text?: string; availabilityDiv?: string } {
+  const availabilityDiv = extractHtmlElementById(visibleHtml, 'availability');
+  const availabilityFeature = extractHtmlElementById(visibleHtml, 'availability_feature_div');
+  const outOfStock = extractHtmlElementById(visibleHtml, 'outOfStock');
+  const markup = [availabilityDiv, availabilityFeature, outOfStock]
+    .filter((value): value is string => Boolean(value))
+    .join(' ');
+  const text =
+    matchString(markup, /primary-availability-message[^>]*>\s*([^<]+?)\s*</i) ??
+    matchString(markup, /a-color-success[^>]*>\s*([^<]+?)\s*</i) ??
+    matchString(markup, /a-color-price[^>]*>\s*([^<]+?)\s*</i) ??
+    cleanText(htmlToText(markup));
+  return { markup, availabilityDiv, text: text || undefined };
+}
+
 function parseAmazonProduct(siteKey: SiteKey, inputUrl: string, html: string): ParsedProduct | undefined {
+  const visibleHtml = stripHtmlBlocks(html);
   const meta = extractMeta(html);
   const title =
-    matchString(html, /id=["']productTitle["'][^>]*>\s*([^<]+?)\s*<\/span>/i) ??
-    meta.title ??
+    extractAmazonTitle(visibleHtml) ??
+    cleanAmazonMetaTitle(meta.title) ??
     matchString(html, /"title"\s*:\s*"([^"]{3,240})"/);
+  const landingImageTag = extractAmazonLandingImageTag(visibleHtml);
   const imageUrl =
-    matchString(html, /id=["']landingImage["'][^>]+data-old-hires=["']([^"']+)["']/i) ??
-    extractAmazonDynamicImageUrl(html) ??
-    matchString(html, /id=["']landingImage["'][^>]+src=["']([^"']+)["']/i) ??
+    (landingImageTag ? htmlAttribute(landingImageTag, 'data-old-hires') : undefined) ??
+    extractAmazonDynamicImageUrl(visibleHtml) ??
+    (landingImageTag ? htmlAttribute(landingImageTag, 'src') : undefined) ??
+    extractAmazonMobileImageUrl(visibleHtml, html) ??
     meta.imageUrl;
-  const availabilityText =
-    matchString(html, /id=["']availability["'][\s\S]{0,8000}?primary-availability-message[^>]*>\s*([^<]+?)\s*</i) ??
-    matchString(html, /id=["']availability["'][\s\S]{0,8000}?a-color-success[^>]*>\s*([^<]+?)\s*</i) ??
-    matchString(html, /id=["']availability["'][\s\S]{0,8000}?a-color-price[^>]*>\s*([^<]+?)\s*</i);
-  const availability = parseAmazonAvailability(availabilityText, html);
+  const availability = parseAmazonAvailability(visibleHtml);
   // An OOS page can include prices from recommendation carousels. They do not
   // describe the tracked product, so leave the price unset and preserve the
   // product's last known value in storage.
@@ -2891,57 +2975,63 @@ function parseAymAvailability(variation: JsonRecord | undefined, html: string): 
   return parseAvailability(matchString(html, /class=["'][^"']*\b(instock|outofstock)\b[^"']*["']/i));
 }
 
-function parseAmazonAvailability(value: string | undefined, html: string): Availability {
+function parseAmazonAvailability(visibleHtml: string): Availability {
+  const availabilityRegions = extractAmazonAvailabilityRegions(visibleHtml);
+  const value = availabilityRegions.text;
+  const normalizedValue = value?.toLowerCase() ?? '';
+  if (includesAnyAmazonPhrase(normalizedValue, AMAZON_OUT_OF_STOCK_MARKERS)) {
+    return 'out_of_stock';
+  }
   const parsed = parseAvailability(value);
   if (parsed !== 'unknown') {
     return parsed;
   }
 
-  const normalizedValue = value?.toLowerCase() ?? '';
-  if (normalizedValue.includes('in stock')) {
+  if (includesAnyAmazonPhrase(normalizedValue, AMAZON_IN_STOCK_MARKERS)) {
     return 'in_stock';
   }
 
-  // Explicit OOS messages in the extracted availability text
+  // Explicit OOS containers are product-scoped evidence. Only inspect visible
+  // markup: Amazon embeds phrases such as "currently unavailable" in script
+  // localisation data even on in-stock product pages.
   if (
-    normalizedValue.includes('currently unavailable') ||
-    normalizedValue.includes('temporarily out of stock') ||
-    normalizedValue.includes("we don't know when or if this item will be back in stock")
+    extractHtmlElementById(visibleHtml, 'outOfStock') ||
+    extractHtmlElementById(visibleHtml, 'outOfStockBuyBox_feature_div')
   ) {
     return 'out_of_stock';
   }
 
-  const normalizedHtml = html.toLowerCase();
-
-  // Definitive OOS signals — check BEFORE the vague whole-page "in stock" heuristic
-  // since OOS pages with recommendation carousels often contain "In Stock" labels
-  // on recommended products
-  if (
-    normalizedHtml.includes('currently unavailable') ||
-    normalizedHtml.includes('temporarily out of stock') ||
-    normalizedHtml.includes("we don't know when or if this item will be back in stock")
-  ) {
+  const availabilityText = htmlToText(availabilityRegions.markup);
+  if (includesAnyAmazonPhrase(availabilityText, AMAZON_OUT_OF_STOCK_MARKERS)) {
     return 'out_of_stock';
   }
-
-  // Amazon occasionally uses id="outOfStock" on the availability div
-  if (/id=["']outOfStock["']/i.test(html)) {
-    return 'out_of_stock';
-  }
-
-  // In-stock heuristic: primary-availability-message with "in stock" sentinel nearby.
-  // Only trigger this when no definitive OOS signal was found above.
-  if (normalizedHtml.includes('primary-availability-message') && normalizedHtml.includes('in stock')) {
+  if (includesAnyAmazonPhrase(availabilityText, AMAZON_IN_STOCK_MARKERS)) {
     return 'in_stock';
   }
 
-  // Edge case: availability div with a-price class (not green) but no a-color-success
-  // Often indicates unavailable items listed by third-party sellers
-  const availabilityDiv = html.match(
-    /id=["']availability["'][\s\S]{0,800}?<\/div>/i
-  );
-  if (availabilityDiv?.[0]) {
-    const avDiv = availabilityDiv[0].toLowerCase();
+  // The mobile layout leaves the availability widget empty but keeps the
+  // buy-box actions. A product-scoped Add to cart/Buy Now is positive stock
+  // evidence once explicit OOS containers have been ruled out.
+  const buyBox =
+    extractHtmlElementById(visibleHtml, 'desktop_buybox') ??
+    extractHtmlElementById(visibleHtml, 'buybox');
+  if (buyBox) {
+    const buyBoxText = htmlToText(buyBox);
+    if (includesAnyAmazonPhrase(buyBoxText, AMAZON_OUT_OF_STOCK_MARKERS)) {
+      return 'out_of_stock';
+    }
+    if (
+      /\badd to cart\b|\bbuy now\b/i.test(buyBoxText) ||
+      /<input\b[^>]*\sid=["']add-to-cart-button["']/i.test(buyBox)
+    ) {
+      return 'in_stock';
+    }
+  }
+
+  // Edge case: availability div with a-price class (not green) but no a-color-success.
+  // Often indicates unavailable items listed by third-party sellers.
+  if (availabilityRegions.availabilityDiv) {
+    const avDiv = availabilityRegions.availabilityDiv.toLowerCase();
     const hasSuccess = avDiv.includes('a-color-success');
     const hasPrice = avDiv.includes('a-color-price');
     const hasAtAGlance = avDiv.includes('a-color-attained');
@@ -3043,6 +3133,19 @@ function findHtmlElementEnd(html: string, openingTag: RegExpExecArray): number |
   return undefined;
 }
 
+function extractHtmlElementById(html: string, id: string): string | undefined {
+  const openingTagPattern = new RegExp(
+    `<([a-z][\\w:-]*)\\b[^>]*\\sid=["']${escapeRegExp(id)}["'][^>]*>`,
+    'i'
+  );
+  const openingTag = openingTagPattern.exec(html);
+  if (!openingTag || openingTag.index === undefined) {
+    return undefined;
+  }
+  const end = findHtmlElementEnd(html, openingTag);
+  return end === undefined ? undefined : html.slice(openingTag.index, end);
+}
+
 function extractAmazonBuyBoxHtml(html: string): string | undefined {
   const startMatch = /<div\b[^>]*id=["'](?:corePriceDisplay_desktop_feature_div|corePrice_feature_div)["'][^>]*>/i.exec(html);
   if (!startMatch || startMatch.index === undefined) {
@@ -3065,10 +3168,12 @@ function extractAmazonBuyBoxHtml(html: string): string | undefined {
 }
 
 function extractAmazonDynamicImageUrl(html: string): string | undefined {
-  const dynamicImageJson = matchString(html, /id=["']landingImage["'][^>]+data-a-dynamic-image=["']([^"']+)["']/i);
-  if (!dynamicImageJson) {
+  const landingImageTag = extractAmazonLandingImageTag(html);
+  const dynamicImageAttribute = landingImageTag?.match(/\bdata-a-dynamic-image\s*=\s*(["'])([\s\S]*?)\1/i)?.[2];
+  if (!dynamicImageAttribute) {
     return undefined;
   }
+  const dynamicImageJson = decodeHtmlEntities(unescapeJsonString(dynamicImageAttribute));
 
   try {
     const parsed = JSON.parse(dynamicImageJson) as Record<string, [number, number]>;
