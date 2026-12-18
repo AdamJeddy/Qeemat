@@ -78,6 +78,13 @@ body > [data-qeemat-alert] {
   overflow: hidden;
 }
 
+/* Horizontal drags over titles/meta must reach the row's PanResponder
+   instead of starting a browser text selection (all web breakpoints). */
+[data-testid^='watchlist-swipe-row-'] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 @media (min-width: 480px) {
   :root {
     --qeemat-frame-top: 16px;

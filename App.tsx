@@ -3577,6 +3577,9 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
   const checkingRef = useRef(false);
   const undoingRef = useRef(false);
   const restoringRef = useRef(false);
+  const removingCountRef = useRef(0);
+  const undoNoticeRef = useRef<WatchedListUndoNotice | undefined>(undefined);
+  const pendingUndoRef = useRef<WatchedListUndoNotice | undefined>(undefined);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const { width: windowWidth } = useWindowDimensions();
   const gridColumns = windowWidth >= 1000 ? 4 : windowWidth >= 700 ? 3 : 2;
@@ -3587,6 +3590,9 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
       mounted.current = false;
       checkingRef.current = false;
       restoringRef.current = false;
+      removingCountRef.current = 0;
+      undoNoticeRef.current = undefined;
+      pendingUndoRef.current = undefined;
       if (undoTimerRef.current !== undefined) {
         clearTimeout(undoTimerRef.current);
         undoTimerRef.current = undefined;
@@ -3631,18 +3637,32 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
 
   function showUndoNotice(next: WatchedListUndoNotice) {
     clearUndoTimer();
+    undoNoticeRef.current = next;
     setUndoNotice(next);
     undoTimerRef.current = setTimeout(() => {
       undoTimerRef.current = undefined;
       if (mounted.current) {
-        setUndoNotice(undefined);
+        undoNoticeRef.current = undefined;
+        if (pendingUndoRef.current) {
+          const pending = pendingUndoRef.current;
+          pendingUndoRef.current = undefined;
+          showUndoNotice(pending);
+        } else {
+          setUndoNotice(undefined);
+        }
       }
     }, UNDO_WINDOW_MS);
   }
 
   function dismissUndoNotice() {
     clearUndoTimer();
+    undoNoticeRef.current = undefined;
     setUndoNotice(undefined);
+    if (pendingUndoRef.current) {
+      const pending = pendingUndoRef.current;
+      pendingUndoRef.current = undefined;
+      showUndoNotice(pending);
+    }
   }
 
   function changeViewMode(mode: WatchedListViewMode) {
@@ -3651,7 +3671,7 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
   }
 
   async function checkNow(sourceProductId?: string) {
-    if (checkingRef.current || undoingRef.current || restoringRef.current) { return; }
+    if (checkingRef.current || undoingRef.current || restoringRef.current || removingCountRef.current > 0) { return; }
     checkingRef.current = true;
     setCheckingProductId(sourceProductId);
     setChecking(true);
@@ -3704,34 +3724,41 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
     if (!link || checkingRef.current || undoingRef.current || restoringRef.current) { return; }
     setActionProductId(undefined);
     const recovery = captureWatchedProductRemovalRecovery(link, product.id);
-    let updated: WatchedLink | undefined;
+    removingCountRef.current += 1;
     try {
-      updated = await ignoreWatchedLinkProduct(linkId, product.id);
-    } catch {
-      updated = undefined;
-    }
-    if (!mounted.current) { return; }
-    if (undoingRef.current) {
-      // An Undo started while this ignore was in flight. Roll this removal
-      // back instead of replacing the active recovery notice.
-      if (updated) {
-        const rolledBack = await restoreWatchedLinkProductWithRecovery(linkId, recovery).catch(() => undefined);
-        if (!mounted.current) { return; }
-        if (rolledBack) {
-          setLink(rolledBack);
-          return;
-        }
-        setLink(updated);
-        setNotice({ tone: 'error', message: 'Could not remove the product. Try again.' });
+      let updated: WatchedLink | undefined;
+      try {
+        updated = await ignoreWatchedLinkProduct(linkId, product.id);
+      } catch {
+        updated = undefined;
       }
-      return;
+      if (!mounted.current) { return; }
+      if (undoingRef.current) {
+        // An Undo started while this ignore was in flight. Roll this removal
+        // back instead of replacing the active recovery notice.
+        if (updated) {
+          const rolledBack = await restoreWatchedLinkProductWithRecovery(linkId, recovery).catch(() => undefined);
+          if (!mounted.current) { return; }
+          if (rolledBack) {
+            setLink(rolledBack);
+            return;
+          }
+          // Keep the failed rollback recoverable; surface it once the active
+          // Undo notice settles.
+          pendingUndoRef.current = { product, recovery };
+          setLink(updated);
+        }
+        return;
+      }
+      if (!updated) {
+        setNotice({ tone: 'error', message: 'Could not remove the product. Try again.' });
+        return;
+      }
+      setLink(updated);
+      showUndoNotice({ product, recovery });
+    } finally {
+      removingCountRef.current = Math.max(0, removingCountRef.current - 1);
     }
-    if (!updated) {
-      setNotice({ tone: 'error', message: 'Could not remove the product. Try again.' });
-      return;
-    }
-    setLink(updated);
-    showUndoNotice({ product, recovery });
   }
 
   async function undoRemoval() {
@@ -3743,17 +3770,37 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
     try {
       const updated = await restoreWatchedLinkProductWithRecovery(linkId, current.recovery);
       if (!mounted.current) { return; }
+      if (undoNoticeRef.current !== current) { return; }
       if (updated) {
         setLink(updated);
+        setNotice(updated.products.some((product) => product.id === current.product.id)
+          ? undefined
+          : { tone: 'info', message: 'This product is no longer in the latest snapshot.' });
+        undoNoticeRef.current = undefined;
         setUndoNotice(undefined);
       } else {
         showUndoNotice({ ...current, error: "Couldn't restore. Tap Retry." });
       }
     } catch {
-      if (mounted.current) {
+      if (mounted.current && undoNoticeRef.current === current) {
         showUndoNotice({ ...current, error: "Couldn't restore. Tap Retry." });
       }
     } finally {
+      if (pendingUndoRef.current && mounted.current) {
+        const pending = pendingUndoRef.current;
+        if (undoNoticeRef.current) {
+          // The active Undo still needs its Retry notice; try rolling back
+          // the queued removal so it is not lost. Keep it queued on failure.
+          const rolledBack = await restoreWatchedLinkProductWithRecovery(linkId, pending.recovery).catch(() => undefined);
+          if (rolledBack && mounted.current) {
+            pendingUndoRef.current = undefined;
+            setLink(rolledBack);
+          }
+        } else {
+          pendingUndoRef.current = undefined;
+          showUndoNotice(pending);
+        }
+      }
       undoingRef.current = false;
       if (mounted.current) {
         setUndoing(false);
@@ -3762,17 +3809,28 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
   }
 
   async function restoreRemoved() {
-    if (!link || restoring || checkingRef.current || undoingRef.current) { return; }
+    if (!link || restoring || checkingRef.current || undoingRef.current || removingCountRef.current > 0) { return; }
     restoringRef.current = true;
     setRestoring(true);
     try {
+      let failed = 0;
       for (const productId of link.ignoredProductIds) {
-        await restoreWatchedLinkProduct(linkId, productId).catch(() => undefined);
+        const restored = await restoreWatchedLinkProduct(linkId, productId).catch(() => undefined);
+        if (!restored) { failed += 1; }
       }
       if (mounted.current) {
-        clearUndoTimer();
-        setUndoNotice(undefined);
-        setNotice({ tone: 'info', message: 'Restored removed products to this list.' });
+        if (failed === 0) {
+          clearUndoTimer();
+          undoNoticeRef.current = undefined;
+          pendingUndoRef.current = undefined;
+          setUndoNotice(undefined);
+          setNotice({ tone: 'info', message: 'Restored removed products to this list.' });
+        } else {
+          setNotice({
+            tone: 'error',
+            message: `Could not restore ${failed} removed ${failed === 1 ? 'product' : 'products'}. Try again.`
+          });
+        }
         await load();
       }
     } finally {

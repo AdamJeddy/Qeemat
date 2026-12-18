@@ -881,11 +881,12 @@ export type WatchedProductRemovalRecovery = {
   newProductIndex: number;
   newDetectedAt?: string;
   newAcknowledgedAt?: string;
+  lastSuccessAt?: string;
 };
 
 /** Snapshot the visibility and NEW state removed by an immediate undoable ignore. */
 export function captureWatchedProductRemovalRecovery(
-  link: Pick<WatchedLink, 'newProductIds' | 'newDetectedAt' | 'newAcknowledgedAt'>,
+  link: Pick<WatchedLink, 'newProductIds' | 'newDetectedAt' | 'newAcknowledgedAt' | 'lastSuccessAt'>,
   productId: string
 ): WatchedProductRemovalRecovery {
   const newProductIndex = link.newProductIds.indexOf(productId);
@@ -894,22 +895,26 @@ export function captureWatchedProductRemovalRecovery(
     wasNew: newProductIndex >= 0,
     newProductIndex,
     newDetectedAt: link.newDetectedAt,
-    newAcknowledgedAt: link.newAcknowledgedAt
+    newAcknowledgedAt: link.newAcknowledgedAt,
+    lastSuccessAt: link.lastSuccessAt
   };
 }
 
 /**
  * Undo an immediate removal. Unlike the "Restore removed products" row, an
  * Undo puts the product back in the New section and restores the NEW
- * timestamps when no newer discoveries exist. Current discoveries made while
- * the product was hidden are preserved.
+ * timestamps only when the product is still in the same snapshot and no
+ * newer successful check superseded it. Current discoveries made while the
+ * product was hidden are preserved.
  */
 export function restoreWatchedProductWithRecovery(
   link: WatchedLink,
   recovery: WatchedProductRemovalRecovery
 ): WatchedLink {
   const ignoredProductIds = (link.ignoredProductIds ?? []).filter((id) => id !== recovery.productId);
-  if (!recovery.wasNew) {
+  const productPresent = link.products.some((product) => product.id === recovery.productId);
+  const snapshotChanged = Boolean(link.lastSuccessAt && link.lastSuccessAt !== recovery.lastSuccessAt);
+  if (!recovery.wasNew || !productPresent || snapshotChanged) {
     return { ...link, ignoredProductIds };
   }
   const hadNewItems = link.newProductIds.length > 0;

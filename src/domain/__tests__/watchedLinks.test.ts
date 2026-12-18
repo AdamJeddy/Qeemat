@@ -609,7 +609,7 @@ describe('ignored watched products', () => {
     const acknowledged = acknowledgeWatchedLink(checked, t13);
     const recoveryP2 = captureWatchedProductRemovalRecovery(acknowledged, p2.id);
     const recoveryP3 = captureWatchedProductRemovalRecovery(acknowledged, p3.id);
-    expect(recoveryP2).toEqual({ productId: p2.id, wasNew: true, newProductIndex: 0, newDetectedAt: t12, newAcknowledgedAt: t13 });
+    expect(recoveryP2).toEqual({ productId: p2.id, wasNew: true, newProductIndex: 0, newDetectedAt: t12, newAcknowledgedAt: t13, lastSuccessAt: acknowledged.lastSuccessAt });
 
     const ignoredP2 = ignoreWatchedLinkProduct(acknowledged, p2.id);
     const ignoredBoth = ignoreWatchedLinkProduct(ignoredP2, p3.id);
@@ -669,6 +669,29 @@ describe('ignored watched products', () => {
     expect(restored.newProductIds).toEqual(checked.newProductIds);
     expect(restored.newDetectedAt).toBe(checked.newDetectedAt);
     expect(restored.newAcknowledgedAt).toBe(checked.newAcknowledgedAt);
+  });
+
+  it('does not restore NEW state after a newer successful snapshot omits or resets the product', () => {
+    const baseline = applyWatchedLinkCheck(makeWatchedLink(), [p1], t10).link;
+    const checked = applyWatchedLinkCheck(baseline, [p1, p2], t12).link;
+    const recovery = captureWatchedProductRemovalRecovery(checked, p2.id);
+    const ignored = ignoreWatchedLinkProduct(checked, p2.id);
+
+    const newerWithProduct = { ...ignored, lastSuccessAt: t14, products: [p1, p2] };
+    const restoredPresent = restoreWatchedProductWithRecovery(newerWithProduct, recovery);
+    expect(restoredPresent.ignoredProductIds).toEqual([]);
+    expect(restoredPresent.newProductIds).toEqual([]);
+    expect(restoredPresent.newDetectedAt).toBeUndefined();
+    expect(restoredPresent.newAcknowledgedAt).toBeUndefined();
+    expect(restoredPresent.products.map((entry) => entry.id)).toEqual([p1.id, p2.id]);
+
+    const newerWithoutProduct = { ...ignored, lastSuccessAt: t14, products: [p1] };
+    const restoredAbsent = restoreWatchedProductWithRecovery(newerWithoutProduct, recovery);
+    expect(restoredAbsent.ignoredProductIds).toEqual([]);
+    expect(restoredAbsent.newProductIds).toEqual([]);
+    expect(restoredAbsent.newDetectedAt).toBeUndefined();
+    expect(restoredAbsent.newAcknowledgedAt).toBeUndefined();
+    expect(restoredAbsent.products.map((entry) => entry.id)).toEqual([p1.id]);
   });
 });
 
