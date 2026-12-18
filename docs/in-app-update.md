@@ -2,7 +2,7 @@
 
 Qeemat can download and install a newer GitHub release without leaving the app. The flow shipped in [v0.6.5-alpha](https://github.com/AdamJeddy/Qeemat/releases/tag/v0.6.5-alpha); this document records the shipped flow, its constraints and the device verification for issue #83, plus the background notification copy.
 
-**Status for v0.7.0-alpha (17 December 2026):** the updater flow is unchanged; the live verification below is dated 16 December 2026 (before the v0.7.0-alpha build) and is kept as evidence. Publish the v0.7.0-alpha APK asset so this flow can offer it over v0.6.5-alpha.
+**Status for v0.7.0-alpha (18 December 2026):** the updater flow is unchanged; the live verification below is dated 16 December 2026 (before the v0.7.0-alpha build) and is kept as evidence. Publish the v0.7.0-alpha APK asset so this flow can offer it over v0.6.5-alpha.
 
 ## Flow
 
