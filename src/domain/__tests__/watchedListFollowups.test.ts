@@ -362,7 +362,7 @@ describe('watched-list background cadence', () => {
       dueOnly: true,
       nowMs
     });
-    expect(WATCHED_LINK_BACKGROUND_LIMIT).toBe(2);
+    expect(WATCHED_LINK_BACKGROUND_LIMIT).toBe(6);
     expect(results.map((result) => result.ok ? result.link.id : 'failed')).toEqual(['bfl-never', 'bfl-older']);
     expect(fetchHtml).toHaveBeenCalledTimes(2);
 
@@ -377,6 +377,85 @@ describe('watched-list background cadence', () => {
     });
     expect(fresh).toEqual([]);
     expect(fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it('uses four slots for expanded lists but limits each retailer to two and rotates older queries', async () => {
+    const bfl = Array.from({ length: 10 }, (_, index) => variantLink(`bfl-${index}`, t09));
+    const ay = [ayLink({ id: 'ay-first' }), ayLink({ id: 'ay-second' })];
+    let links = [...bfl, ...ay];
+    const checked = new Set<string>();
+    const initial = Date.parse('2026-12-16T20:00:00.000Z');
+    for (let run = 0; run < 5; run += 1) {
+      const nowMs = initial + run * 3 * 60 * 60 * 1000;
+      const results = await checkWatchedLinksInBackground({
+        listLinks: async () => links,
+        fetchHtml: async (url) => url === ayUrl ? wooPage([1]) : listing(1),
+        fetchPageHtml: async () => '[]',
+        saveLink: async (link) => { links = links.map((entry) => entry.id === link.id ? link : entry); },
+        now: () => new Date(nowMs).toISOString(),
+        nowMs,
+        dueOnly: true,
+        notifier: jest.fn(),
+        recordActivity: jest.fn()
+      });
+      expect(results.every((result) => result.ok)).toBe(true);
+      if (run === 0) { expect(results).toHaveLength(4); }
+      expect(results.filter((result) => result.link?.siteKey === 'brands_for_less')).toHaveLength(2);
+      for (const result of results) {
+        if (result.ok) { checked.add(result.link.id); }
+      }
+    }
+    expect(checked.size).toBe(12);
+  });
+
+  it('uses six slots for a large mixed watchlist and records failures honestly', async () => {
+    const bfl = Array.from({ length: 10 }, (_, index) => variantLink(`bfl-${index}`, t09));
+    const ay = Array.from({ length: 10 }, (_, index) => ayLink({ id: `ay-${index}`, lastCheckedAt: t09 }));
+    const noon = Array.from({ length: 10 }, (_, index) => makeLink({
+      id: `noon-${index}`, siteKey: 'noon', url: 'https://www.noon.com/uae-en/search/?q=shoes', lastCheckedAt: t09
+    }));
+    const saveLink = jest.fn();
+    const results = await checkWatchedLinksInBackground({
+      listLinks: async () => [...bfl, ...ay, ...noon],
+      fetchHtml: async () => null,
+      saveLink,
+      now: () => t12,
+      nowMs: Date.parse('2026-12-16T20:00:00.000Z'),
+      dueOnly: true,
+      notifier: jest.fn(),
+      recordActivity: jest.fn()
+    });
+    expect(results).toHaveLength(6);
+    expect(results.every((result) => !result.ok)).toBe(true);
+    for (const site of ['brands_for_less', 'ay_accessories', 'noon']) {
+      expect(results.filter((result) => result.link?.siteKey === site)).toHaveLength(2);
+    }
+    expect(saveLink).toHaveBeenCalledTimes(6);
+  });
+
+  it('rotates all 50 same-retailer queries without increasing the retailer burst limit', async () => {
+    let links = Array.from({ length: 50 }, (_, index) => variantLink(`bfl-${index}`, t09));
+    const checked = new Set<string>();
+    const initial = Date.parse('2026-12-16T20:00:00.000Z');
+    for (let run = 0; run < 25; run += 1) {
+      const nowMs = initial + run * 3 * 60 * 60 * 1000;
+      const results = await checkWatchedLinksInBackground({
+        listLinks: async () => links,
+        fetchHtml: async () => listing(1),
+        saveLink: async (link) => { links = links.map((entry) => entry.id === link.id ? link : entry); },
+        now: () => new Date(nowMs).toISOString(),
+        nowMs,
+        dueOnly: true,
+        notifier: jest.fn(),
+        recordActivity: jest.fn()
+      });
+      expect(results).toHaveLength(2);
+      expect(results.every((result) => result.ok)).toBe(true);
+      for (const result of results) {
+        if (result.ok) { checked.add(result.link.id); }
+      }
+    }
+    expect(checked.size).toBe(50);
   });
 
   it('stops starting new checks once the run budget is spent', async () => {
@@ -413,6 +492,24 @@ describe('watched-list background cadence', () => {
 });
 
 describe('Check all lists', () => {
+  it('checks every query beyond the previous eight-list limit', async () => {
+    const links = Array.from({ length: 12 }, (_, index) => variantLink(`bfl-${index}`, t10));
+    const fetchHtml = jest.fn().mockResolvedValue(listing(1));
+    const progress = jest.fn();
+    const result = await checkAllWatchedLinksInForeground({
+      listLinks: async () => links,
+      fetchHtml,
+      saveLink: jest.fn(),
+      now: () => t12,
+      notifier: jest.fn(),
+      recordActivity: jest.fn(),
+      onProgress: progress
+    });
+    expect(result).toEqual(expect.objectContaining({ total: 12, checked: 12, failed: 0 }));
+    expect(fetchHtml).toHaveBeenCalledTimes(12);
+    expect(progress).toHaveBeenLastCalledWith(12, 12);
+  });
+
   it('checks every list sequentially, reports progress, suppresses notifications and counts failures', async () => {
     const first = baseline();
     const second = variantLink('bfl-two', t10);

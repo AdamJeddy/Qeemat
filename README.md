@@ -9,7 +9,7 @@ Qeemat is an Android-first, local-first shopping app for UAE retailers. It track
 ## Features
 
 - **Price tracking:** save products with price history, availability, variants, folders and alerts. Use **Check now** for one item or **Check all** for every active price and watched list.
-- **Watched lists:** watch any category, brand, sale, new-arrivals or search page. New items appear on the card and in Activity; notifications open the list and can be muted per list. Lists refresh every 3 hours (up to 2 per run; max 8).
+- **Watched lists:** watch any category, brand, sale, new-arrivals or search page. New items appear on the card and in Activity; notifications open the list and can be muted per list. Due lists are background-checked every 3 hours (up to 6 per run, at most 2 per retailer; 50 lists total).
 - **Explore and compare:** a watchlist-ranked feed plus cross-store search. Grouped offers open a compare sheet, and prices show direction since you last saw them.
 - **Product detail:** price insights, an interactive chart, and **Also available at other places** with conservatively matched other-store prices.
 - **Activity and alerts:** a local timeline of price, stock and new-product events, plus price-drop, any-change, target and back-in-stock alerts.

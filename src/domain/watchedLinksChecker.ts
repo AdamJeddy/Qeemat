@@ -21,12 +21,17 @@ import type { SiteKey, SnapshotSource } from './types';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
 /**
- * Dedicated watched-list refresh: two due lists per 3-hourly run. With the
- * maximum 8 lists and a 6-hour due interval, every list is checked at least
- * once a day (usually every 6–12 hours) while staying inside the headless
- * 300-second budget.
+ * Dedicated 3-hourly watched-list refresh: keep the old two-list batch for
+ * small watchlists and allow four or six due checks for expanded watchlists. Never
+ * start more than two lists for the same retailer in a run. Cadence is best
+ * effort under the existing time budget and Android scheduling.
  */
-export const WATCHED_LINK_BACKGROUND_LIMIT = 2;
+export const WATCHED_LINK_BACKGROUND_LIMIT = 6;
+const SMALL_WATCHLIST_LIMIT = 8;
+const SMALL_WATCHLIST_BATCH = 2;
+const MEDIUM_WATCHLIST_LIMIT = 24;
+const MEDIUM_WATCHLIST_BATCH = 4;
+const WATCHED_LINK_BACKGROUND_PER_SOURCE = 2;
 export const WATCHED_LINK_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Stop starting new list checks after this much wall clock; an in-flight one may finish. */
 export const WATCHED_LINK_BACKGROUND_BUDGET_MS = 180_000;
@@ -306,7 +311,7 @@ export async function checkWatchedLinkNow(
   dependencies: WatchedLinkCheckDependencies = {}
 ): Promise<WatchedLinkCheckResult> {
   const listLinks = dependencies.listLinks ?? listWatchedLinks;
-  const links = await listLinks().catch(() => []);
+  const links = await listLinks();
   const link = links.find((entry) => entry.id === linkId);
   if (!link) {
     return { ok: false, message: 'This watched link no longer exists.' };
@@ -337,7 +342,7 @@ export async function checkAllWatchedLinksInForeground(
 ): Promise<WatchedLinksBatchResult> {
   const { onProgress, ...dependencies } = options;
   const listLinks = dependencies.listLinks ?? listWatchedLinks;
-  const links = await listLinks().catch(() => []);
+  const links = await listLinks();
   const results: WatchedLinkCheckResult[] = [];
   let newProducts = 0;
   onProgress?.(0, links.length);
@@ -386,7 +391,8 @@ export async function hasDueWatchedListChecks(
 
 /**
  * Dedicated background refresh: due lists only, oldest/never-checked first,
- * at most `limit` (default 2) per run and no new starts after `budgetMs`.
+ * up to six per run (two or four for smaller watchlists), at most two per retailer,
+ * and no new starts after `budgetMs`.
  * Discovery no longer piggybacks a watched-list check.
  */
 export async function checkWatchedLinksInBackground(
@@ -400,7 +406,7 @@ export async function checkWatchedLinksInBackground(
   } = {}
 ): Promise<WatchedLinkCheckResult[]> {
   const listLinks = options.listLinks ?? listWatchedLinks;
-  const links = await listLinks().catch(() => []);
+  const links = await listLinks();
   if (!links.length) {
     return [];
   }
@@ -410,8 +416,11 @@ export async function checkWatchedLinksInBackground(
   if (!eligible.length) {
     return [];
   }
-  const limit = Math.max(1, Math.min(options.limit ?? WATCHED_LINK_BACKGROUND_LIMIT, eligible.length));
-  const picked = [...eligible]
+  const defaultLimit = links.length <= SMALL_WATCHLIST_LIMIT
+    ? SMALL_WATCHLIST_BATCH
+    : links.length <= MEDIUM_WATCHLIST_LIMIT ? MEDIUM_WATCHLIST_BATCH : WATCHED_LINK_BACKGROUND_LIMIT;
+  const limit = Math.max(1, Math.min(options.limit ?? defaultLimit, eligible.length, WATCHED_LINK_BACKGROUND_LIMIT));
+  const sorted = [...eligible]
     .sort((left, right) => {
       const leftChecked = left.lastCheckedAt ?? '';
       const rightChecked = right.lastCheckedAt ?? '';
@@ -419,8 +428,16 @@ export async function checkWatchedLinksInBackground(
         return leftChecked < rightChecked ? -1 : 1;
       }
       return left.createdAt.localeCompare(right.createdAt);
-    })
-    .slice(0, limit);
+    });
+  const picked: WatchedLink[] = [];
+  const sourceCounts = new Map<SiteKey, number>();
+  for (const link of sorted) {
+    const count = sourceCounts.get(link.siteKey) ?? 0;
+    if (count >= WATCHED_LINK_BACKGROUND_PER_SOURCE) { continue; }
+    picked.push(link);
+    sourceCounts.set(link.siteKey, count + 1);
+    if (picked.length >= limit) { break; }
+  }
 
   const clock = options.clock ?? Date.now;
   const budgetMs = options.budgetMs ?? WATCHED_LINK_BACKGROUND_BUDGET_MS;

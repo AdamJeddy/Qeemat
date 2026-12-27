@@ -10,8 +10,7 @@ import { runBackgroundUpdateCheck } from './src/domain/updateBackground';
 import { checkAllActiveProductsFromBackground, checkDueProducts } from './src/domain/checker';
 import {
   checkWatchedLinksInBackground,
-  WATCHED_LINK_BACKGROUND_BUDGET_MS,
-  WATCHED_LINK_BACKGROUND_LIMIT
+  WATCHED_LINK_BACKGROUND_BUDGET_MS
 } from './src/domain/watchedLinksChecker';
 import {
   markBackgroundRunCompleted,
@@ -58,13 +57,13 @@ AppRegistry.registerHeadlessTask('QeematBackgroundDiscoveryRefresh', () => async
 });
 
 // Dedicated watched-list refresh (3-hourly WorkManager job, independent of the
-// discovery batch): due lists only, oldest/never-checked first, at most two per
-// run inside a 180s start budget. Marking status powers Settings diagnostics.
+// discovery batch): due lists only, oldest/never-checked first, at most six
+// per run (two per retailer) inside the existing 180s start budget.
+// Marking status powers Settings diagnostics.
 AppRegistry.registerHeadlessTask('QeematBackgroundWatchedListRefresh', () => async (taskData) => {
   await markWatchedListRunStarted(taskData?.source ?? 'headless');
   try {
     const results = await checkWatchedLinksInBackground({
-      limit: WATCHED_LINK_BACKGROUND_LIMIT,
       dueOnly: true,
       budgetMs: WATCHED_LINK_BACKGROUND_BUDGET_MS
     });

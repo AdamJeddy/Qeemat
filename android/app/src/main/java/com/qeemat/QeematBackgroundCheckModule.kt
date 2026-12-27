@@ -78,8 +78,8 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
 
   /**
    * Dedicated watched-list refresh every 3 hours (independent of discovery).
-   * JS checks due lists oldest-first, at most 2 per run with a 180s start
-   * budget, so all 8 lists are covered at least once a day. The first fallback
+   * JS checks due lists oldest-first, up to 6 per run (at most 2 per retailer)
+   * with a 180s start budget; refresh frequency is best effort. The first fallback
    * starts 15 minutes after scheduling; opening the app queues a due-only
    * one-off catch-up.
    */

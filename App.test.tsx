@@ -2977,7 +2977,7 @@ describe('Watchlist watched lists', () => {
     }
   });
 
-  it('validates AddList input, saves the list, runs the first check and opens its detail', async () => {
+  it('validates AddList input, saves a ninth query, runs the first check and opens its detail', async () => {
     const products = [
       watchedProduct('2094948', 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black', { firstSeenAt: '2026-12-16T10:00:00.000Z' }),
       watchedProduct('2094169', 'Men Hommes Lace Up Training Shoes, Navy', { firstSeenAt: '2026-12-16T10:00:00.000Z' })
@@ -3016,11 +3016,16 @@ describe('Watchlist watched lists', () => {
       act(() => asProduct.props.onPress());
       expect(navigate).toHaveBeenCalledWith({ name: 'add', initialUrl: productUrl, autoParse: true });
 
+      for (let index = 0; index < 8; index += 1) {
+        const existing = await addWatchedLink(watchedUrl.replace('min=125', `min=${126 + index}`));
+        expect(existing.ok).toBe(true);
+      }
       act(() => input().props.onChangeText(watchedUrl));
       await act(async () => { await tree!.root.findByProps({ label: 'Track list' }).props.onPress(); await new Promise<void>((resolve) => setImmediate(resolve)); });
       await flush();
       const links = await listWatchedLinks();
-      expect(links).toHaveLength(1);
+      expect(links).toHaveLength(9);
+      expect(links.every((link) => link.siteKey === 'brands_for_less')).toBe(true);
       expect(mockCheckWatchedLinkNow).toHaveBeenCalledWith(links[0].id);
       expect(navigate).toHaveBeenCalledWith({ name: 'watchedList', id: links[0].id });
     } finally {
