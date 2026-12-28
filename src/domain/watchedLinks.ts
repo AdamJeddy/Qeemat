@@ -12,7 +12,8 @@ import type { WatchedListSource } from './watchedListSources';
 export { WATCHED_LIST_SOURCES } from './watchedListSources';
 export type { WatchedListExample, WatchedListExampleKind, WatchedListSource } from './watchedListSources';
 
-export const MAX_WATCHED_LINKS = 8;
+// Keep the total bounded on-device, but allow all slots for any one retailer.
+export const MAX_WATCHED_LINKS = 50;
 /** Up to two provider-feed pages (2 × 100) can be merged for watched lists. */
 export const MAX_WATCHED_LINK_PRODUCTS = 240;
 export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
