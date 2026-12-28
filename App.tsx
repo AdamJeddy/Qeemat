@@ -172,6 +172,7 @@ import { DISCOVERY_SOURCE_MAPS, selectDiscoveryCollections } from './src/domain/
 import {
   getWatchedListSource,
   isWatchedLinkUnread,
+  MAX_WATCHED_LINKS,
   normalizeWatchedLinkUrl,
   sortWatchedLinkProducts,
   sortWatchedListsForDisplay,
@@ -183,7 +184,7 @@ import {
   WatchedProductSort,
   WATCHED_LIST_SOURCES
 } from './src/domain/watchedLinks';
-import { checkAllWatchedLinksInForeground, checkWatchedLinkNow, hasDueWatchedListChecks } from './src/domain/watchedLinksChecker';
+import { checkAllWatchedLinksInForeground, checkWatchedLinkNow, hasDueWatchedListChecks, watchedListCoverage } from './src/domain/watchedLinksChecker';
 import { productImageSource } from './src/domain/imageRequests';
 import { getWatchedListBackgroundStatus, markWatchedListSchedule, WatchedListBackgroundStatus } from './src/domain/watchedListBackgroundStatus';
 
@@ -2838,6 +2839,11 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   const [urlInput, setUrlInput] = useState(initialUrl ?? '');
   const [inputError, setInputError] = useState<string>();
   const [existingId, setExistingId] = useState<string>();
+  const [savedLists, setSavedLists] = useState<WatchedLink[]>();
+  const [choosing, setChoosing] = useState(false);
+  const [candidate, setCandidate] = useState<WatchedLink>();
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState(false);
   const [adding, setAdding] = useState(false);
   const [selectedSiteKey, setSelectedSiteKey] = useState<SiteKey | undefined>(() => sourceForListUrl(initialUrl)?.siteKey);
   const [showStores, setShowStores] = useState(false);
@@ -2846,10 +2852,16 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   const selectedSource = getWatchedListSource(selectedSiteKey);
   const activeSource = detectedSource ?? selectedSource;
 
+  const loadLists = useCallback(async () => {
+    const lists = await listWatchedLinks().catch(() => undefined);
+    if (mounted.current) { setSavedLists(lists); }
+  }, []);
+
   useEffect(() => {
     mounted.current = true;
+    loadLists();
     return () => { mounted.current = false; };
-  }, []);
+  }, [loadLists]);
 
   useEffect(() => {
     if (detectedSource) {
@@ -2864,8 +2876,27 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
     setExistingId(undefined);
   }
 
+  async function confirmRemoval() {
+    if (!candidate || removing || adding) { return; }
+    setRemoving(true);
+    setRemoveError(false);
+    try {
+      await removeWatchedLink(candidate.id);
+      if (!mounted.current) { return; }
+      setSavedLists(lists => lists?.filter(list => list.id !== candidate.id));
+      setCandidate(undefined);
+      setChoosing(false);
+      setInputError(undefined);
+      setExistingId(undefined);
+    } catch {
+      if (mounted.current) { setRemoveError(true); }
+    } finally {
+      if (mounted.current) { setRemoving(false); }
+    }
+  }
+
   async function handleTrack() {
-    if (adding) { return; }
+    if (adding || removing) { return; }
     setInputError(undefined);
     setExistingId(undefined);
     const validation = normalizeWatchedLinkUrl(urlInput);
@@ -2884,7 +2915,11 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
     if (!added.ok) {
       setAdding(false);
       setInputError(added.message);
-      if (added.existingId) { setExistingId(added.existingId); }
+      if (added.existingId) {
+        setExistingId(added.existingId);
+      } else {
+        loadLists();
+      }
       return;
     }
     // Save first, then run the baseline/check. The detail screen shows the
@@ -2913,6 +2948,9 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
         </AppText>
         <Surface padding="md" style={styles.watchedLinksForm}>
           <AppText weight="semibold" style={styles.watchedLinksFormTitle}>List details</AppText>
+          {savedLists ? (
+            <AppText muted style={styles.fieldHint}>{savedLists.length} of {MAX_WATCHED_LINKS} lists used</AppText>
+          ) : null}
           <AppText muted style={styles.watchedLinksFormHint}>
             A watched list is a category, brand, sale, new-arrivals, filtered listing or search — not a single product. The first page of products is used.
           </AppText>
@@ -2959,7 +2997,43 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
               <AppText weight="semibold" style={styles.watchedLinksInlineActionText}>Open list</AppText>
             </Pressable>
           ) : null}
-          <PrimaryButton label="Track list" onPress={handleTrack} loading={adding} disabled={adding || !urlInput.trim()} />
+          {savedLists && savedLists.length >= MAX_WATCHED_LINKS ? (
+            <Surface variant="muted" padding="sm" style={styles.fieldGroup}>
+              {candidate ? (
+                <>
+                  <AppText weight="semibold">Stop watching {candidate.label}?</AppText>
+                  <AppText muted style={styles.fieldHint}>{candidate.url}</AppText>
+                  <AppText muted style={styles.fieldHint}>This removes the saved list. Your new link will stay in the field.</AppText>
+                  {removeError ? <AppText style={styles.errorText}>Could not remove this list. Try again.</AppText> : null}
+                  <PrimaryButton label="Remove list" variant="danger" loading={removing} disabled={adding} onPress={confirmRemoval} />
+                  <PrimaryButton label="Cancel" variant="outline" disabled={removing} onPress={() => {
+                    setCandidate(undefined);
+                    setRemoveError(false);
+                  }} />
+                </>
+              ) : (
+                <>
+                  <AppText weight="semibold">Remove a saved list to make room.</AppText>
+                  <PrimaryButton label={choosing ? 'Hide saved lists' : 'Choose a list to remove'} variant="outline" onPress={() => setChoosing(!choosing)} />
+                  {choosing ? (
+                    <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={styles.listRemovalChoices}>
+                      {savedLists.map(list => (
+                        <Pressable key={list.id} accessibilityRole="button" accessibilityLabel={`Review removal of ${list.url}`}
+                          style={styles.listRemovalRow} onPress={() => setCandidate(list)}>
+                          <SiteIcon siteKey={list.siteKey} size={20} />
+                          <View style={styles.flex}>
+                            <AppText weight="semibold">{list.label}</AppText>
+                            <AppText muted style={styles.fieldHint}>{list.url}</AppText>
+                          </View>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  ) : null}
+                </>
+              )}
+            </Surface>
+          ) : null}
+          <PrimaryButton label="Track list" onPress={handleTrack} loading={adding} disabled={adding || removing || !urlInput.trim()} />
 
           {activeSource ? (
             <View testID="add-list-examples" style={styles.watchedListExamples}>
@@ -4528,6 +4602,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 
 function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundStatus>();
+  const [coverage, setCoverage] = useState<ReturnType<typeof watchedListCoverage>>();
   const [watchedBackgroundStatus, setWatchedBackgroundStatus] = useState<WatchedListBackgroundStatus>();
   const [notificationEnabled, setNotificationEnabled] = useState<boolean>();
   const [queueingCheck, setQueueingCheck] = useState(false);
@@ -4538,15 +4613,17 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [showStores, setShowStores] = useState(false);
 
   const loadStatus = useCallback(async () => {
-    const [status, notificationsAllowed, batteryOptExempt, watchedStatus] = await Promise.all([
+    const [status, notificationsAllowed, batteryOptExempt, listCoverage, watchedStatus] = await Promise.all([
       getBackgroundStatus(),
       ensureNotificationPermission(false),
       checkBatteryOptimizationExempt().catch(() => false),
+      listWatchedLinks().then(links => watchedListCoverage(links)).catch(() => undefined),
       getWatchedListBackgroundStatus().catch(() => undefined),
     ]);
 
     setBackgroundStatus(status);
     setWatchedBackgroundStatus(watchedStatus);
+    setCoverage(listCoverage);
     setNotificationEnabled(notificationsAllowed);
     setBatteryExempt(batteryOptExempt);
   }, []);
@@ -4683,7 +4760,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
             <View style={styles.flex}>
               <AppText weight="bold">Background checks</AppText>
               <AppText muted style={styles.settingsBodyText}>
-                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Watched lists have their own 3-hourly refresh (up to 2 due lists per run, oldest first). Android may delay runs; opening the app catches up anything that is due.
+                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Every 2 hours, Qeemat checks up to 6 watched lists, oldest first. Lists become due after 6 hours. Android may delay checks. Opening the app requests a catch-up.
               </AppText>
             </View>
             <View style={[styles.settingsBadge, styles.settingsBadgeSuccess]}>
@@ -4692,6 +4769,11 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
               </AppText>
             </View>
           </View>
+          {coverage && coverage.total > 0 ? (
+            <AppText muted style={styles.settingsBodyText}>
+              {`${coverage.successful}/${coverage.total} watched lists successfully checked in the last 24 hours · ${coverage.overdue} overdue`}
+            </AppText>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: showDiagnostics }}
@@ -4717,7 +4799,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
                   label="Source"
                   value={backgroundStatus?.lastSource ? formatRunSource(backgroundStatus.lastSource, backgroundStatus.lastForceRun) : 'No background run yet'}
                 />
-                <InfoRow label="Watched lists" value="Every 3 hours · up to 2 due lists" />
+                <InfoRow label="Watched lists" value="Every 2 hours · up to 6 due lists" />
                 <InfoRow label="List refresh" value={watchedBackgroundStatus?.lastCompletedAt ? formatStatusTime(watchedBackgroundStatus.lastCompletedAt) : 'Never'} />
                 <InfoRow
                   label="Last list result"
@@ -6451,6 +6533,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 14,
     marginTop: 8
+  },
+  listRemovalChoices: {
+    maxHeight: 320
+  },
+  listRemovalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 48,
+    paddingVertical: 8
   },
   watchedLinksInlineAction: {
     alignSelf: 'flex-start',
