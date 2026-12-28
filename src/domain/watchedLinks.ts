@@ -7,6 +7,7 @@ import { parseRenderedSearch } from './searchRenderedListings';
 import { getSiteByKey } from './sites';
 import type { SiteKey } from './types';
 import { WATCHED_LIST_SOURCES } from './watchedListSources';
+import { bflListingCount, isBflBrandUrl } from './watchedListSources/brandsForLess';
 import type { WatchedListSource } from './watchedListSources';
 
 export { WATCHED_LIST_SOURCES } from './watchedListSources';
@@ -681,6 +682,13 @@ export function parseWatchedLinkHtml(
     return products.slice(0, MAX_WATCHED_LINK_PRODUCTS).map(toWatchedProduct);
   }
 
+  const brandPage = isBflBrandUrl(link.url);
+  if (brandPage && isChallengePage(html)) {
+    throw new WatchedLinkCheckError('Brands For Less blocked this check or requested verification. Try again later.');
+  }
+  if (brandPage && bflListingCount(html) === 0 && !/\bhover_view_content\b/.test(html)) {
+    return [];
+  }
   const hasListing = /<[^>]+\bid=["']product-listing["']/i.test(html);
   if (!hasListing) {
     if (isBlockedPage(html)) {
@@ -698,6 +706,9 @@ export function parseWatchedLinkHtml(
     provider: 'html'
   };
   const products = parseDiscoveryListing(html, source, observedAt);
+  if (brandPage && !products.length) {
+    throw new WatchedLinkCheckError('Qeemat could not read the BFL brand grid. Open the link to check the listing, then try again.');
+  }
   if (!products.length) {
     if (isExplicitEmptyListing(html)) {
       return [];
