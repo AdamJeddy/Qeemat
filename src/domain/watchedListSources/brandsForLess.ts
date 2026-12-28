@@ -7,12 +7,27 @@ export function isBflBrandUrl(url: string): boolean {
 
 // Mobile "N Item" and desktop "N Items" must agree when both are present.
 export function bflListingCount(html: string): number | undefined {
-  const visible = html.replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
-  const start = visible.search(/<[^>]+\bid=["']product-listing["']/i);
-  if (start < 0) { return undefined; }
+  // Read original tokens only. Removing hidden blocks can join unrelated text
+  // into a tag or a number that was never present in the listing.
+  const tokens = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<\/?[a-z][^<>]*>/gi;
+  let templateDepth = 0;
+  let inListing = false;
   const counts = new Set<number>();
-  for (const match of visible.slice(start).matchAll(/<(?:span|div)\b[^>]*\bclass=["'][^"']*\b(?:category_count|product_counts)\b[^"']*["'][^>]*>\s*(\d+)\s+items?\s*<\/(?:span|div)>/gi)) {
-    counts.add(Number(match[1]));
+  const itemCount = /^\s*(\d+)\s+items?\s*<\/(?:span|div)>/i;
+  for (const token of html.matchAll(tokens)) {
+    const tag = token[0];
+    if (token[1] || tag.startsWith('<!--')) { continue; }
+    if (/^<template\b/i.test(tag)) { templateDepth += 1; }
+    if (/^<\/template\b/i.test(tag)) {
+      templateDepth = Math.max(0, templateDepth - 1);
+      continue;
+    }
+    if (templateDepth) { continue; }
+    if (/\sid=["']product-listing["']/i.test(tag)) { inListing = true; }
+    if (!inListing || !/^<(?:span|div)\b/i.test(tag)) { continue; }
+    if (!/\sclass=["'][^"']*\b(?:category_count|product_counts)\b/i.test(tag)) { continue; }
+    const match = itemCount.exec(html.slice(token.index + tag.length));
+    if (match) { counts.add(Number(match[1])); }
   }
   return counts.size === 1 ? [...counts][0] : undefined;
 }
