@@ -12,7 +12,7 @@ import type { WatchedListSource } from './watchedListSources';
 export { WATCHED_LIST_SOURCES } from './watchedListSources';
 export type { WatchedListExample, WatchedListExampleKind, WatchedListSource } from './watchedListSources';
 
-export const MAX_WATCHED_LINKS = 8;
+export const MAX_WATCHED_LINKS = 50;
 /** Storage/parser ceiling for one watched snapshot (scan cap is 150, see checker). */
 export const MAX_WATCHED_LINK_PRODUCTS = 240;
 export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
