@@ -51,6 +51,12 @@ export type WatchedListSource = {
   listingPath: RegExp;
   /** Matches single-product URLs so they receive product-link guidance. */
   productPath: RegExp;
+  /**
+   * Canonicalizes an accepted listing URL before its label and watched-list id
+   * are computed (e.g. a verified storefront landing page alias that maps to a
+   * canonical category archive). Search URLs are left untouched by callers.
+   */
+  canonicalListingUrl?: (normalizedUrl: string) => string;
   /** Maps a normalized listing URL to the provider request URL for api sources. */
   fetchUrl?: (normalizedUrl: string) => string;
   /**

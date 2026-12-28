@@ -13,6 +13,7 @@ import {
   getWatchedListSource,
   normalizeWatchedLinkUrl,
   parseWatchedLinkHtml,
+  watchedLinkId,
   watchedListRequestUrl,
   watchedListSearchQueryForUrl
 } from '../watchedLinks';
@@ -25,6 +26,7 @@ import * as path from 'path';
 declare const __dirname: string;
 
 const FIXTURE_DIR = path.resolve(__dirname, 'fixtures', 'watchedLists');
+const AYM_STORE_API = 'https://ay-accessories.com/wp-json/wc/store/v1/products';
 const t09 = '2026-12-16T09:00:00.000Z';
 const t10 = '2026-12-16T10:00:00.000Z';
 const mockWebView = fetchDiscoveryHtmlViaWebView as jest.MockedFunction<typeof fetchDiscoveryHtmlViaWebView>;
@@ -161,6 +163,41 @@ describe('multi-store watched link normalization', () => {
     expect(watchedListRequestUrl(salomon.url, salomon.siteKey)).toBe('https://salomongcc.com/collections/sale/products.json?limit=100');
   });
 
+  it('canonicalizes the verified AYM protector landing link to one category list', () => {
+    const canonicalUrl = 'https://ay-accessories.com/product-category/on-road/safety-gear/protector/';
+    const validations = [
+      'https://ay-accessories.com/protector/',
+      'https://ay-accessories.com/protector',
+      'https://ay-accessories.com/PROTECTOR/',
+      'https://www.ay-accessories.com/protector/?utm_source=share#top',
+    ].map(normalizeWatchedLinkUrl);
+
+    for (const validation of validations) {
+      expect(validation).toEqual({
+        ok: true,
+        url: canonicalUrl,
+        id: expect.stringMatching(/^ay_accessories-/),
+        label: 'Safety Gear Protector',
+        siteKey: 'ay_accessories'
+      });
+    }
+    expect(new Set(validations.map((validation) => validation.ok ? validation.id : '')).size).toBe(1);
+    const canonicalId = validations[0].ok ? validations[0].id : '';
+    expect(watchedListRequestUrl(canonicalUrl, 'ay_accessories')).toBe(`${AYM_STORE_API}?per_page=100&category=protector`);
+    expect(watchedListRequestUrl(canonicalUrl, 'ay_accessories', 2)).toBe(`${AYM_STORE_API}?per_page=100&category=protector&page=2`);
+    expect(watchedListRequestUrl('https://ay-accessories.com/protector/', 'ay_accessories')).toBe(`${AYM_STORE_API}?per_page=100&category=protector`);
+
+    const legacyShortcut = normalizeWatchedLinkUrl('https://ay-accessories.com/product-category/protector/');
+    expect(legacyShortcut).toEqual({
+      ok: true,
+      url: 'https://ay-accessories.com/product-category/protector/',
+      id: watchedLinkId('https://ay-accessories.com/product-category/protector/', 'ay_accessories'),
+      label: 'Protector',
+      siteKey: 'ay_accessories'
+    });
+    expect(legacyShortcut.ok && legacyShortcut.id).not.toBe(canonicalId);
+  });
+
   it.each([
     ['https://www.noon.com/uae-en/airpods-pro-3-wireless-earbuds/N70212301V/p/', 'product link'],
     ['https://www.noon.com/uae-en/airpods-pro-3/N70212301V/p/', 'product link'],
@@ -170,15 +207,35 @@ describe('multi-store watched link normalization', () => {
     ['https://www.amazon.com/dp/B0HJB12K5S', 'Only supported store links'],
     ['https://www.amazon.eg/deals', 'Only supported store links'],
     ['https://www.example.com/category', 'Only supported store links'],
-    ['https://www.noon.com/uae-en/', 'Paste a Noon UAE'],
-    ['https://www.adidas.ae/en/account', 'Paste a Adidas UAE'],
-    ['https://www.zara.com/ae/en/search?section=WOMAN', 'Paste a Zara UAE'],
-    ['https://www.carrefouruae.com/mafuae/en/', 'Paste a Carrefour UAE'],
-    ['https://decathlon.ae/collections/hike-camp?sort_by=best-selling', 'Paste a Decathlon UAE'],
-    ['https://ay-accessories.com/product-category/on-road/helmets/?min_price=50', 'Paste a Al Yousuf Accessories'],
+    ['https://www.noon.com/uae-en/', 'from Noon UAE'],
+    ['https://www.adidas.ae/en/account', 'from Adidas UAE'],
+    ['https://www.zara.com/ae/en/search?section=WOMAN', 'from Zara UAE'],
+    ['https://www.carrefouruae.com/mafuae/en/', 'from Carrefour UAE'],
+    ['https://decathlon.ae/collections/hike-camp?sort_by=best-selling', "filters, sorting or pagination Qeemat can't reproduce"],
+    ['https://ay-accessories.com/product-category/on-road/helmets/?min_price=50', "filters, sorting or pagination Qeemat can't reproduce"],
+    ['https://ay-accessories.com/helmets/', 'from Al Yousuf Accessories'],
+    ['https://ay-accessories.com/deals-under-199/', 'from Al Yousuf Accessories'],
+    ['https://ay-accessories.com/on-road-safety-gear/', 'from Al Yousuf Accessories'],
     ['', 'Paste a store listing or search link first.']
   ])('rejects %s', (raw, message) => {
     expect(normalizeWatchedLinkUrl(raw)).toEqual({ ok: false, message: expect.stringContaining(message) });
+  });
+
+  it('explains unsupported AYM page types and unsupported listing filters without offering product tracking', () => {
+    const result = normalizeWatchedLinkUrl('https://ay-accessories.com/faq/');
+
+    expect(result).toEqual({
+      ok: false,
+      message: "That page isn't a category, brand, sale, search or other product listing Qeemat can watch. Paste a category, brand, sale, search or listing link from Al Yousuf Accessories — for example https://ay-accessories.com/product-category/on-road/helmets/."
+    });
+    expect(result.ok ? '' : result.message).not.toMatch(/product link/i);
+
+    const filtered = normalizeWatchedLinkUrl('https://ay-accessories.com/product-category/on-road/helmets/?min_price=50');
+    expect(filtered).toEqual({
+      ok: false,
+      message: "That listing link from Al Yousuf Accessories includes filters, sorting or pagination Qeemat can't reproduce. Paste a plain category, brand, sale, search or listing link — for example https://ay-accessories.com/product-category/on-road/helmets/."
+    });
+    expect(filtered.ok ? '' : filtered.message).not.toMatch(/product link/i);
   });
 });
 
@@ -312,6 +369,53 @@ describe('watched-list checker across fetch modes', () => {
     expect(fetchMock).toHaveBeenCalledWith('https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&category=helmets', expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
     expect(mockWebView).not.toHaveBeenCalled();
     expect(saves[0].products).toHaveLength(71);
+  });
+
+  it('fetches a verified AYM landing-page list from its category feed and records the 8-product baseline', async () => {
+    const body = readFixture('ay_accessories-protector.json');
+    const fetchMock = jest.fn(async (url: RequestInfo | URL) => ({
+      ok: true,
+      status: 200,
+      text: async () => String(url).includes('&page=2') ? '[]' : body
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const saves: WatchedLink[] = [];
+
+    const result = await checkWatchedLink(watchedLink('https://ay-accessories.com/protector/'), {
+      saveLink: async (link) => { saves.push(link); },
+      now: () => t10,
+      notifier: jest.fn().mockResolvedValue(true)
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) { throw new Error(result.message); }
+    expect(result.firstCheck).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, `${AYM_STORE_API}?per_page=100&category=protector`, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, `${AYM_STORE_API}?per_page=100&category=protector&page=2`, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
+    expect(mockWebView).not.toHaveBeenCalled();
+    expect(saves[0]).toEqual(expect.objectContaining({
+      url: 'https://ay-accessories.com/product-category/on-road/safety-gear/protector/',
+      label: 'Safety Gear Protector',
+      lastError: undefined
+    }));
+    expect(saves[0].products.map((product) => product.id)).toEqual([
+      'ay_accessories:26808',
+      'ay_accessories:24241',
+      'ay_accessories:20189',
+      'ay_accessories:20185',
+      'ay_accessories:20182',
+      'ay_accessories:19457',
+      'ay_accessories:19442',
+      'ay_accessories:19436'
+    ]);
+    expect(saves[0].products[0]).toMatchObject({
+      title: 'ALPINESTARS Nucleon Kr-Celli Insertable Back Protector',
+      priceMinor: 27600,
+      currency: 'AED'
+    });
+    expect(saves[0].knownProductIds).toHaveLength(8);
+    expect(saves[0].newProductIds).toEqual([]);
   });
 
   it('keeps the previous snapshot and reports a challenge when the WebView retry also fails', async () => {
