@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Amazon UAE watched lists. Only `www.amazon.ae` and `amazon.ae` are accepted:
@@ -35,6 +36,15 @@ const source: WatchedListSource = {
   fetchMode: 'http_first',
   listingPath: /^(?:\/deals\/?(?:\?[^#]*)?|\/s\?(?=(?:[^#]*[?&])?(?:rh|node|i)=)[^#]*)$/,
   productPath: /^(?:\/[^/]+)?\/(?:dp|gp\/product)\/[A-Z0-9]{10}\/?(?:\?[^#]*)?$/,
+  pagination: {
+    maxPages: 3,
+    search: true,
+    // Amazon /deals?page=2 returns the same deals page, so only /s result
+    // pages are paged. Search pages accept `&page=N` (one duplicate filtered).
+    supports: (url) => /^https?:\/\/[^/]+\/s(?:\?|$|\/)/i.test(url),
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['page']) : replaceWatchedListQueryParams(url, [['page', page]]),
+    isEmptyPageHtml: (html) => /(?:amazon\.ae|s-result-list|s-search-result)/i.test(html) && !/s-search-result/.test(html)
+  },
   examples: [
     {
       kind: 'category',

@@ -149,8 +149,10 @@ describe('watched link checks', () => {
       });
       expect(result.ok).toBe(true);
       expect(mockWebView).not.toHaveBeenCalled();
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).toHaveBeenCalledWith(noonValidation.url, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
+    // Noon search is now paginated: page 2 returns the same mock HTML, so the
+    // duplicate-only page ends the scan without adding products.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(noonValidation.url, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
       expect(saves[0].products).toEqual([
         expect.objectContaining({ id: 'noon:N12345', title: 'Noon Shoe', priceMinor: 15900, firstSeenAt: t10 })
       ]);
@@ -284,5 +286,34 @@ describe('watched link checks', () => {
     expect(fetchHtml).toHaveBeenCalledWith(older.url);
     expect(notifier).toHaveBeenCalledTimes(1);
     expect(notifier).toHaveBeenCalledWith(expect.objectContaining({ title: 'New BFL product' }));
+  });
+
+  it('records per-product price history after a successful check but never on failure', async () => {
+    const recordHistory = jest.fn().mockResolvedValue(undefined);
+    const result = await checkWatchedLink(makeLink(), {
+      fetchHtml: jest.fn().mockResolvedValue(listing(1, 2)),
+      saveLink: async () => undefined,
+      now: () => t10,
+      recordHistory
+    });
+    expect(result.ok).toBe(true);
+    expect(recordHistory).toHaveBeenCalledTimes(1);
+    expect(recordHistory).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'brands_for_less:1', priceMinor: 15900 }),
+        expect.objectContaining({ id: 'brands_for_less:2', priceMinor: 15900 })
+      ]),
+      t10
+    );
+
+    const failed = await checkWatchedLink(makeLink(), {
+      fetchHtml: async () => null,
+      saveLink: async () => undefined,
+      now: () => t12,
+      recordHistory
+    });
+    expect(failed.ok).toBe(false);
+    expect(recordHistory).toHaveBeenCalledTimes(1);
   });
 });

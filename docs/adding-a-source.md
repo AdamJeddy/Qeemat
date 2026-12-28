@@ -106,7 +106,7 @@ Only skip this section when the source is intentionally tracking-only (`discover
 - `src/domain/discoveryCatalog.ts` — confirm fetch/JSON handling, response body limits and error semantics; add a branch only if the provider is genuinely new.
 - If parser output/version semantics change for an existing source, bump `DISCOVERY_PARSER_VERSION` in `src/data/discovery.ts` so cached results are invalidated.
 - Ensure `recordDiscoveryObservations` can attach previous prices and price basis to the new listing shape.
-- Confirm source limits and pagination: one response is currently capped by `DISCOVERY_SOURCE_PRODUCT_LIMIT`; discovery/Explore sources stay first-page unless a verified next-page contract exists. Watched-list provider feeds are separate: they may merge up to 2 pages with dedupe and WebView JSON fallback; HTML storefronts/search read the first page only.
+- Confirm source limits and pagination: one response is currently capped by `DISCOVERY_SOURCE_PRODUCT_LIMIT`; discovery/Explore sources stay first-page unless a verified next-page contract exists. Watched lists are separate: verified `pagination` declarations scan bounded pages (provider feeds up to 2; verified HTML up to 3, Namshi 2; global 150-product cap) with ID dedupe, page-parameter replacement, empty-grid/duplicate end handling and the same depth foreground/background; unverified HTML stores/search stay first-page. Declare `search`/`supports` only where those URL kinds were actually verified.
 
 ### 2.4 Tests
 
@@ -161,7 +161,7 @@ Update in the same branch/PR as the source:
 - `docs/current-state.md` — supported stores table, discovery counts, any search/source limit changes.
 - `docs/site-icons.md` — icon asset count/verification.
 - `docs/discovery-sources.md` — new map/source entries and historical evidence dates.
-- `docs/watched-list-sources.md` / `docs/watched-links.md` — watched-list registry, examples, fetch modes, provider pagination/fallback rules and limits when watched-list support is in scope.
+- `docs/watched-list-sources.md` / `docs/watched-links.md` — watched-list registry, examples, fetch modes, verified pagination declaration/fallback rules and limits when watched-list support is in scope.
 - `DESIGN.md` — new source-level cards/icons/status treatments when the shared visual language changes.
 - `docs/discovery-category-audit.md` — new categories/limits if the source expands mapping.
 - `docs/adding-a-source.md` if the workflow itself changed.
@@ -177,7 +177,7 @@ Update in the same branch/PR as the source:
 - [ ] Variant selection and later checks use the same exact source identity; price basis/range handled.
 - [ ] Discovery maps (or `discoveryAvailable: false`), listing parser, categories and cache/parser version verified.
 - [ ] Search request/parse/no-results/pagination handled or the source explicitly excluded with a reason.
-- [ ] Watched lists (if in scope): registry entry + 2–4 examples + parser dispatch; baseline/new-product diff, provider 2-page merge or first-page limit, HTTP 429 WebView fallback where needed, notification label/deep-link target and source register/tests complete.
+- [ ] Watched lists (if in scope): registry entry + 2–4 examples + parser dispatch; baseline/new-product diff; verified bounded pagination (`pageUrl`/`maxPages`/`search`/`supports`/empty-end handling) or explicit first-page limit; HTTP 429 WebView fallback where needed; notification label/deep-link target and source register/tests complete.
 - [ ] Add flow, Settings, Explore, search coverage, watched-list surfaces, icons and counts verified in the device build.
 - [ ] Unit/component tests added; `npm run typecheck`, `npm run lint`, `npm test -- --runInBand`, `npm run web:test` pass.
 - [ ] ARM64 release build succeeds; real-device checks recorded (not just unit tests); web build/serve checked when shared UI changed.

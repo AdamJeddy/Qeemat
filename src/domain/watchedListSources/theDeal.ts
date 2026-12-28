@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * The Deal UAE (Salesforce Commerce Cloud) exposes category, flash-sale,
@@ -21,6 +22,14 @@ const source: WatchedListSource = {
   fetchMode: 'http_first',
   listingPath: /^\/ae-en\/(?!search\b)[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*(?:\?[^#]*)?$/i,
   productPath: /^\/ae-en\/[^/]+\/[^/]+\.html$/i,
+  pagination: {
+    // Force a consistent 24-item window on every page; the bare listing only
+    // serves 8 items. Search pagination was not live-verified this round.
+    maxPages: 3,
+    search: false,
+    pageUrl: (url, page) => replaceWatchedListQueryParams(url, [['start', (page - 1) * 24], ['sz', 24]]),
+    isEmptyPageHtml: (html) => /(?:demandware|dwfrm|Search-UpdateGrid)/i.test(html) && !/\bdata-pid\s*=/.test(html)
+  },
   examples: [
     { kind: 'category', label: 'Women · Clothing', url: 'https://www.thedealoutlet.com/ae-en/women/clothing' },
     { kind: 'sale', label: 'Flash Sale · Women · Clothing', url: 'https://www.thedealoutlet.com/ae-en/flash_sale_26/women/clothing' },

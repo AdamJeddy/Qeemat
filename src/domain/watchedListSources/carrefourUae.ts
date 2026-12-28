@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Carrefour UAE listing pages are `/mafuae/en/c/<category-or-brand-code>`;
@@ -36,6 +37,14 @@ const source: WatchedListSource = {
   fetchMode: 'http_first',
   listingPath: /^\/mafuae\/en\/c\/[A-Za-z0-9][A-Za-z0-9_-]*\/?(?:\?[^#]*)?$/,
   productPath: /^\/mafuae\/en\/(?:[^/]+\/)+p\/\d+\/?(?:\?[^#]*)?$/,
+  pagination: {
+    maxPages: 3,
+    // Category pagination verified over HTTP; Carrefour search/filtered pages
+    // returned an Akamai 403 during research, so only listings are paged here.
+    search: false,
+    // Carrefour's `currentPage` is 0-based: URL page 2 uses currentPage=1.
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['currentPage']) : replaceWatchedListQueryParams(url, [['currentPage', page - 1]])
+  },
   examples: [
     {
       kind: 'category',

@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Adidas UAE listing pages live directly under `/en/<category-or-collection>`
@@ -18,6 +19,12 @@ const source: WatchedListSource = {
   fetchMode: 'http_first',
   listingPath: /^\/en\/(?!(?:search|account|wishlist|cart|checkout|login|register|storefinder|stores?|brands|collections|order-tracker|adiclub|contactus|help)(?:\/|\?|$))[a-z0-9][a-z0-9_-]*\/?(?:\?[^#]*)?$/i,
   productPath: /^\/en\/[a-z0-9][a-z0-9._-]*\/[A-Z0-9]{6}\.html(?:\?[^#]*)?$/i,
+  pagination: {
+    maxPages: 3,
+    search: true,
+    pageUrl: (url, page) => replaceWatchedListQueryParams(url, [['start', (page - 1) * 48], ['sz', 48]]),
+    isEmptyPageHtml: (html) => /(?:demandware|dwfrm|Search-UpdateGrid)/i.test(html) && !/\bdata-pid\s*=/.test(html)
+  },
   examples: [
     { kind: 'category', label: "Men's Shoes", url: 'https://www.adidas.ae/en/men-shoes' },
     { kind: 'sale', label: "Men's Shoes Sale", url: 'https://www.adidas.ae/en/men-shoes-sale' },

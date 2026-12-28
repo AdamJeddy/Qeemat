@@ -43,7 +43,7 @@ Copy this template into the issue/PR evidence and fill it in. Do not commit secr
 - [ ] discovery JSON + import + listing parser
 - [ ] `DISCOVERY_PARSER_VERSION` bumped if cached parser output changed
 - [ ] search request/parse/coverage (or exclusion) complete
-- [ ] watched lists: registry entry + 2–4 examples + fetch mode/parser; baseline/new-product diff; provider 2-page merge or first-page limit; HTTP 429 WebView fallback where needed; notification label/deep link
+- [ ] watched lists: registry entry + 2–4 examples + fetch mode/parser; baseline/new-product diff; verified bounded pagination (`pageUrl`/`maxPages`/`search`/`supports`/empty end; 150-product global cap) or explicit first-page limit; HTTP 429 WebView fallback where needed; notification label/deep link
 - [ ] Add flow / Settings / Explore / search coverage / watched-list cards + rows / icons checked
 - [ ] background/rate interval and dedicated watched-list worker checked
 - [ ] web checks if shared UI changed (`web:test`, `web:build`/`web:serve`, responsive)
