@@ -77,9 +77,9 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   }
 
   /**
-   * Dedicated watched-list refresh every 3 hours (independent of discovery).
-   * JS checks due lists oldest-first, at most 2 per run with a 180s start
-   * budget, so all 8 lists are covered at least once a day. The first fallback
+   * Dedicated watched-list refresh every 2 hours (independent of discovery).
+   * JS checks due lists oldest-first, up to 6 per run
+   * with a 180s start budget; refresh frequency is best effort. The first fallback
    * starts 15 minutes after scheduling; opening the app queues a due-only
    * one-off catch-up.
    */
@@ -87,7 +87,7 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   fun scheduleWatchedLists(promise: Promise) {
     try {
       val request =
-          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(3, TimeUnit.HOURS)
+          PeriodicWorkRequestBuilder<QeematBackgroundWorker>(2, TimeUnit.HOURS)
               .setInputData(Data.Builder().putString("task", "watched-lists").build())
               .setInitialDelay(15, TimeUnit.MINUTES)
               .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

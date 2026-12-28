@@ -19,6 +19,7 @@ import {
   checkWatchedLinksInBackground,
   hasDueWatchedListChecks,
   WATCHED_LINK_BACKGROUND_LIMIT,
+  watchedListCoverage,
   WATCHED_LINK_REFRESH_INTERVAL_MS
 } from '../watchedLinksChecker';
 import { fetchDiscoveryHtmlViaWebView } from '../discoveryCatalog';
@@ -49,6 +50,11 @@ function wooPage(ids: number[]): string {
     is_in_stock: true,
     brands: [{ name: 'AYM' }]
   })));
+}
+
+function noonPage(ids: number[]): string {
+  const records = ids.map((id) => `{offer_code:"o${id}", sku:"N${id}", name:"Noon Shoe ${id}", brand:"Puma", sale_price:${100 + id}, pdp_url:"/noon-shoe-${id}/N${id}/p/", image_url:"https://f.nooncdn.com/${id}.jpg", is_buyable:!0}`);
+  return `<html><body><script>window.x=[${records.join(',')}];</script></body></html>`;
 }
 
 function makeLink(overrides: Partial<WatchedLink> = {}): WatchedLink {
@@ -132,12 +138,12 @@ describe('watched-list pagination', () => {
     expect(products.map((product) => product.title)).toEqual(['Helmet 1', 'Helmet 2']);
   });
 
-  it('maps page 2 only for provider-feed sources and keeps HTML storefronts first-page', () => {
+  it('maps page 2 for provider feeds and verified HTML page builders, leaving unverified stores first-page', () => {
     expect(watchedListRequestUrl(ayUrl, 'ay_accessories', 2)).toBe(
       'https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&category=helmets&page=2'
     );
     expect(watchedListRequestUrl('https://ay-accessories.com/?s=helmet&post_type=product', 'ay_accessories', 2)).toBe(
-      'https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=20&search=helmet&page=2'
+      'https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&search=helmet&page=2'
     );
     expect(watchedListRequestUrl('https://decathlon.ae/collections/hike-camp', 'decathlon_uae', 2)).toBe(
       'https://decathlon.ae/collections/hike-camp/products.json?limit=100&page=2'
@@ -146,7 +152,59 @@ describe('watched-list pagination', () => {
       'https://salomongcc.com/collections/sale/products.json?limit=100&page=2'
     );
     expect(watchedListRequestUrl('https://www.noon.com/uae-en/search/?q=shoes', 'noon', 2)).toBe(
+      'https://www.noon.com/uae-en/search/?q=shoes&page=2'
+    );
+    // A pasted page-2 URL is normalized back to the true first page before the
+    // builder starts scanning; page-1-only sources keep other filters intact.
+    expect(watchedListRequestUrl('https://www.noon.com/uae-en/search/?q=shoes&page=3', 'noon', 1)).toBe(
       'https://www.noon.com/uae-en/search/?q=shoes'
+    );
+    expect(watchedListRequestUrl('https://www.centrepointstores.com/ae/en/c/women-shoes?q=%3Aindex%3Arecent-products&p=4', 'centrepoint_uae', 1)).toBe(
+      'https://www.centrepointstores.com/ae/en/c/women-shoes?q=%3Aindex%3Arecent-products'
+    );
+    expect(watchedListRequestUrl('https://www.carrefouruae.com/mafuae/en/c/NF1210300?currentPage=2&sort=relevance', 'carrefour_uae', 1)).toBe(
+      'https://www.carrefouruae.com/mafuae/en/c/NF1210300?sort=relevance'
+    );
+    expect(watchedListRequestUrl('https://www.ounass.ae/women/shoes?fh_start_index=48', 'ounass', 1)).toBe(
+      'https://www.ounass.ae/women/shoes'
+    );
+    expect(watchedListRequestUrl('https://www.amazon.ae/s?k=shoes&page=2', 'amazon_ae', 1)).toBe(
+      'https://www.amazon.ae/s?k=shoes'
+    );
+    expect(watchedListRequestUrl('https://www.brandsforless.com/en-ae/new-arrivals/?min=125', 'brands_for_less', 2)).toBe(
+      'https://www.brandsforless.com/en-ae/new-arrivals/?min=125&page=2'
+    );
+    expect(watchedListRequestUrl('https://www.centrepointstores.com/ae/en/c/women-shoes?q=%3Aindex%3Arecent-products', 'centrepoint_uae', 2)).toBe(
+      'https://www.centrepointstores.com/ae/en/c/women-shoes?q=%3Aindex%3Arecent-products&p=2'
+    );
+    expect(watchedListRequestUrl('https://www.carrefouruae.com/mafuae/en/c/NF1210300', 'carrefour_uae', 2)).toBe(
+      'https://www.carrefouruae.com/mafuae/en/c/NF1210300?currentPage=1'
+    );
+    expect(watchedListRequestUrl('https://www.zara.com/ae/en/woman-dresses-l1066.html', 'zara_uae', 2)).toBe(
+      'https://www.zara.com/ae/en/woman-dresses-l1066.html?page=2'
+    );
+    expect(watchedListRequestUrl('https://www.nike.ae/en/mens/shoes?colour=black', 'nike_uae', 2)).toBe(
+      'https://www.nike.ae/en/mens/shoes?colour=black&start=48&sz=48'
+    );
+    expect(watchedListRequestUrl('https://www.nike.ae/en/mens/shoes?colour=black', 'nike_uae', 1)).toBe(
+      'https://www.nike.ae/en/mens/shoes?colour=black&start=0&sz=48'
+    );
+    expect(watchedListRequestUrl('https://www.thedealoutlet.com/ae-en/women/clothing', 'the_deal', 2)).toBe(
+      'https://www.thedealoutlet.com/ae-en/women/clothing?start=24&sz=24'
+    );
+    expect(watchedListRequestUrl('https://www.ounass.ae/women/shoes', 'ounass', 2)).toBe(
+      'https://www.ounass.ae/women/shoes?fh_start_index=24'
+    );
+    expect(watchedListRequestUrl('https://www.amazon.ae/s?k=shoes', 'amazon_ae', 2)).toBe(
+      'https://www.amazon.ae/s?k=shoes&page=2'
+    );
+    // H&M and Sephora have no verified URL pagination; Carrefour search was
+    // not verified and keeps its first page.
+    expect(watchedListRequestUrl('https://ae.hm.com/en/shop-women/shop-product/dresses', 'hm_uae', 2)).toBe(
+      'https://ae.hm.com/en/shop-women/shop-product/dresses'
+    );
+    expect(watchedListRequestUrl('https://www.sephora.me/ae-en/shop/makeup/C302', 'sephora_uae', 2)).toBe(
+      'https://www.sephora.me/ae-en/shop/makeup/C302'
     );
   });
 
@@ -174,7 +232,7 @@ describe('watched-list pagination', () => {
     const emptyResult = await checkWatchedLink(ayLink(), {
       fetchHtml: jest.fn().mockResolvedValue(wooPage([1])),
       fetchPageHtml: jest.fn().mockResolvedValue('[]'),
-      saveLink: jest.fn(),
+      saveLink: async () => undefined,
       now: () => t10,
       notifier: jest.fn()
     });
@@ -203,17 +261,208 @@ describe('watched-list pagination', () => {
     }));
   });
 
-  it('does not request a second page for an HTML storefront', async () => {
+  it('does not request a second page for a source without verified pagination (H&M)', async () => {
+    const hm = normalizeWatchedLinkUrl('https://ae.hm.com/en/shop-women/shop-product/dresses');
+    if (!hm.ok) { throw new Error(hm.message); }
+    const hmLink = makeLink({ id: hm.id, siteKey: hm.siteKey, url: hm.url, label: hm.label });
     const fetchPageHtml = jest.fn();
-    const result = await checkWatchedLink(makeLink(), {
+    await checkWatchedLink(hmLink, {
       fetchHtml: jest.fn().mockResolvedValue(listing(1, 2)),
       fetchPageHtml,
-      saveLink: jest.fn(),
+      saveLink: async () => undefined,
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(fetchPageHtml).not.toHaveBeenCalled();
+  });
+
+  it('merges verified HTML pages, dedupes overlapping products and records scan metadata', async () => {
+    const validation = normalizeWatchedLinkUrl('https://www.noon.com/uae-en/search/?q=shoes');
+    if (!validation.ok) { throw new Error(validation.message); }
+    const link = makeLink({ id: validation.id, siteKey: validation.siteKey, url: validation.url, label: validation.label });
+    const fetchHtml = jest.fn().mockResolvedValue(noonPage([1, 2, 3]));
+    const fetchPageHtml = jest.fn()
+      .mockResolvedValueOnce(noonPage([2, 3, 4, 5]))
+      .mockResolvedValueOnce(noonPage([5, 6, 7]));
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(link, {
+      fetchHtml,
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
       now: () => t10,
       notifier: jest.fn()
     });
     expect(result.ok).toBe(true);
+    expect(fetchHtml).toHaveBeenCalledWith(link.url);
+    expect(fetchPageHtml).toHaveBeenNthCalledWith(1, link.url, 2);
+    expect(fetchPageHtml).toHaveBeenNthCalledWith(2, link.url, 3);
+    expect(fetchPageHtml).toHaveBeenCalledTimes(2);
+    expect(result.ok && result.products.map((product) => product.title)).toEqual([
+      'Noon Shoe 1', 'Noon Shoe 2', 'Noon Shoe 3', 'Noon Shoe 4', 'Noon Shoe 5', 'Noon Shoe 6', 'Noon Shoe 7'
+    ]);
+    expect(saves[0].scanPages).toBe(3);
+    expect(saves[0].scanTruncated).toBe(true);
+  });
+
+  it('caps a multi-page HTML scan at 150 products and does not fetch beyond its verified page cap', async () => {
+    const validation = normalizeWatchedLinkUrl('https://www.noon.com/uae-en/search/?q=shoes');
+    if (!validation.ok) { throw new Error(validation.message); }
+    const link = makeLink({ id: validation.id, siteKey: validation.siteKey, url: validation.url, label: validation.label });
+    const range = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, index) => start + index);
+    const fetchHtml = jest.fn().mockResolvedValue(noonPage(range(1, 60)));
+    const fetchPageHtml = jest.fn().mockImplementation(async (_url: string, page: number) => noonPage(range((page - 1) * 60 + 1, page * 60)));
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(link, {
+      fetchHtml,
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.products).toHaveLength(150);
+    expect(new Set(result.ok ? result.products.map((product) => product.id) : []).size).toBe(150);
+    expect(fetchPageHtml).toHaveBeenCalledTimes(2);
+    expect(saves[0].scanPages).toBe(3);
+    expect(saves[0].scanTruncated).toBe(true);
+  });
+
+  it('does not fetch later pages when the first page is a valid explicit empty listing', async () => {
+    const fetchHtml = jest.fn().mockResolvedValue('<html><body><div id="product-listing"></div><p>No products found</p></body></html>');
+    const fetchPageHtml = jest.fn().mockResolvedValue(noonPage([9]));
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(makeLink(), {
+      fetchHtml,
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.products).toEqual([]);
     expect(fetchPageHtml).not.toHaveBeenCalled();
+    expect(saves[0].scanPages).toBe(1);
+    expect(saves[0].scanTruncated).toBe(false);
+  });
+
+  it('stops at a duplicate-only later page without claiming the page contributed or truncated', async () => {
+    const validation = normalizeWatchedLinkUrl('https://www.noon.com/uae-en/search/?q=shoes');
+    if (!validation.ok) { throw new Error(validation.message); }
+    const link = makeLink({ id: validation.id, siteKey: validation.siteKey, url: validation.url, label: validation.label });
+    const fetchPageHtml = jest.fn().mockResolvedValue(noonPage([2, 1]));
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(link, {
+      fetchHtml: jest.fn().mockResolvedValue(noonPage([1, 2])),
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.products).toHaveLength(2);
+    expect(fetchPageHtml).toHaveBeenCalledTimes(1);
+    expect(saves[0].scanPages).toBe(1);
+    expect(saves[0].scanTruncated).toBe(false);
+  });
+
+  it('never treats a security challenge later page as an empty-grid end-of-list', async () => {
+    const previous = baseline({ lastCheckedAt: t10, lastSuccessAt: t10, scanPages: 3, scanTruncated: true });
+    const challenge = '<html><head><title>Just a moment...</title></head><body><div id="product-listing"></div></body></html>';
+    const fetchPageHtml = jest.fn().mockResolvedValue(challenge);
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(previous, {
+      fetchHtml: jest.fn().mockResolvedValue(listing(1, 2)),
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
+      now: () => t12,
+      notifier: jest.fn()
+    });
+    expect(result.ok).toBe(false);
+    expect(fetchPageHtml).toHaveBeenCalledWith(previous.url, 2);
+    // The failed attempt keeps the prior snapshot and its last-successful-scan metadata.
+    expect(saves[0]).toEqual(expect.objectContaining({
+      lastSuccessAt: t10,
+      scanPages: 3,
+      scanTruncated: true,
+      lastError: expect.any(String)
+    }));
+    expect(saves[0].products).toHaveLength(1);
+  });
+
+  it('strips pasted pagination params from the first page even when deeper scanning is inactive', async () => {
+    const nike = normalizeWatchedLinkUrl('https://www.nike.ae/en/search?q=shoes&start=24&sz=48');
+    if (!nike.ok) { throw new Error(nike.message); }
+    const nikeFetch = jest.fn().mockResolvedValue(null);
+    const nikePageFetch = jest.fn();
+    await checkWatchedLink(makeLink({ id: nike.id, siteKey: nike.siteKey, url: nike.url, label: nike.label }), {
+      fetchHtml: nikeFetch,
+      fetchPageHtml: nikePageFetch,
+      saveLink: async () => undefined,
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(nikeFetch).toHaveBeenCalledTimes(1);
+    expect(nikeFetch.mock.calls[0][0]).not.toMatch(/[?&](start|sz)=/);
+    expect(nikeFetch.mock.calls[0][0]).toContain('q=shoes');
+    expect(nikePageFetch).not.toHaveBeenCalled();
+
+    const carrefour = normalizeWatchedLinkUrl('https://www.carrefouruae.com/mafuae/en/search?keyword=shoes&currentPage=1');
+    if (!carrefour.ok) { throw new Error(carrefour.message); }
+    const carrefourFetch = jest.fn().mockResolvedValue(null);
+    const carrefourPageFetch = jest.fn();
+    await checkWatchedLink(makeLink({ id: carrefour.id, siteKey: carrefour.siteKey, url: carrefour.url, label: carrefour.label }), {
+      fetchHtml: carrefourFetch,
+      fetchPageHtml: carrefourPageFetch,
+      saveLink: async () => undefined,
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(carrefourFetch.mock.calls[0][0]).not.toContain('currentPage=');
+    expect(carrefourFetch.mock.calls[0][0]).toContain('keyword=shoes');
+    expect(carrefourPageFetch).not.toHaveBeenCalled();
+  });
+
+  it('treats an empty-grid later page as end-of-list and keeps earlier pages', async () => {
+    const link = makeLink();
+    const fetchHtml = jest.fn().mockResolvedValue(listing(1, 2, 3));
+    const emptyGrid = '<html><body><div id="product-listing"></div></body></html>';
+    const fetchPageHtml = jest.fn()
+      .mockResolvedValueOnce(listing(1, 2, 3, 4))
+      .mockResolvedValueOnce(emptyGrid);
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(link, {
+      fetchHtml,
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
+      now: () => t10,
+      notifier: jest.fn()
+    });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.products.map((product) => product.title)).toEqual(['Shoe 1', 'Shoe 2', 'Shoe 3', 'Shoe 4']);
+    expect(fetchPageHtml).toHaveBeenCalledTimes(2);
+    expect(fetchPageHtml).toHaveBeenLastCalledWith(link.url, 3);
+    expect(saves[0].scanPages).toBe(2);
+    expect(saves[0].scanTruncated).toBe(false);
+  });
+
+  it('fails the check when a later page is unreadable junk instead of silently truncating', async () => {
+    const previous = baseline({ lastCheckedAt: t10, lastSuccessAt: t10 });
+    const fetchPageHtml = jest.fn().mockResolvedValue('<html><body>oops</body></html>');
+    const saves: WatchedLink[] = [];
+    const result = await checkWatchedLink(previous, {
+      fetchHtml: jest.fn().mockResolvedValue(listing(1, 2)),
+      fetchPageHtml,
+      saveLink: async (saved) => { saves.push(saved); },
+      now: () => t12,
+      notifier: jest.fn()
+    });
+    expect(result.ok).toBe(false);
+    expect(fetchPageHtml).toHaveBeenCalledWith(previous.url, 2);
+    expect(saves[0]).toEqual(expect.objectContaining({
+      lastSuccessAt: t10,
+      lastError: expect.any(String)
+    }));
+    expect(saves[0].products).toHaveLength(1);
   });
 
   it('falls back to fresh WebView JSON when the provider HTTP endpoint returns 429', async () => {
@@ -362,7 +611,7 @@ describe('watched-list background cadence', () => {
       dueOnly: true,
       nowMs
     });
-    expect(WATCHED_LINK_BACKGROUND_LIMIT).toBe(2);
+    expect(WATCHED_LINK_BACKGROUND_LIMIT).toBe(6);
     expect(results.map((result) => result.ok ? result.link.id : 'failed')).toEqual(['bfl-never', 'bfl-older']);
     expect(fetchHtml).toHaveBeenCalledTimes(2);
 
@@ -377,6 +626,145 @@ describe('watched-list background cadence', () => {
     });
     expect(fresh).toEqual([]);
     expect(fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it('rotates twelve mixed queries in two runs', async () => {
+    const bfl = Array.from({ length: 10 }, (_, index) => variantLink(`bfl-${index}`, t09));
+    const ay = [ayLink({ id: 'ay-first' }), ayLink({ id: 'ay-second' })];
+    let links = [...bfl, ...ay];
+    const checked = new Set<string>();
+    const initial = Date.parse('2026-12-16T20:00:00.000Z');
+    for (let run = 0; run < 2; run += 1) {
+      const nowMs = initial + run * 2 * 60 * 60 * 1000;
+      const results = await checkWatchedLinksInBackground({
+        sleep: jest.fn(),
+        listLinks: async () => links,
+        fetchHtml: async (url) => url === watchedListRequestUrl(ayUrl, 'ay_accessories', 1) ? wooPage([1]) : listing(1),
+        fetchPageHtml: async (url) => url === ayUrl ? '[]' : listing(1),
+        saveLink: async (link) => { links = links.map((entry) => entry.id === link.id ? link : entry); },
+        now: () => new Date(nowMs).toISOString(),
+        nowMs,
+        dueOnly: true,
+        notifier: jest.fn(),
+        recordActivity: jest.fn()
+      });
+      expect(results.every((result) => result.ok)).toBe(true);
+      expect(results).toHaveLength(6);
+
+      for (const result of results) {
+        if (result.ok) { checked.add(result.link.id); }
+      }
+    }
+    expect(checked.size).toBe(12);
+  });
+
+  it('uses six slots for a large mixed watchlist and records failures honestly', async () => {
+    const bfl = Array.from({ length: 10 }, (_, index) => variantLink(`bfl-${index}`, t09));
+    const ay = Array.from({ length: 10 }, (_, index) => ayLink({ id: `ay-${index}`, lastCheckedAt: t09 }));
+    const noon = Array.from({ length: 10 }, (_, index) => makeLink({
+      id: `noon-${index}`, siteKey: 'noon', url: 'https://www.noon.com/uae-en/search/?q=shoes', lastCheckedAt: t09
+    }));
+    const saveLink = jest.fn();
+    const results = await checkWatchedLinksInBackground({
+      sleep: jest.fn(),
+      listLinks: async () => [...bfl, ...ay, ...noon],
+      fetchHtml: async () => null,
+      saveLink,
+      now: () => t12,
+      nowMs: Date.parse('2026-12-16T20:00:00.000Z'),
+      dueOnly: true,
+      notifier: jest.fn(),
+      recordActivity: jest.fn()
+    });
+    expect(results).toHaveLength(6);
+    expect(results.every((result) => !result.ok)).toBe(true);
+    expect(results.map(result => result.link?.id)).toEqual(bfl.slice(0, 6).map(link => link.id));
+    expect(saveLink).toHaveBeenCalledTimes(6);
+  });
+
+  it('rotates all 50 same-retailer queries in nine two-hour runs with pauses', async () => {
+    let links = Array.from({ length: 50 }, (_, index) => variantLink(`bfl-${index}`, t09));
+    const checked = new Set<string>();
+    const initial = Date.parse('2026-12-16T20:00:00.000Z');
+    const sleep = jest.fn();
+    for (let run = 0; run < 9; run += 1) {
+      const nowMs = initial + run * 2 * 60 * 60 * 1000;
+      const results = await checkWatchedLinksInBackground({
+        sleep,
+        listLinks: async () => links,
+        fetchHtml: async () => listing(1),
+        saveLink: async (link) => { links = links.map((entry) => entry.id === link.id ? link : entry); },
+        now: () => new Date(nowMs).toISOString(),
+        nowMs,
+        dueOnly: true,
+        notifier: jest.fn(),
+        recordActivity: jest.fn()
+      });
+      expect(results).toHaveLength(6);
+      expect(results.every((result) => result.ok)).toBe(true);
+      for (const result of results) {
+        if (result.ok) { checked.add(result.link.id); }
+      }
+    }
+    expect(checked.size).toBe(50);
+    expect(sleep).toHaveBeenCalledTimes(45);
+    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(watchedListCoverage(links, initial + 18 * 3600000).successful).toBe(50);
+  });
+
+  it('defers the store on a second-page 429 without saving a partial baseline', async () => {
+    const original = globalThis.fetch;
+    const request = jest.fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => wooPage([1]) })
+      .mockResolvedValue({ ok: false, status: 429 });
+    globalThis.fetch = request;
+    const saveLink = jest.fn().mockResolvedValue(undefined);
+    const recordHistory = jest.fn();
+    try {
+      const results = await checkWatchedLinksInBackground({
+        listLinks: async () => [ayLink({ id: 'first' }), ayLink({ id: 'second' })],
+        saveLink,
+        recordHistory
+      });
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ ok: false, message: expect.stringContaining('rate limit') });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1][0]).toBe(watchedListRequestUrl(ayUrl, 'ay_accessories', 2));
+      expect(saveLink).toHaveBeenCalledWith(expect.objectContaining({ products: [], knownProductIds: [] }));
+      expect(recordHistory).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('skips a rate-limited retailer for the rest of the run but continues other stores', async () => {
+    const original = globalThis.fetch;
+    const request = jest.fn().mockResolvedValue({ ok: false, status: 429 });
+    globalThis.fetch = request;
+    try {
+      const results = await checkWatchedLinksInBackground({
+        listLinks: async () => [
+          ayLink({ id: 'first', lastCheckedAt: t09 }),
+          ayLink({ id: 'second', lastCheckedAt: t10 }),
+          variantLink('other', t12)
+        ],
+        saveLink: jest.fn().mockResolvedValue(undefined)
+      });
+      expect(results.map(result => result.link?.id)).toEqual(['first', 'other']);
+      expect(results[0]).toMatchObject({ ok: false, message: expect.stringContaining('rate limit') });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('counts successful checks at the 24-hour boundary and gives new lists time', () => {
+    const now = Date.parse(t10) + 24 * 3600000;
+    expect(watchedListCoverage([
+      variantLink('ok', t10),
+      variantLink('failed', t09, { createdAt: t09, lastCheckedAt: t12, lastError: 'Failed' }),
+      variantLink('new', '', { createdAt: t12 })
+    ], now)).toEqual({ total: 3, successful: 1, overdue: 1 });
   });
 
   it('stops starting new checks once the run budget is spent', async () => {
@@ -413,6 +801,24 @@ describe('watched-list background cadence', () => {
 });
 
 describe('Check all lists', () => {
+  it('checks every query beyond the previous eight-list limit', async () => {
+    const links = Array.from({ length: 12 }, (_, index) => variantLink(`bfl-${index}`, t10));
+    const fetchHtml = jest.fn().mockResolvedValue(listing(1));
+    const progress = jest.fn();
+    const result = await checkAllWatchedLinksInForeground({
+      listLinks: async () => links,
+      fetchHtml,
+      saveLink: jest.fn(),
+      now: () => t12,
+      notifier: jest.fn(),
+      recordActivity: jest.fn(),
+      onProgress: progress
+    });
+    expect(result).toEqual(expect.objectContaining({ total: 12, checked: 12, failed: 0 }));
+    expect(fetchHtml).toHaveBeenCalledTimes(12);
+    expect(progress).toHaveBeenLastCalledWith(12, 12);
+  });
+
   it('checks every list sequentially, reports progress, suppresses notifications and counts failures', async () => {
     const first = baseline();
     const second = variantLink('bfl-two', t10);

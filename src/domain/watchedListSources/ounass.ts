@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Ounass UAE listing pages render product data as JSON-LD ItemLists plus
@@ -23,6 +24,12 @@ const source: WatchedListSource = {
   fetchMode: 'http_first',
   listingPath: /^\/(?:women|men|kids)(?:\/[a-z0-9][a-z0-9-]*)*(?:\?[^#]*)?$/i,
   productPath: /^\/shop-[a-z0-9][a-z0-9-]*-\d+_\d+\.html$/i,
+  pagination: {
+    // Ounass fixes the view size at 24; its next links use fh_start_index.
+    maxPages: 3,
+    search: true,
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['fh_start_index']) : replaceWatchedListQueryParams(url, [['fh_start_index', (page - 1) * 24]])
+  },
   examples: [
     { kind: 'category', label: 'Women · Shoes', url: 'https://www.ounass.ae/women/shoes' },
     { kind: 'new_arrivals', label: 'New In · Women', url: 'https://www.ounass.ae/women/new-in' },

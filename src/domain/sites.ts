@@ -115,7 +115,7 @@ export const SUPPORTED_SITES: SupportedSite[] = [
       'www.amazon.sg'
     ],
     status: 'supported',
-    notes: 'Product pages can be parsed across selected Amazon regional domains when Amazon serves a normal product page without a challenge. amzn.eu share links are resolved to a supported Amazon product URL before parsing.',
+    notes: 'Product pages are parsed across selected Amazon regional domains from desktop and reduced mobile/WebView markup when Amazon serves a normal product page without a challenge. OOS evidence is read from product-scoped visible markup, not embedded scripts. amzn.eu share links resolve to a supported Amazon product URL before parsing.',
     iconAsset: require('../../assets/site-icons/amazon_ae.png')
   },
   {

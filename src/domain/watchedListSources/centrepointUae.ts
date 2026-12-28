@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Centrepoint UAE category and New Arrivals pages live under
@@ -31,6 +32,17 @@ const source: WatchedListSource = {
   fetchMode: 'webview_first',
   listingPath: /^\/ae\/en\/c\/[a-z0-9][a-z0-9_-]*(?:\?[^#]*)?$/i,
   productPath: /^\/ae\/en\/.+\/p\/[a-z0-9_-]+$/i,
+  pagination: {
+    maxPages: 3,
+    search: true,
+    // Centrepoint uses `p=N`; `page=N` is silently ignored on search.
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['p', 'page']) : replaceWatchedListQueryParams(url, [['p', page]]),
+    // Beyond the last page Centrepoint returns an empty grid (zero /p/ product
+    // links) while the header still shows the total product count.
+    isEmptyPageHtml: (html) => /__NEXT_DATA__/.test(html) &&
+      !/href=["'][^"']*\/p\//i.test(html) &&
+      !/just a moment|cf-browser-verify|performing security verification|attention required|access denied/i.test(html)
+  },
   examples: [
     { kind: 'category', label: 'Women · Shoes', url: 'https://www.centrepointstores.com/ae/en/c/women-shoes' },
     { kind: 'new_arrivals', label: 'Men · New Arrivals', url: 'https://www.centrepointstores.com/ae/en/c/men-newarrivals' },

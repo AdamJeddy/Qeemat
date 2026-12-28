@@ -265,6 +265,63 @@ export async function deleteTrackedProducts(ids: number[]): Promise<void> {
   });
 }
 
+export type DeletedTrackedProduct = {
+  product: TrackedProduct;
+  snapshots: PriceSnapshot[];
+};
+
+export async function deleteTrackedProductWithRecovery(id: number): Promise<DeletedTrackedProduct | undefined> {
+  return serializeMutation(async () => {
+    const store = await readStore();
+    const product = store.products.find((item) => item.id === id);
+    if (!product) {
+      return undefined;
+    }
+
+    const snapshots = store.snapshots.filter((snapshot) => snapshot.trackedProductId === id);
+    await writeStore({
+      ...store,
+      products: store.products.filter((item) => item.id !== id),
+      snapshots: store.snapshots.filter((snapshot) => snapshot.trackedProductId !== id)
+    });
+    await deleteTrackedAlternativesSnapshots([id]).catch(() => undefined);
+    return { product, snapshots };
+  });
+}
+
+export async function restoreDeletedTrackedProduct(record: DeletedTrackedProduct): Promise<boolean> {
+  return serializeMutation(async () => {
+    const store = await readStore();
+    const { product } = record;
+    if (store.products.some((item) => item.id === product.id)) {
+      return false;
+    }
+
+    const seenSnapshotIds = new Set(store.snapshots.map((snapshot) => snapshot.id));
+    const snapshotsToRestore: PriceSnapshot[] = [];
+    for (const snapshot of record.snapshots) {
+      if (seenSnapshotIds.has(snapshot.id)) {
+        continue;
+      }
+      seenSnapshotIds.add(snapshot.id);
+      snapshotsToRestore.push(snapshot);
+    }
+    const highestSnapshotId = record.snapshots.reduce(
+      (highest, snapshot) => Math.max(highest, snapshot.id),
+      0
+    );
+
+    await writeStore({
+      ...store,
+      nextProductId: Math.max(store.nextProductId, product.id + 1),
+      nextSnapshotId: Math.max(store.nextSnapshotId, highestSnapshotId + 1),
+      products: [product, ...store.products],
+      snapshots: [...snapshotsToRestore, ...store.snapshots]
+    });
+    return true;
+  });
+}
+
 export type BulkTrackingUpdate = {
   folder?: string;
   clearFolder?: boolean;

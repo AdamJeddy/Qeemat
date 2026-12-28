@@ -1,32 +1,31 @@
-import { listWatchedLinks, saveWatchedLink } from '../data/watchedLinks';
+import { listWatchedLinks, saveWatchedLink, saveWatchedLinkCheck } from '../data/watchedLinks';
 import { recordWatchedListActivity } from '../data/watchedActivity';
+import { recordWatchedProductHistory } from '../data/watchedProductHistory';
 import { fetchDiscoveryHtmlViaWebView } from './discoveryCatalog';
 import { notifyWatchedListAlert } from './notifications';
 import {
   WatchedLink,
   WatchedLinkNotification,
+  WatchedLinkCheckError,
   WatchedLinkProduct,
-  MAX_WATCHED_LINK_PRODUCTS,
   applyWatchedLinkCheck,
   areWatchedLinkNotificationsEnabled,
   getWatchedListSource,
+  isWatchedListChallengeHtml,
   markWatchedLinkFailed,
   notificationForWatchedLink,
   parseWatchedLinkHtml,
   watchedListRequestUrl,
-  watchedListSearchQueryForUrl
 } from './watchedLinks';
 import type { WatchedListActivityEvent } from './watchedActivity';
 import type { SiteKey, SnapshotSource } from './types';
+import { WATCHED_LIST_SCAN_MAX_PAGES, WATCHED_LIST_SCAN_MAX_PRODUCTS } from './watchedListPagination';
+import { watchedListFirstPageUrl, watchedListPaginationActive } from './watchedListScan';
+import { bflListingCount, isBflBrandUrl } from './watchedListSources/brandsForLess';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
-/**
- * Dedicated watched-list refresh: two due lists per 3-hourly run. With the
- * maximum 8 lists and a 6-hour due interval, every list is checked at least
- * once a day (usually every 6–12 hours) while staying inside the headless
- * 300-second budget.
- */
-export const WATCHED_LINK_BACKGROUND_LIMIT = 2;
+export const WATCHED_LINK_BACKGROUND_LIMIT = 6;
+const RETAILER_PAUSE_MS = 1000;
 export const WATCHED_LINK_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Stop starting new list checks after this much wall clock; an in-flight one may finish. */
 export const WATCHED_LINK_BACKGROUND_BUDGET_MS = 180_000;
@@ -43,6 +42,7 @@ type WatchedLinkFetcher = (
 ) => Promise<FetchResponse>;
 
 export type WatchedLinkCheckDependencies = {
+  onRateLimited?: () => void;
   fetchHtml?: (url: string) => Promise<string | null>;
   now?: () => string;
   notifier?: (notification: WatchedLinkNotification) => Promise<boolean>;
@@ -52,6 +52,8 @@ export type WatchedLinkCheckDependencies = {
   activitySource?: SnapshotSource;
   /** Optional page fetcher for API pagination tests; receives the storefront URL and 1-based page. */
   fetchPageHtml?: (url: string, page: number) => Promise<string | null>;
+  /** Optional history writer; defaults to the local watched-product history store. */
+  recordHistory?: (linkId: string, products: WatchedLinkProduct[], checkedAt: string) => Promise<unknown>;
 };
 
 export type WatchedLinkCheckResult =
@@ -83,6 +85,7 @@ export async function fetchWatchedLinkHtml(
     siteKey?: SiteKey;
     webView?: (url: string) => Promise<string | null>;
     fetcher?: WatchedLinkFetcher;
+    onRateLimited?: () => void;
     timeoutMs?: number;
     mode?: 'webview' | 'http';
     /** Use `url` verbatim (already resolved provider page URL) instead of mapping it again. */
@@ -95,11 +98,19 @@ export async function fetchWatchedLinkHtml(
   if (webViewFirst) {
     const webView = options.webView ?? fetchDiscoveryHtmlViaWebView;
     try {
-      const html = await webView(requestUrl);
+      const html = !options.webView && isBflBrandUrl(requestUrl)
+        ? await fetchDiscoveryHtmlViaWebView(requestUrl, undefined, true)
+        : await webView(requestUrl);
       if (html) {
         return html;
       }
-    } catch {
+    } catch (error) {
+      if (isBflBrandUrl(requestUrl)) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code === 'WEBVIEW_TIMEOUT' || code === 'WEBVIEW_BLOCKED') {
+          throw bflFetchError(code === 'WEBVIEW_TIMEOUT');
+        }
+      }
       // Fall through to the HTTP request below.
     }
   }
@@ -115,15 +126,30 @@ export async function fetchWatchedLinkHtml(
       ? BROWSER_HEADERS
       : { ...BROWSER_HEADERS, Accept: 'application/json,text/plain,*/*' };
     const response = await fetcher(requestUrl, { headers, signal: controller.signal });
+    if (response.status === 403 && isBflBrandUrl(requestUrl)) {
+      throw bflFetchError(false);
+    }
+    if (response.status === 429) {
+      options.onRateLimited?.();
+      return null;
+    }
     if (!response.ok || !response.text) {
       return null;
     }
     return await response.text();
-  } catch {
+  } catch (error) {
+    if (error instanceof WatchedLinkCheckError) { throw error; }
+    if (controller.signal.aborted && isBflBrandUrl(requestUrl)) { throw bflFetchError(true); }
     return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function bflFetchError(timeout: boolean): WatchedLinkCheckError {
+  return new WatchedLinkCheckError(timeout
+    ? 'The BFL brand page timed out. Check your connection and try again.'
+    : 'Brands For Less blocked this check or requested verification. Try again later.');
 }
 
 function messageFor(error: unknown, fallback: string): string {
@@ -135,31 +161,43 @@ export async function checkWatchedLink(
   dependencies: WatchedLinkCheckDependencies = {}
 ): Promise<WatchedLinkCheckResult> {
   const now = dependencies.now ?? (() => new Date().toISOString());
+  let limited = false;
+  const onRateLimited = dependencies.onRateLimited && (() => {
+    limited = true;
+    dependencies.onRateLimited?.();
+  });
   const saveLink = dependencies.saveLink ?? saveWatchedLink;
   const notify = dependencies.notifier ?? ((notification: WatchedLinkNotification) =>
     notification.watchedListId
       ? notifyWatchedListAlert(notification.title, notification.message, notification.notificationId, notification.watchedListId)
       : Promise.resolve(false));
   const checkedAt = now();
+  const source = getWatchedListSource(link.siteKey);
+  const sourcePagination = source?.pagination;
+  // An injected first-page fetcher without a page fetcher is a single-page
+  // test/simulation harness; real checks always go through fetchWatchedLinkHtml.
+  const paginationActive = watchedListPaginationActive(link.url, link.siteKey) && !(dependencies.fetchHtml && !dependencies.fetchPageHtml);
+  const firstPageUrl = watchedListFirstPageUrl(link.url, link.siteKey);
 
   let products: WatchedLinkProduct[] | undefined;
+  let listingTotal: number | undefined;
   let failureMessage = 'Could not load the link. Check your connection or try again.';
   if (dependencies.fetchHtml) {
     let html: string | null = null;
     try {
-      html = await dependencies.fetchHtml(link.url);
+      html = await dependencies.fetchHtml(firstPageUrl);
     } catch {
       html = null;
     }
     if (html) {
       try {
         products = parseWatchedLinkHtml(html, link, checkedAt);
+        if (isBflBrandUrl(link.url)) { listingTotal = bflListingCount(html); }
       } catch (error) {
         failureMessage = messageFor(error, 'Could not read products from this link. Try again later.');
       }
     }
   } else {
-    const source = getWatchedListSource(link.siteKey);
     // webview_first: one adaptive attempt (native browser, then HTTP).
     // api listings: HTTP JSON endpoint first, then the native WebView when the
     // host rejects/limits HTTP (Cloudflare 429 on Decathlon/Salomon); WebView
@@ -172,88 +210,154 @@ export async function checkWatchedLink(
     for (const strategy of strategies) {
       let html: string | null = null;
       try {
-        html = await fetchWatchedLinkHtml(link.url, { siteKey: link.siteKey, mode: strategy });
-      } catch {
+        html = await fetchWatchedLinkHtml(firstPageUrl, { siteKey: link.siteKey, mode: strategy, rawUrl: true, onRateLimited });
+      } catch (error) {
+        failureMessage = messageFor(error, failureMessage);
         html = null;
       }
+      if (limited) { break; }
       if (!html) {
         continue;
       }
       try {
         products = parseWatchedLinkHtml(html, link, checkedAt);
+        if (isBflBrandUrl(link.url)) { listingTotal = bflListingCount(html); }
         break;
       } catch (error) {
         failureMessage = messageFor(error, 'Could not read products from this link. Try again later.');
       }
     }
   }
+  let scanPages = 1;
+  let scanTruncated = false;
   if (products) {
-    const source = getWatchedListSource(link.siteKey);
-    const searchQuery = watchedListSearchQueryForUrl(link.url, link.siteKey);
-    // Provider feeds expose deterministic `page=N` pages. Storefront HTML
-    // listings/searches remain first-page only; pagination is skipped there.
-    const maxPages = source?.fetchMode === 'api' && source.pagination && (!searchQuery || source.siteKey === 'ay_accessories')
-      ? Math.max(1, Math.min(source.pagination.maxPages, 4))
-      : 1;
-    for (let page = 2; page <= maxPages; page += 1) {
-      let pageHtml: string | null = null;
-      const pageUrl = watchedListRequestUrl(link.url, link.siteKey, page);
-      try {
+    if (products.length > WATCHED_LIST_SCAN_MAX_PRODUCTS) {
+      products = products.slice(0, WATCHED_LIST_SCAN_MAX_PRODUCTS);
+      scanTruncated = true;
+    }
+    if (paginationActive && sourcePagination && products.length > 0) {
+      const maxPages = Math.max(1, Math.min(sourcePagination.maxPages, WATCHED_LIST_SCAN_MAX_PAGES));
+      let endedNaturally = false;
+      for (let page = 2; page <= maxPages && products.length < WATCHED_LIST_SCAN_MAX_PRODUCTS; page += 1) {
+        if (listingTotal === products.length) {
+          endedNaturally = true;
+          break;
+        }
+        let pageProducts: WatchedLinkProduct[] | undefined;
+        let lastParseError: unknown;
         if (dependencies.fetchPageHtml) {
-          pageHtml = await dependencies.fetchPageHtml(link.url, page);
+          let pageHtml: unknown;
+          try {
+            pageHtml = await dependencies.fetchPageHtml(link.url, page);
+          } catch {
+            pageHtml = null;
+          }
+          if (typeof pageHtml !== 'string') {
+            products = undefined;
+            failureMessage = `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
+            break;
+          }
+          try {
+            pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
+          } catch (error) {
+            if (!isWatchedListChallengeHtml(pageHtml) && sourcePagination.isEmptyPageHtml?.(pageHtml)) {
+              pageProducts = [];
+            } else {
+              products = undefined;
+              failureMessage = messageFor(error, `Could not read page ${page} of this listing. Try again later.`);
+              break;
+            }
+          }
         } else {
-          pageHtml = await fetchWatchedLinkHtml(pageUrl, {
-            siteKey: link.siteKey,
-            mode: 'http',
-            rawUrl: true
-          });
-          if (pageHtml === null && source?.fetchMode === 'api') {
-            pageHtml = await fetchWatchedLinkHtml(pageUrl, {
-              siteKey: link.siteKey,
-              mode: 'webview',
-              rawUrl: true
-            });
+          const pageUrl = watchedListRequestUrl(link.url, link.siteKey, page);
+          const strategies: Array<'http' | 'webview' | undefined> = source?.fetchMode === 'webview_first'
+            ? [undefined]
+            : ['http', 'webview'];
+          for (const strategy of strategies) {
+            let pageHtml: string | null = null;
+            try {
+              pageHtml = await fetchWatchedLinkHtml(pageUrl, { siteKey: link.siteKey, mode: strategy, rawUrl: true, onRateLimited });
+            } catch (error) {
+              lastParseError = error;
+              pageHtml = null;
+            }
+            if (limited) { break; }
+            if (pageHtml === null) {
+              continue;
+            }
+            try {
+              pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
+              lastParseError = undefined;
+              break;
+            } catch (error) {
+              lastParseError = error;
+              if (!isWatchedListChallengeHtml(pageHtml) && sourcePagination.isEmptyPageHtml?.(pageHtml)) {
+                pageProducts = [];
+                lastParseError = undefined;
+                break;
+              }
+            }
+          }
+          if (pageProducts === undefined) {
+            products = undefined;
+            failureMessage = lastParseError
+              ? messageFor(lastParseError, `Could not read page ${page} of this listing. Try again later.`)
+              : `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
+            break;
           }
         }
-      } catch {
-        pageHtml = null;
+        if (!pageProducts.length) {
+          endedNaturally = true;
+          break;
+        }
+        const seen: Set<string> = new Set(products.map((product) => product.id));
+        const additions: WatchedLinkProduct[] = pageProducts.filter((product) => !seen.has(product.id));
+        if (!additions.length) {
+          endedNaturally = true;
+          break;
+        }
+        scanPages = page;
+        products = [...products, ...additions].slice(0, WATCHED_LIST_SCAN_MAX_PRODUCTS);
       }
-      if (pageHtml === null) {
-        products = undefined;
-        failureMessage = `Could not read page ${page} of this ${source?.shortName ?? 'store'} listing. Try again later.`;
-        break;
-      }
-      let pageProducts: WatchedLinkProduct[];
-      try {
-        pageProducts = parseWatchedLinkHtml(pageHtml, link, checkedAt);
-      } catch (error) {
-        products = undefined;
-        failureMessage = messageFor(error, `Could not read page ${page} of this listing. Try again later.`);
-        break;
-      }
-      if (!pageProducts.length) {
-        break;
-      }
-      const seen: Set<string> = new Set(products.map((product) => product.id));
-      const additions: WatchedLinkProduct[] = pageProducts.filter((product) => !seen.has(product.id));
-      if (!additions.length) {
-        break;
-      }
-      products = [...products, ...additions].slice(0, MAX_WATCHED_LINK_PRODUCTS);
-      if (products.length >= MAX_WATCHED_LINK_PRODUCTS) {
-        break;
+      if (products && products.length >= WATCHED_LIST_SCAN_MAX_PRODUCTS) {
+        scanTruncated = true;
+      } else if (products && !endedNaturally && listingTotal !== products.length && maxPages > 1 && scanPages >= maxPages) {
+        // The last allowed page still contributed products; more pages may exist.
+        scanTruncated = true;
       }
     }
   }
   if (!products) {
-    const message = failureMessage;
+    const message = limited ? 'Store rate limit reached. Try again later.' : failureMessage;
     const failed = markWatchedLinkFailed(link, checkedAt, message);
     await saveLink(failed).catch(() => undefined);
     return { ok: false, link: failed, message };
   }
 
-  const outcome = applyWatchedLinkCheck(link, products, checkedAt);
-  await saveLink(outcome.link);
+  const outcome = applyWatchedLinkCheck(link, products, checkedAt, { pagesScanned: scanPages, truncated: scanTruncated });
+  if (dependencies.saveLink) {
+    await saveLink(outcome.link);
+    try {
+      const recordHistory = dependencies.recordHistory ?? recordWatchedProductHistory;
+      await recordHistory(outcome.link.id, outcome.link.products, outcome.link.lastCheckedAt ?? checkedAt);
+    } catch {
+      // Price history is best-effort; a history write failure must never fail the check.
+    }
+  } else {
+    const saved = await saveWatchedLinkCheck(outcome.link, dependencies.recordHistory);
+    if (!saved) {
+      // The list was removed/cleared while this check was in flight. Do not
+      // write history, Activity or notifications for a list that no longer exists.
+      return {
+        ok: true,
+        link: outcome.link,
+        products: outcome.link.products,
+        newProducts: outcome.newProducts,
+        firstCheck: outcome.firstCheck,
+        notified: false
+      };
+    }
+  }
 
   // Activity records each new-product discovery (never baseline or no-new
   // checks) independently of whether the per-list notification is muted.
@@ -306,7 +410,7 @@ export async function checkWatchedLinkNow(
   dependencies: WatchedLinkCheckDependencies = {}
 ): Promise<WatchedLinkCheckResult> {
   const listLinks = dependencies.listLinks ?? listWatchedLinks;
-  const links = await listLinks().catch(() => []);
+  const links = await listLinks();
   const link = links.find((entry) => entry.id === linkId);
   if (!link) {
     return { ok: false, message: 'This watched link no longer exists.' };
@@ -337,7 +441,7 @@ export async function checkAllWatchedLinksInForeground(
 ): Promise<WatchedLinksBatchResult> {
   const { onProgress, ...dependencies } = options;
   const listLinks = dependencies.listLinks ?? listWatchedLinks;
-  const links = await listLinks().catch(() => []);
+  const links = await listLinks();
   const results: WatchedLinkCheckResult[] = [];
   let newProducts = 0;
   onProgress?.(0, links.length);
@@ -384,11 +488,22 @@ export async function hasDueWatchedListChecks(
   return links.some((link) => isWatchedLinkDue(link, nowMs, options.minAgeMs));
 }
 
-/**
- * Dedicated background refresh: due lists only, oldest/never-checked first,
- * at most `limit` (default 2) per run and no new starts after `budgetMs`.
- * Discovery no longer piggybacks a watched-list check.
- */
+export function watchedListCoverage(links: WatchedLink[], nowMs = Date.now()) {
+  const cutoff = nowMs - 24 * 60 * 60 * 1000;
+  let successful = 0;
+  let overdue = 0;
+  for (const link of links) {
+    const success = Date.parse(link.lastSuccessAt ?? '');
+    if (success >= cutoff && success <= nowMs) {
+      successful += 1;
+    } else if (Date.parse(link.createdAt) < cutoff) {
+      overdue += 1;
+    }
+  }
+  return { successful, overdue, total: links.length };
+}
+
+/** Oldest attempts first so repeated failures cannot monopolize the queue. */
 export async function checkWatchedLinksInBackground(
   options: WatchedLinkCheckDependencies & {
     limit?: number;
@@ -396,11 +511,12 @@ export async function checkWatchedLinksInBackground(
     minAgeMs?: number;
     nowMs?: number;
     budgetMs?: number;
+    sleep?: (ms: number) => Promise<void>;
     clock?: () => number;
   } = {}
 ): Promise<WatchedLinkCheckResult[]> {
   const listLinks = options.listLinks ?? listWatchedLinks;
-  const links = await listLinks().catch(() => []);
+  const links = await listLinks();
   if (!links.length) {
     return [];
   }
@@ -410,8 +526,8 @@ export async function checkWatchedLinksInBackground(
   if (!eligible.length) {
     return [];
   }
-  const limit = Math.max(1, Math.min(options.limit ?? WATCHED_LINK_BACKGROUND_LIMIT, eligible.length));
-  const picked = [...eligible]
+  const limit = Math.max(1, Math.min(options.limit ?? WATCHED_LINK_BACKGROUND_LIMIT, WATCHED_LINK_BACKGROUND_LIMIT));
+  const sorted = [...eligible]
     .sort((left, right) => {
       const leftChecked = left.lastCheckedAt ?? '';
       const rightChecked = right.lastCheckedAt ?? '';
@@ -419,21 +535,32 @@ export async function checkWatchedLinksInBackground(
         return leftChecked < rightChecked ? -1 : 1;
       }
       return left.createdAt.localeCompare(right.createdAt);
-    })
-    .slice(0, limit);
-
+    });
+  const blocked = new Set<SiteKey>();
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  let previousSite: SiteKey | undefined;
   const clock = options.clock ?? Date.now;
   const budgetMs = options.budgetMs ?? WATCHED_LINK_BACKGROUND_BUDGET_MS;
   const startedAt = clock();
   const results: WatchedLinkCheckResult[] = [];
-  for (const link of picked) {
+  for (const link of sorted) {
+    if (results.length >= limit) { break; }
+    if (blocked.has(link.siteKey)) { continue; }
+    if (previousSite === link.siteKey) {
+      if (clock() - startedAt + RETAILER_PAUSE_MS >= budgetMs) { break; }
+      await sleep(RETAILER_PAUSE_MS);
+    }
     // Always finish an in-flight check, but do not start another once the
     // budget is spent; the next scheduled run picks remaining due lists.
     if (results.length > 0 && clock() - startedAt >= budgetMs) {
       break;
     }
     try {
-      results.push(await checkWatchedLink(link, options));
+      previousSite = link.siteKey;
+      results.push(await checkWatchedLink(link, {
+        ...options,
+        onRateLimited: () => blocked.add(link.siteKey)
+      }));
     } catch (error) {
       results.push({ ok: false, link, message: messageFor(error, 'Watched link check failed.') });
     }

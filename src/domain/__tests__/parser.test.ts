@@ -15,6 +15,49 @@ const ounassUrl = 'https://www.ounass.ae/shop-givenchy-beauty-gentleman-givenchy
 const amazonUrl = 'https://www.amazon.ae/Logitech-Headphones-Cancelling-Microphone-Chromebook/dp/B005BFCNYU/';
 const amazonUsUrl = 'https://www.amazon.com/Logitech-Headphones-Cancelling-Microphone-Chromebook/dp/B005BFCNYU/';
 const amazonDeUrl = 'https://www.amazon.de/Logitech-Headphones-Cancelling-Microphone-Chromebook/dp/B005BFCNYU/';
+const amazonReportedProductTitle = "Dr. Scholl's® Run Active Comfort Insoles,Men's, 1 Pair, Trim to Fit Inserts";
+const amazonMobileProductHtml = `
+  <html class="a-mobile">
+    <head>
+      <title>Dr. Scholl&#39;s® Run Active Comfort Insoles,Men&#39;s, 1 Pair, Trim to Fit Inserts : Amazon.ae: Fashion</title>
+      <link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" />
+      <script>
+        window.__amazonI18n = {
+          "currentlyUnavailableMessage": "Currently unavailable.",
+          "a11ySizeUnavailabilityText": ", currently unavailable in the selected color"
+        };
+      </script>
+    </head>
+    <body>
+      <h1 data-feature-name="title" data-template-name="title">
+        <span id="title" class="a-size-small">Dr. Scholl&#39;s® Run Active Comfort Insoles,Men&#39;s, 1 Pair, Trim to Fit Inserts</span>
+      </h1>
+      <div id="corePrice_feature_div">
+        <span class="a-price aok-align-center priceToPay apex-pricetopay-value">
+          <span class="a-offscreen">AED 39.65</span>
+        </span>
+      </div>
+      <div id="imageBlock_feature_div">
+        <img
+          alt="Dr. Scholl's Run Active Comfort Insoles"
+          src="https://images-na.ssl-images-amazon.com/images/G/01/x-locale/common/grey-pixel.gif"
+          class="product-image a-lazy-loaded"
+          width="1200"
+          data-src="https://m.media-amazon.com/images/I/51Bwiepu-tL.jpg"
+        />
+      </div>
+      <div id="availability_feature_div"></div>
+      <div id="buybox">
+        <div
+          id="tp-cc-cards-refresh-strings"
+          data-single-card-invalid-message="###cardName not available for this option"
+        ></div>
+        <div id="buybox.addToCart"><input id="add-to-cart-button" type="submit" /></div>
+        <div id="buyNow_feature_div"></div>
+      </div>
+    </body>
+  </html>
+`;
 const adidasUrl = 'https://www.adidas.ae/en/adicolor-classics-3-stripes-hoodie/IX7573.html';
 const pumaUrl = 'https://ae.puma.com/ae/en/pd/h-street-premium-sneakers-unisex/403777.html?color=02';
 const decathlonUrl = 'https://decathlon.ae/products/men-s-modular-and-durable-mountain-trekking-trousers-mt100';
@@ -486,6 +529,196 @@ describe('parseProductHtml', () => {
     const parsed = parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B0CYSLPBLM', html);
 
     expect(parsed).toEqual(
+      expect.objectContaining({
+        availability: 'out_of_stock',
+        priceMinor: undefined,
+        rawPriceText: undefined
+      })
+    );
+  });
+
+  it('ignores Amazon script strings when the visible availability is in stock', () => {
+    const html = `
+      <html>
+        <head>
+          <link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" />
+          <script>
+            window.__amazonI18n = {
+              "currentlyUnavailableMessage": "Currently unavailable.",
+              "a11ySizeUnavailabilityText": ", currently unavailable in the selected color"
+            };
+          </script>
+        </head>
+        <body>
+          <span id="productTitle">Dr. Scholl&#39;s® Run Active Comfort Insoles</span>
+          <div id="corePriceDisplay_desktop_feature_div">
+            <span class="a-price aok-align-center priceToPay apex-pricetopay-value">
+              <span class="a-offscreen">AED 39.65</span>
+            </span>
+          </div>
+          <img
+            id="landingImage"
+            data-old-hires="https://m.media-amazon.com/images/I/51Bwiepu-tL._AC_SX679_.jpg"
+            src="https://m.media-amazon.com/images/I/51Bwiepu-tL._AC_SY300_.jpg"
+          />
+          <div id="availability">
+            <span class="a-size-base a-color-price primary-availability-message a-text-bold"> Usually ships within 2 to 3 days </span>
+          </div>
+        </body>
+      </html>
+    `;
+
+    expect(parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', html)).toEqual(
+      expect.objectContaining({
+        title: "Dr. Scholl's® Run Active Comfort Insoles",
+        imageUrl: 'https://m.media-amazon.com/images/I/51Bwiepu-tL._AC_SX679_.jpg',
+        priceMinor: 3965,
+        rawPriceText: 'AED 39.65',
+        currency: 'AED',
+        availability: 'in_stock'
+      })
+    );
+  });
+
+  it('parses Amazon mobile layout title, product image and buy-box price', () => {
+    expect(parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', amazonMobileProductHtml)).toEqual(
+      expect.objectContaining({
+        title: amazonReportedProductTitle,
+        imageUrl: 'https://m.media-amazon.com/images/I/51Bwiepu-tL.jpg',
+        priceMinor: 3965,
+        rawPriceText: 'AED 39.65',
+        currency: 'AED',
+        availability: 'in_stock'
+      })
+    );
+  });
+
+  it('parses the alternate Amazon mobile main-image markup', () => {
+    const html = `
+      <html class="a-mobile">
+        <head><link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" /></head>
+        <body>
+          <h1 data-feature-name="title"><span id="title">Dr. Scholl&#39;s® Run Active Comfort Insoles</span></h1>
+          <div id="corePrice_feature_div">
+            <span class="a-price priceToPay"><span class="a-offscreen">AED 39.65</span></span>
+          </div>
+          <div id="imageBlock_feature_div">
+            <div id="landing-image-wrapper">
+              <img
+                src="https://m.media-amazon.com/images/I/51Bwiepu-tL._AC_UF350,350_QL50_.jpg"
+                class="imageLeft0 altImage media-block-image-tag"
+                id="main-image"
+                data-a-image-name="mainImage"
+                data-a-hires="https://m.media-amazon.com/images/I/51Bwiepu-tL._AC_UF1000,1000_QL80_.jpg"
+              />
+            </div>
+          </div>
+          <div id="availability_feature_div"></div>
+          <div id="buybox"><input id="add-to-cart-button" type="submit" /></div>
+        </body>
+      </html>
+    `;
+
+    const parsed = parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', html);
+
+    expect(parsed).toEqual(
+      expect.objectContaining({
+        title: "Dr. Scholl's® Run Active Comfort Insoles",
+        imageUrl: 'https://m.media-amazon.com/images/I/51Bwiepu-tL._AC_UF1000,1000_QL80_.jpg',
+        priceMinor: 3965,
+        availability: 'in_stock'
+      })
+    );
+  });
+
+  it('does not infer Amazon stock from metadata attributes outside the buy box', () => {
+    const html = `
+      <html>
+        <head><link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" /></head>
+        <body>
+          <span id="productTitle">Metadata-only stock example</span>
+          <div id="corePrice_feature_div">
+            <span class="a-price priceToPay"><span class="a-offscreen">AED 39.65</span></span>
+          </div>
+          <div id="availability_feature_div"></div>
+          <div data-csa-c-slot-id="add-to-cart-button" data-csa-c-content-id="buyNow_feature_div"></div>
+        </body>
+      </html>
+    `;
+
+    expect(parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', html)).toEqual(
+      expect.objectContaining({
+        priceMinor: 3965,
+        availability: 'unknown'
+      })
+    );
+  });
+
+  it('does not infer Amazon stock from an empty buyNow container', () => {
+    const html = `
+      <html>
+        <head><link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" /></head>
+        <body>
+          <span id="productTitle">Empty buy-box template example</span>
+          <div id="corePrice_feature_div">
+            <span class="a-price priceToPay"><span class="a-offscreen">AED 39.65</span></span>
+          </div>
+          <div id="availability_feature_div"></div>
+          <div id="buybox"><div id="buyNow_feature_div"></div></div>
+        </body>
+      </html>
+    `;
+
+    expect(parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', html)).toEqual(
+      expect.objectContaining({
+        priceMinor: 3965,
+        availability: 'unknown'
+      })
+    );
+  });
+
+  it.each(['Not available to ship', 'Not in stock'])(
+    'does not treat negated Amazon availability "%s" as in stock',
+    (availabilityText) => {
+      const html = `
+        <html>
+          <head><link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" /></head>
+          <body>
+            <span id="productTitle">Negated availability example</span>
+            <div id="corePrice_feature_div">
+              <span class="a-price priceToPay"><span class="a-offscreen">AED 39.65</span></span>
+            </div>
+            <div id="availability"><span class="primary-availability-message">${availabilityText}</span></div>
+          </body>
+        </html>
+      `;
+
+      expect(parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', html)).toEqual(
+        expect.objectContaining({
+          availability: 'out_of_stock',
+          priceMinor: undefined,
+          rawPriceText: undefined
+        })
+      );
+    }
+  );
+
+  it('keeps an Amazon outOfStock container out of stock even when buy-box controls are present', () => {
+    const html = `
+      <html>
+        <head><link rel="canonical" href="https://www.amazon.ae/dp/B01MG68FRD" /></head>
+        <body>
+          <span id="productTitle">Out-of-stock container example</span>
+          <div id="corePrice_feature_div">
+            <span class="a-price priceToPay"><span class="a-offscreen">AED 39.65</span></span>
+          </div>
+          <div id="outOfStock"><span class="a-color-base">Currently unavailable.</span></div>
+          <div id="buybox"><div id="buyNow_feature_div"></div></div>
+        </body>
+      </html>
+    `;
+
+    expect(parseProductHtml('amazon_ae', 'https://www.amazon.ae/dp/B01MG68FRD', html)).toEqual(
       expect.objectContaining({
         availability: 'out_of_stock',
         priceMinor: undefined,
@@ -2780,6 +3013,80 @@ describe('fetchAndParseProduct', () => {
       message: 'The website blocked this check.'
     });
   });
+
+  it('uses the Android WebView mobile layout after Amazon rejects HTTP with 403', async () => {
+    const fetchMock = jest.fn(async () => ({
+      ok: false,
+      status: 403,
+      text: async () => ''
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest.mocked(fetchPageHtmlViaWebView).mockResolvedValue(amazonMobileProductHtml);
+
+    const result = await fetchAndParseProduct('https://www.amazon.ae/dp/B01MG68FRD');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchPageHtmlViaWebView).toHaveBeenCalledWith('https://www.amazon.ae/dp/B01MG68FRD?th=1&psc=1');
+    expect(result).toEqual({
+      ok: true,
+      product: expect.objectContaining({
+        title: amazonReportedProductTitle,
+        imageUrl: 'https://m.media-amazon.com/images/I/51Bwiepu-tL.jpg',
+        priceMinor: 3965,
+        currency: 'AED',
+        availability: 'in_stock'
+      })
+    });
+  });
+
+  it('does not accept a title-only Amazon page using script-only out-of-stock text', async () => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://www.amazon.ae/dp/B01MG68FRD?th=1&psc=1',
+      text: async () => `
+        <html>
+          <head>
+            <title>Dr. Scholl&#39;s® Run Active Comfort Insoles : Amazon.ae: Fashion</title>
+            <script>window.__amazonI18n = {"currentlyUnavailableMessage": "Currently unavailable."};</script>
+          </head>
+          <body>
+            <span id="productTitle">Dr. Scholl&#39;s® Run Active Comfort Insoles</span>
+            <div id="availability_feature_div"></div>
+          </body>
+        </html>
+      `
+    })) as unknown as typeof fetch;
+    jest.mocked(fetchPageHtmlViaWebView).mockResolvedValue(null);
+
+    await expect(fetchAndParseProduct('https://www.amazon.ae/dp/B01MG68FRD')).resolves.toEqual({
+      ok: false,
+      code: 'price_not_found',
+      message: 'Qeemat found the product but could not find a current price.'
+    });
+  });
+
+  it('reports Amazon checkpoint pages returned by WebView as blocked', async () => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 403,
+      text: async () => ''
+    })) as unknown as typeof fetch;
+    jest.mocked(fetchPageHtmlViaWebView).mockResolvedValue(`
+      <html>
+        <head><title>Oops!</title></head>
+        <body><p>Something went wrong on our end. Please go back and try again.</p></body>
+      </html>
+    `);
+
+    await expect(fetchAndParseProduct(amazonUrl)).resolves.toEqual({
+      ok: false,
+      code: 'blocked',
+      message: 'The website blocked this check.'
+    });
+    expect(fetchPageHtmlViaWebView).toHaveBeenCalledWith(amazonUrl);
+  });
+
   it('reports when a saved variant no longer appears in the fetched page', async () => {
     globalThis.fetch = jest.fn(async () => ({
       ok: true,

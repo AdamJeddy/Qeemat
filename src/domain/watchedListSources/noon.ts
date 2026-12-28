@@ -1,4 +1,5 @@
 import type { WatchedListSource } from './types';
+import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
 /**
  * Noon UAE storefront. Desktop/Android-UA HTTP responses include both the
@@ -29,6 +30,11 @@ const source: WatchedListSource = {
   fetchMode: 'http_first',
   listingPath: /^\/uae-en\/(?!.*\/p(?:\/|$))(?!search(?:\/|$)|account(?:_mobile)?(?:\/|$)|cart(?:\/|$)|wishlist(?:\/|$)|checkout(?:\/|$)|login(?:\/|$)|register(?:\/|$)|orders?(?:\/|$)|help(?:center)?(?:\/|$)|customer-service(?:\/|$)|returns?(?:\/|$)|track(?:_order)?(?:\/|$)|product(?:\/|$))[A-Za-z0-9~][A-Za-z0-9_~-]*(?:\/[A-Za-z0-9~][A-Za-z0-9_~-]*)*\/?(?:\?[^#]*)?$/,
   productPath: /^\/uae-en\/[a-z0-9][a-z0-9-]*\/[A-Z0-9]{4,}\/p\/?(?:\?[^#]*)?$/,
+  pagination: {
+    maxPages: 3,
+    search: true,
+    pageUrl: (url, page) => page <= 1 ? stripWatchedListQueryParams(url, ['page']) : replaceWatchedListQueryParams(url, [['page', page]])
+  },
   examples: [
     {
       kind: 'category',

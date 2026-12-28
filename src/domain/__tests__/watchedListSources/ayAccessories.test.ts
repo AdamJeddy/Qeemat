@@ -74,7 +74,7 @@ describe('Al Yousuf Accessories watched-list source', () => {
     }
   });
 
-  it('accepts clean product-category and shop paths, including nested categories', () => {
+  it('accepts clean product-category, shop and verified landing-page paths, including nested categories', () => {
     for (const pathWithQuery of [
       '/product-category/on-road/helmets/',
       '/product-category/on-road/helmets',
@@ -83,6 +83,10 @@ describe('Al Yousuf Accessories watched-list source', () => {
       '/product-category/accessories-2/',
       '/product-category/accessories-2/marine-accessories-2/accessories-marine-accessories-2/',
       '/product-category/on-road/helmets/full-face/',
+      '/product-category/protector/',
+      '/protector/',
+      '/protector',
+      '/PROTECTOR/',
       '/shop',
       '/shop/'
     ]) {
@@ -107,6 +111,14 @@ describe('Al Yousuf Accessories watched-list source', () => {
       '/product-category/big-deals/?orderby=price',
       '/wp-json/wc/store/v1/products?per_page=100&category=597',
       '/wp-json/wc/store/v1/products?per_page=100',
+      '/protector/page/2/',
+      '/protector/?min_price=50',
+      '/product-category/protector/page/2/',
+      '/helmets/',
+      '/about-us/',
+      '/faq/',
+      '/deals-under-199/',
+      '/on-road-safety-gear/',
       '/wp-login.php'
     ]) {
       expect(ayAccessories.listingPath.test(pathWithQuery)).toBe(false);
@@ -123,11 +135,16 @@ describe('Al Yousuf Accessories watched-list source', () => {
     expect(resolve('https://ay-accessories.com/shop/')).toBe(`${STORE_API}?per_page=100`);
     expect(resolve('https://ay-accessories.com/shop')).toBe(`${STORE_API}?per_page=100`);
     expect(resolve('https://www.ay-accessories.com/product-category/on-road/helmets/')).toBe(`${STORE_API}?per_page=100&category=helmets`);
+    expect(resolve('https://ay-accessories.com/protector/')).toBe(`${STORE_API}?per_page=100&category=protector`);
+    expect(resolve('https://ay-accessories.com/protector')).toBe(`${STORE_API}?per_page=100&category=protector`);
+    expect(resolve('https://www.ay-accessories.com/protector/')).toBe(`${STORE_API}?per_page=100&category=protector`);
+    expect(resolve('https://ay-accessories.com/product-category/protector/')).toBe(`${STORE_API}?per_page=100&category=protector`);
+    expect(resolve('https://ay-accessories.com/product-category/on-road/safety-gear/protector/')).toBe(`${STORE_API}?per_page=100&category=protector`);
 
     for (const example of ayAccessories.examples) {
       if (example.kind === 'search') {
         // Defensive support only; the shared search path resolves AY search before fetchUrl.
-        expect(resolve(example.url)).toBe(`${STORE_API}?per_page=20&search=helmet`);
+        expect(resolve(example.url)).toBe(`${STORE_API}?per_page=100&search=helmet`);
         continue;
       }
       const requestUrl = resolve(example.url);
@@ -137,10 +154,10 @@ describe('Al Yousuf Accessories watched-list source', () => {
   });
 
   it('resolves a clean search URL to the Store API search feed when fetchUrl is called directly', () => {
-    expect(resolve('https://ay-accessories.com/?s=helmet&post_type=product')).toBe(`${STORE_API}?per_page=20&search=helmet`);
-    expect(resolve('https://ay-accessories.com/?post_type=product&s=helmet')).toBe(`${STORE_API}?per_page=20&search=helmet`);
-    expect(resolve('https://ay-accessories.com/?s=riding+boots&post_type=product')).toBe(`${STORE_API}?per_page=20&search=riding%20boots`);
-    expect(resolve('https://ay-accessories.com/?s=riding%20boots&post_type=product')).toBe(`${STORE_API}?per_page=20&search=riding%20boots`);
+    expect(resolve('https://ay-accessories.com/?s=helmet&post_type=product')).toBe(`${STORE_API}?per_page=100&search=helmet`);
+    expect(resolve('https://ay-accessories.com/?post_type=product&s=helmet')).toBe(`${STORE_API}?per_page=100&search=helmet`);
+    expect(resolve('https://ay-accessories.com/?s=riding+boots&post_type=product')).toBe(`${STORE_API}?per_page=100&search=riding%20boots`);
+    expect(resolve('https://ay-accessories.com/?s=riding%20boots&post_type=product')).toBe(`${STORE_API}?per_page=100&search=riding%20boots`);
   });
 
   it('refuses to fetch the Store API for filtered, paginated, product or unknown URLs', () => {
@@ -156,6 +173,10 @@ describe('Al Yousuf Accessories watched-list source', () => {
       'https://ay-accessories.com/product-category/',
       'https://ay-accessories.com/product/airoh-j110-slim-convertible-helmet/',
       'https://ay-accessories.com/cart/',
+      'https://ay-accessories.com/protector/?min_price=50',
+      'https://ay-accessories.com/protector/page/2/',
+      'https://ay-accessories.com/faq/',
+      'https://ay-accessories.com/helmets/',
       'https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&category=597'
     ]) {
       expect(() => resolve(url)).toThrow(/Unsupported Al Yousuf Accessories listing link/);

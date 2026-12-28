@@ -12,7 +12,7 @@ const webViewFetcher = NativeModules.QeematWebViewFetcher as WebViewFetcherModul
  *
  * Falls back to null if the module is unavailable (e.g. on iOS or in tests).
  */
-export async function fetchPageHtmlViaWebView(url: string): Promise<string | null> {
+export async function fetchPageHtmlViaWebView(url: string, reportFailure = false): Promise<string | null> {
   if (Platform.OS !== 'android' || !webViewFetcher?.fetchPageHtml) {
     return null;
   }
@@ -20,7 +20,8 @@ export async function fetchPageHtmlViaWebView(url: string): Promise<string | nul
   try {
     const html = await webViewFetcher.fetchPageHtml(url);
     return html;
-  } catch {
+  } catch (error) {
+    if (reportFailure) { throw error; }
     return null;
   }
 }

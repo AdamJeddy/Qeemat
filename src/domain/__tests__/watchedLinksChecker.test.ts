@@ -112,6 +112,66 @@ describe('watched link fetching', () => {
   });
 });
 
+describe('BFL brand listings', () => {
+  const url = 'https://www.brandsforless.com/en-ae/brands/tumi/';
+  const brand = makeLink({ url });
+  const counted = (total: number, ...ids: number[]) => listing(...ids).replace(
+    '<div id="product-listing">',
+    `<div id="product-listing"><div class="product_counts">${total} Item</div><span class="category_count pt-2">${total} Items</span>`
+  );
+  const dependencies = () => ({
+    saveLink: jest.fn().mockResolvedValue(undefined),
+    recordHistory: jest.fn(),
+    recordActivity: jest.fn(),
+    notifier: jest.fn().mockResolvedValue(true),
+    now: () => t12
+  });
+
+  it('saves a complete short brand grid without waiting for a nonexistent next page', async () => {
+    const normalized = normalizeWatchedLinkUrl(url);
+    expect(normalized).toMatchObject({ ok: true, url });
+    mockWebView.mockResolvedValueOnce(counted(1, 1));
+    const deps = dependencies();
+    const result = await checkWatchedLink(brand, deps);
+    expect(mockWebView).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, firstCheck: true, link: { scanPages: 1, scanTruncated: false } });
+    expect(deps.recordActivity).not.toHaveBeenCalled();
+    if (!result.ok) { throw new Error(result.message); }
+    mockWebView.mockResolvedValueOnce(counted(2, 1)).mockResolvedValueOnce(counted(2, 2));
+    const next = await checkWatchedLink(result.link, deps);
+    expect(next).toMatchObject({ ok: true, newProducts: [{ id: 'brands_for_less:2' }], link: { scanPages: 2 } });
+    expect(deps.recordActivity).toHaveBeenCalledTimes(1);
+    expect(mockWebView).toHaveBeenCalledTimes(3);
+  });
+
+  it('distinguishes a verified empty grid from an unfinished or blocked one', async () => {
+    mockWebView.mockResolvedValueOnce(counted(0));
+    expect(await checkWatchedLink(brand, dependencies())).toMatchObject({ ok: true, products: [] });
+    for (const html of [
+      '<aside>0 items</aside>' + listing(),
+      counted(3).replace('3 Item', '0 Item'),
+      counted(0) + '<title>Just a moment</title>',
+      listing().replace('</div>', '<script>0 items</script></div>')
+    ]) {
+      mockWebView.mockResolvedValueOnce(html);
+      expect(await checkWatchedLink(brand, dependencies())).toMatchObject({ ok: false });
+    }
+  });
+
+  it.each([['WEBVIEW_TIMEOUT', 'timed out'], ['WEBVIEW_BLOCKED', 'blocked']])(
+    'reports %s and keeps the previous successful snapshot',
+    async (code, reason) => {
+      const previous = { ...baselineLink('brand', t09), url };
+      mockWebView.mockRejectedValueOnce({ code });
+      const result = await checkWatchedLink(previous, dependencies());
+      expect(result).toMatchObject({
+        ok: false, message: expect.stringContaining(reason),
+        link: { lastSuccessAt: t09, products: previous.products }
+      });
+    }
+  );
+});
+
 describe('watched link checks', () => {
   it('uses the default BFL WebView-first fetch when no fetcher is injected', async () => {
     mockWebView.mockResolvedValue(listing(1));
@@ -149,8 +209,10 @@ describe('watched link checks', () => {
       });
       expect(result.ok).toBe(true);
       expect(mockWebView).not.toHaveBeenCalled();
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).toHaveBeenCalledWith(noonValidation.url, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
+    // Noon search is now paginated: page 2 returns the same mock HTML, so the
+    // duplicate-only page ends the scan without adding products.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(noonValidation.url, expect.objectContaining({ headers: expect.any(Object), signal: expect.any(Object) }));
       expect(saves[0].products).toEqual([
         expect.objectContaining({ id: 'noon:N12345', title: 'Noon Shoe', priceMinor: 15900, firstSeenAt: t10 })
       ]);
@@ -284,5 +346,34 @@ describe('watched link checks', () => {
     expect(fetchHtml).toHaveBeenCalledWith(older.url);
     expect(notifier).toHaveBeenCalledTimes(1);
     expect(notifier).toHaveBeenCalledWith(expect.objectContaining({ title: 'New BFL product' }));
+  });
+
+  it('records per-product price history after a successful check but never on failure', async () => {
+    const recordHistory = jest.fn().mockResolvedValue(undefined);
+    const result = await checkWatchedLink(makeLink(), {
+      fetchHtml: jest.fn().mockResolvedValue(listing(1, 2)),
+      saveLink: async () => undefined,
+      now: () => t10,
+      recordHistory
+    });
+    expect(result.ok).toBe(true);
+    expect(recordHistory).toHaveBeenCalledTimes(1);
+    expect(recordHistory).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'brands_for_less:1', priceMinor: 15900 }),
+        expect.objectContaining({ id: 'brands_for_less:2', priceMinor: 15900 })
+      ]),
+      t10
+    );
+
+    const failed = await checkWatchedLink(makeLink(), {
+      fetchHtml: async () => null,
+      saveLink: async () => undefined,
+      now: () => t12,
+      recordHistory
+    });
+    expect(failed.ok).toBe(false);
+    expect(recordHistory).toHaveBeenCalledTimes(1);
   });
 });

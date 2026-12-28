@@ -11,12 +11,20 @@ import {
   ignoreWatchedLinkProduct as ignoreProductInLink,
   isWatchedLinkUnread,
   normalizeWatchedLinkUrl,
+  restoreWatchedProductWithRecovery,
   restoreWatchedLinkProduct as restoreProductInLink,
+  WatchedProductRemovalRecovery,
   watchedLinkId
 } from '../domain/watchedLinks';
 import type { SiteKey } from '../domain/types';
+import { clearAllWatchedProductHistory, clearWatchedProductHistory, recordWatchedProductHistory } from './watchedProductHistory';
 
+// Legacy array is migrated on the first successful mutation. Keep each list
+// in a separate row to avoid Android AsyncStorage's single-row size limit.
 export const WATCHED_LINKS_KEY = 'qeemat.watched.links.v1';
+export const WATCHED_LINKS_INDEX_KEY = 'qeemat.watched.links.v2.index';
+const WATCHED_LINKS_ENTRY_PREFIX = 'qeemat.watched.links.v2.entry.';
+const entryKey = (id: string) => `${WATCHED_LINKS_ENTRY_PREFIX}${id}`;
 
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
@@ -75,6 +83,9 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
   const lastError = nonEmptyString(record.lastError);
   const newDetectedAt = nonEmptyString(record.newDetectedAt);
   const newAcknowledgedAt = nonEmptyString(record.newAcknowledgedAt);
+  const scanPages = typeof record.scanPages === 'number' && Number.isFinite(record.scanPages) && record.scanPages >= 1
+    ? Math.floor(record.scanPages)
+    : undefined;
 
   const parsedProducts = Array.isArray(record.products)
     ? record.products.map(normalizeProduct).filter((entry): entry is ParsedProduct => Boolean(entry)).slice(0, MAX_WATCHED_LINK_PRODUCTS)
@@ -119,42 +130,102 @@ function normalizeStoredLink(value: unknown): WatchedLink | undefined {
     newProductIds,
     newDetectedAt,
     newAcknowledgedAt,
+    ...(scanPages !== undefined ? { scanPages, scanTruncated: record.scanTruncated === true } : {}),
     ...(typeof record.notifyNewProducts === 'boolean' ? { notifyNewProducts: record.notifyNewProducts } : {})
   };
 }
 
-async function writeAll(links: WatchedLink[]): Promise<void> {
-  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify(links.slice(0, MAX_WATCHED_LINKS)));
-}
-
-async function readAll(): Promise<WatchedLink[]> {
-  const raw = await AsyncStorage.getItem(WATCHED_LINKS_KEY);
-  if (!raw) { return []; }
+function parseStoredArray(raw: string): unknown[] {
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) { return []; }
-    const links: WatchedLink[] = [];
-    const seen = new Set<string>();
-    for (const entry of parsed) {
-      const link = normalizeStoredLink(entry);
-      if (link && !seen.has(link.id)) {
-        links.push(link);
-        seen.add(link.id);
-      }
-    }
-    return links.slice(0, MAX_WATCHED_LINKS);
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value : [];
   } catch {
     return [];
   }
 }
 
+function normalizeStoredLinks(entries: unknown[]): WatchedLink[] {
+  const links: WatchedLink[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const link = normalizeStoredLink(entry);
+    if (link && !seen.has(link.id)) {
+      links.push(link);
+      seen.add(link.id);
+    }
+  }
+  // The capacity limit applies only to new adds, never to reading existing data.
+  return links;
+}
+
+async function writeAll(links: WatchedLink[]): Promise<void> {
+  const nextKeys = links.map((link) => entryKey(link.id));
+  const stored = new Map(nextKeys.length ? await AsyncStorage.multiGet(nextKeys) : []);
+  const changed: [string, string][] = [];
+  for (const link of links) {
+    const key = entryKey(link.id);
+    const value = JSON.stringify(link);
+    if (stored.get(key) !== value) {
+      changed.push([key, value]);
+    }
+  }
+  // Commit records before publishing the new index. If either write fails, the
+  // old index/legacy array remains readable; orphan rows are ignored.
+  if (changed.length) {
+    await AsyncStorage.multiSet(changed);
+  }
+  const nextIndex = JSON.stringify(links.map((link) => link.id));
+  if (await AsyncStorage.getItem(WATCHED_LINKS_INDEX_KEY) !== nextIndex) {
+    await AsyncStorage.setItem(WATCHED_LINKS_INDEX_KEY, nextIndex);
+  }
+
+  // Only after the index is committed can legacy data and removed rows be
+  // cleaned up. A failed cleanup cannot invalidate the committed snapshot.
+  const keep = new Set(nextKeys);
+  try {
+    const obsolete = (await AsyncStorage.getAllKeys()).filter((key) =>
+      key === WATCHED_LINKS_KEY || (key.startsWith(WATCHED_LINKS_ENTRY_PREFIX) && !keep.has(key))
+    );
+    if (obsolete.length) { await AsyncStorage.multiRemove(obsolete); }
+  } catch {
+    // A later successful mutation or clear will retry cleanup.
+  }
+}
+
+async function readAll(): Promise<WatchedLink[]> {
+  const index = await AsyncStorage.getItem(WATCHED_LINKS_INDEX_KEY);
+  if (index === null) {
+    const raw = await AsyncStorage.getItem(WATCHED_LINKS_KEY);
+    return raw ? normalizeStoredLinks(parseStoredArray(raw)) : [];
+  }
+
+  const parsed: unknown = JSON.parse(index);
+  if (!Array.isArray(parsed) || !parsed.every((id): id is string => typeof id === 'string' && !!id)) {
+    throw new Error('The saved watched list index could not be read.');
+  }
+  const ids = [...new Set(parsed)];
+  if (!ids.length) { return []; }
+  const entries = await AsyncStorage.multiGet(ids.map(entryKey));
+  // An index pointing at missing/corrupt data is a storage error, not an empty
+  // list. Refuse subsequent mutations rather than silently dropping records.
+  const records = entries.map(([key, value]) => {
+    if (value === null) { throw new Error('A saved watched list is missing from storage.'); }
+    const record: unknown = JSON.parse(value);
+    const normalized = normalizeStoredLink(record);
+    if (!normalized || entryKey(normalized.id) !== key) {
+      throw new Error('A saved watched list could not be read.');
+    }
+    return normalized;
+  });
+  return records;
+}
+
 export async function listWatchedLinks(): Promise<WatchedLink[]> {
-  return readAll();
+  return enqueue(readAll);
 }
 
 export async function getWatchedLink(id: string): Promise<WatchedLink | undefined> {
-  const links = await readAll();
-  return links.find((link) => link.id === id);
+  return enqueue(async () => (await readAll()).find((link) => link.id === id));
 }
 
 export async function addWatchedLink(rawUrl: string): Promise<{ ok: true; link: WatchedLink } | { ok: false; message: string; existingId?: string }> {
@@ -200,10 +271,39 @@ export async function saveWatchedLink(link: WatchedLink): Promise<void> {
   });
 }
 
+/**
+ * Save a successful check and record its per-product history in the same
+ * watched-links mutation queue. If the list was removed (or all data cleared)
+ * while the check was in flight, neither the snapshot nor history is written
+ * back — a late check can never recreate an orphan history key after removal.
+ */
+export async function saveWatchedLinkCheck(
+  link: WatchedLink,
+  recordHistory: (linkId: string, products: WatchedLinkProduct[], checkedAt: string) => Promise<unknown> = recordWatchedProductHistory
+): Promise<boolean> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((entry) => entry.id === link.id);
+    if (index < 0) { return false; }
+    links[index] = link;
+    await writeAll(links);
+    const checkedAt = link.lastCheckedAt ?? link.lastSuccessAt;
+    if (checkedAt) {
+      try {
+        await recordHistory(link.id, link.products, checkedAt);
+      } catch {
+        // History is best-effort; a history write failure must never fail the check.
+      }
+    }
+    return true;
+  });
+}
+
 export async function removeWatchedLink(id: string): Promise<void> {
   return enqueue(async () => {
     const links = await readAll();
     await writeAll(links.filter((link) => link.id !== id));
+    await clearWatchedProductHistory(id).catch(() => undefined);
   });
 }
 
@@ -271,8 +371,27 @@ export async function restoreWatchedLinkProduct(linkId: string, productId: strin
   });
 }
 
+export async function restoreWatchedLinkProductWithRecovery(
+  linkId: string,
+  recovery: WatchedProductRemovalRecovery
+): Promise<WatchedLink | undefined> {
+  return enqueue(async () => {
+    const links = await readAll();
+    const index = links.findIndex((link) => link.id === linkId);
+    if (index < 0) { return undefined; }
+    const updated = restoreWatchedProductWithRecovery(links[index], recovery);
+    links[index] = updated;
+    await writeAll(links);
+    return updated;
+  });
+}
+
 export async function clearWatchedLinks(): Promise<void> {
   return enqueue(async () => {
-    await AsyncStorage.removeItem(WATCHED_LINKS_KEY);
+    const keys = (await AsyncStorage.getAllKeys()).filter((key) =>
+      key === WATCHED_LINKS_KEY || key === WATCHED_LINKS_INDEX_KEY || key.startsWith(WATCHED_LINKS_ENTRY_PREFIX)
+    );
+    if (keys.length) { await AsyncStorage.multiRemove(keys); }
+    await clearAllWatchedProductHistory().catch(() => undefined);
   });
 }

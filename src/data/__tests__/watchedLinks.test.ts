@@ -7,6 +7,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { deleteAllLocalData } from '../database';
 import {
   WATCHED_LINKS_KEY,
+  WATCHED_LINKS_INDEX_KEY,
   addWatchedLink,
   clearWatchedLinks,
   getWatchedLink,
@@ -16,7 +17,9 @@ import {
   markWatchedLinksSeen,
   removeWatchedLink,
   restoreWatchedLinkProduct,
+  restoreWatchedLinkProductWithRecovery,
   saveWatchedLink,
+  saveWatchedLinkCheck,
   setWatchedLinkNotifications
 } from '../watchedLinks';
 import {
@@ -24,9 +27,12 @@ import {
   MAX_WATCHED_LINKS,
   WatchedLink,
   WatchedLinkProduct,
+  captureWatchedProductRemovalRecovery,
   isWatchedLinkUnread,
+  watchedLinkId,
   watchedLinkUnreadCount
 } from '../../domain/watchedLinks';
+import { getWatchedProductHistory, recordWatchedProductHistory } from '../watchedProductHistory';
 
 const exampleUrl = 'https://www.brandsforless.com/en-ae/new-arrivals/?max=300&min=125&size=men+shoe-size+eu+445&sub_cat=men+shoes+sports-shoes';
 const EPOCH = new Date(0).toISOString();
@@ -122,7 +128,10 @@ test('caps the number of watched links and acknowledges unread lists without cle
   for (let index = 0; index < MAX_WATCHED_LINKS; index += 1) {
     links.push(await addExample(125 + index));
   }
+  expect(MAX_WATCHED_LINKS).toBe(50);
   expect(links).toHaveLength(MAX_WATCHED_LINKS);
+  expect(await listWatchedLinks()).toHaveLength(50);
+  expect((await listWatchedLinks()).every((link) => link.siteKey === 'brands_for_less')).toBe(true);
   expect(await addWatchedLink(exampleUrl.replace('min=125', 'min=999'))).toEqual({
     ok: false,
     message: `You can watch up to ${MAX_WATCHED_LINKS} links.`
@@ -456,6 +465,70 @@ test('migrates legacy records: default siteKey and product firstSeenAt fallbacks
   expect(epoch.newAcknowledgedAt).toBeUndefined();
 });
 
+test('preserves legacy AYM archive ids while canonicalizing only the protector landing alias', async () => {
+  const shortcutUrl = 'https://ay-accessories.com/product-category/protector/';
+  const canonicalUrl = 'https://ay-accessories.com/product-category/on-road/safety-gear/protector/';
+  const shortcutId = watchedLinkId(shortcutUrl, 'ay_accessories');
+  const canonicalId = watchedLinkId(canonicalUrl, 'ay_accessories');
+  expect(shortcutId).not.toBe(canonicalId);
+  const shortcutProduct = {
+    id: 'ay_accessories:20189',
+    title: 'Oxford Insert Protector Level 2 Shoulder (Pair)',
+    url: 'https://ay-accessories.com/product/oxford-insert-protector-level-2-shoulder/',
+    currency: 'AED',
+    priceMinor: 5600
+  };
+  const canonicalProduct = {
+    id: 'ay_accessories:26808',
+    title: 'ALPINESTARS Nucleon Kr-Celli Insertable Back Protector',
+    url: 'https://ay-accessories.com/product/alpinestars-nucleon-kr-celli-back-protection-insert/',
+    currency: 'AED',
+    priceMinor: 27600
+  };
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([
+    {
+      id: shortcutId,
+      siteKey: 'ay_accessories',
+      url: shortcutUrl,
+      label: 'Legacy shortcut',
+      createdAt: t09,
+      knownProductIds: [shortcutProduct.id],
+      products: [shortcutProduct],
+      newProductIds: []
+    },
+    {
+      id: canonicalId,
+      siteKey: 'ay_accessories',
+      url: canonicalUrl,
+      label: 'Legacy canonical',
+      createdAt: t10,
+      knownProductIds: [canonicalProduct.id],
+      products: [canonicalProduct],
+      newProductIds: []
+    }
+  ]));
+
+  const stored = await listWatchedLinks();
+  expect(stored).toHaveLength(2);
+  expect(stored.find((link) => link.id === shortcutId)).toEqual(expect.objectContaining({
+    url: shortcutUrl,
+    label: 'Legacy shortcut',
+    products: [expect.objectContaining(shortcutProduct)]
+  }));
+  expect(stored.find((link) => link.id === canonicalId)).toEqual(expect.objectContaining({
+    url: canonicalUrl,
+    label: 'Legacy canonical',
+    products: [expect.objectContaining(canonicalProduct)]
+  }));
+
+  // A newly pasted landing link joins the existing canonical archive list.
+  await expect(addWatchedLink('https://ay-accessories.com/protector/')).resolves.toEqual({
+    ok: false,
+    message: 'This link is already being watched.',
+    existingId: canonicalId
+  });
+});
+
 test('preserves newAcknowledgedAt and new items when reading an acknowledged list', async () => {
   await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([
     {
@@ -495,6 +568,8 @@ test('removes links, clears all watched data, and clears with local data deletio
   await deleteAllLocalData();
   expect(await listWatchedLinks()).toEqual([]);
   expect(await AsyncStorage.getItem(WATCHED_LINKS_KEY)).toBeNull();
+  expect(await AsyncStorage.getItem(WATCHED_LINKS_INDEX_KEY)).toBeNull();
+  expect((await AsyncStorage.getAllKeys()).some((key) => key.startsWith('qeemat.watched.links.v2.'))).toBe(false);
 });
 
 test('recovers from corrupt storage and drops malformed entries', async () => {
@@ -535,8 +610,169 @@ test('persists the per-list new-product notification preference and defaults old
   expect((await getWatchedLink(link.id))?.notifyNewProducts).toBe(true);
   expect(await setWatchedLinkNotifications('missing-list', false)).toBeUndefined();
 
+  // Simulate a fresh legacy installation, not an existing v2 index.
+  await AsyncStorage.clear();
   // Legacy records with no preference stay on (undefined is treated as enabled).
   await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([{ url: exampleUrl, createdAt: t09 }]));
   const [legacy] = await listWatchedLinks();
   expect(legacy.notifyNewProducts).toBeUndefined();
+});
+
+test('restores an immediate removal with its NEW state and timestamps, but never touches other lists', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const p2 = product('brands_for_less:2', 'Shoe two', { firstSeenAt: t12 });
+  const p3 = product('brands_for_less:3', 'Shoe three', { firstSeenAt: t12 });
+  const withNew: WatchedLink = {
+    ...first,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [p1.id, p2.id, p3.id],
+    products: [p1, p2, p3],
+    newProductIds: [p2.id, p3.id],
+    newDetectedAt: t12,
+    newAcknowledgedAt: t13,
+    ignoredProductIds: []
+  };
+  await saveWatchedLink(withNew);
+  await saveWatchedLink({
+    ...second,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    knownProductIds: [p1.id],
+    products: [p1],
+    newProductIds: []
+  });
+
+  const recovery = captureWatchedProductRemovalRecovery(withNew, p2.id);
+  const ignored = await ignoreWatchedLinkProduct(first.id, p2.id);
+  expect(ignored!.ignoredProductIds).toEqual([p2.id]);
+  expect(ignored!.newProductIds).toEqual([p3.id]);
+
+  const restored = await restoreWatchedLinkProductWithRecovery(first.id, recovery);
+  expect(restored).toBeDefined();
+  expect(restored!.ignoredProductIds).toEqual([]);
+  expect(restored!.newProductIds).toEqual([p2.id, p3.id]);
+  expect(restored!.newDetectedAt).toBe(t12);
+  expect(restored!.newAcknowledgedAt).toBe(t13);
+  expect(restored!.products).toEqual([p1, p2, p3]);
+  expect(await getWatchedLink(first.id)).toEqual(restored);
+  expect((await getWatchedLink(second.id))!.ignoredProductIds).toEqual([]);
+  expect((await getWatchedLink(second.id))!.newProductIds).toEqual([]);
+
+  await expect(restoreWatchedLinkProductWithRecovery('bfl-missing', recovery)).resolves.toBeUndefined();
+});
+
+test('clears a list’s product history when the list is removed or all watched links are cleared', async () => {
+  const first = await addExample(125);
+  const second = await addExample(126);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  await recordWatchedProductHistory(first.id, [p1], t10);
+  await recordWatchedProductHistory(second.id, [p1], t10);
+  expect((await getWatchedProductHistory(first.id))[p1.id]?.[0]?.priceMinor).toBe(p1.priceMinor);
+
+  await removeWatchedLink(first.id);
+  expect(await getWatchedProductHistory(first.id)).toEqual({});
+  expect((await getWatchedProductHistory(second.id))[p1.id]).toHaveLength(1);
+
+  await clearWatchedLinks();
+  expect(await getWatchedProductHistory(second.id)).toEqual({});
+});
+
+test('saves a check and its history atomically and never recreates history after a list is removed', async () => {
+  const link = await addExample(130);
+  const p1 = product('brands_for_less:1', 'Shoe one', { firstSeenAt: t10 });
+  const checked = {
+    ...link,
+    lastCheckedAt: t10,
+    lastSuccessAt: t10,
+    knownProductIds: [p1.id],
+    products: [p1],
+    newProductIds: []
+  };
+  const writer = jest.fn().mockResolvedValue(undefined);
+  await expect(saveWatchedLinkCheck(checked, writer)).resolves.toBe(true);
+  expect(writer).toHaveBeenCalledWith(link.id, [p1], t10);
+  expect((await listWatchedLinks())[0].products).toHaveLength(1);
+
+  // Default path records history through the real writer.
+  const checkedAgain = { ...checked, lastCheckedAt: t12, lastSuccessAt: t12 };
+  await expect(saveWatchedLinkCheck(checkedAgain)).resolves.toBe(true);
+  expect((await getWatchedProductHistory(link.id))[p1.id]).toHaveLength(1);
+
+  await removeWatchedLink(link.id);
+  expect(await getWatchedProductHistory(link.id)).toEqual({});
+  const lateWriter = jest.fn().mockResolvedValue(undefined);
+  await expect(saveWatchedLinkCheck({ ...checkedAgain, lastCheckedAt: t13, lastSuccessAt: t13 }, lateWriter)).resolves.toBe(false);
+  expect(lateWriter).not.toHaveBeenCalled();
+  expect(await listWatchedLinks()).toEqual([]);
+  expect(await getWatchedProductHistory(link.id)).toEqual({});
+});
+
+test('migrates eight legacy lists when adding a ninth without losing saved details', async () => {
+  const legacy = Array.from({ length: 8 }, (_, index) => ({
+    url: exampleUrl.replace('min=125', `min=${125 + index}`),
+    createdAt: t09,
+    lastCheckedAt: t12,
+    lastSuccessAt: t12,
+    notifyNewProducts: false,
+    ignoredProductIds: ['brands_for_less:ignored'],
+    knownProductIds: ['brands_for_less:1', 'brands_for_less:ignored'],
+    products: [product('brands_for_less:1', 'Shoe', { firstSeenAt: t12 })],
+    newProductIds: ['brands_for_less:1'],
+    newDetectedAt: t12
+  }));
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify(legacy));
+  const before = await listWatchedLinks();
+  expect(before).toHaveLength(8);
+  const ninth = await addExample(133);
+  const noon = await addWatchedLink('https://www.noon.com/uae-en/search/?q=shoes');
+  expect(noon.ok).toBe(true);
+  expect((await listWatchedLinks()).slice(2)).toEqual(before);
+  expect(await getWatchedLink(ninth.id)).toEqual(ninth);
+  expect(await AsyncStorage.getItem(WATCHED_LINKS_KEY)).toBeNull();
+  const index = JSON.parse((await AsyncStorage.getItem(WATCHED_LINKS_INDEX_KEY))!);
+  expect(index).toHaveLength(10);
+  const keys = await AsyncStorage.getAllKeys();
+  expect(keys.filter((key) => key.startsWith('qeemat.watched.links.v2.entry.'))).toHaveLength(10);
+  expect(await addWatchedLink(exampleUrl + '&origin=PLP')).toEqual({
+    ok: false, message: 'This link is already being watched.', existingId: before[0].id
+  });
+  await removeWatchedLink(ninth.id);
+  expect(await getWatchedLink(ninth.id)).toBeUndefined();
+  expect((await AsyncStorage.getAllKeys()).filter((key) => key.startsWith('qeemat.watched.links.v2.entry.'))).toHaveLength(9);
+});
+
+test('does not truncate legacy entries that exceed the new add limit', async () => {
+  const legacy = Array.from({ length: MAX_WATCHED_LINKS + 1 }, (_, index) => ({
+    url: exampleUrl.replace('min=125', `min=${125 + index}`), createdAt: t09
+  }));
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify(legacy));
+  const links = await listWatchedLinks();
+  expect(links).toHaveLength(51);
+  await setWatchedLinkNotifications(links[50].id, false);
+  expect(await listWatchedLinks()).toHaveLength(51);
+  expect((await getWatchedLink(links[50].id))?.notifyNewProducts).toBe(false);
+  expect((await addWatchedLink(exampleUrl.replace('min=125', 'min=999'))).ok).toBe(false);
+});
+
+test('keeps the legacy snapshot if the new index cannot be committed', async () => {
+  await AsyncStorage.setItem(WATCHED_LINKS_KEY, JSON.stringify([{ url: exampleUrl, createdAt: t09 }]));
+  const before = await listWatchedLinks();
+  (AsyncStorage.setItem as jest.MockedFunction<typeof AsyncStorage.setItem>).mockRejectedValueOnce(new Error('Storage full'));
+  await expect(addExample(126)).rejects.toThrow('Storage full');
+  expect(await listWatchedLinks()).toEqual(before);
+  expect(await AsyncStorage.getItem(WATCHED_LINKS_KEY)).not.toBeNull();
+  expect(await AsyncStorage.getItem(WATCHED_LINKS_INDEX_KEY)).toBeNull();
+  await addExample(127);
+  expect(await listWatchedLinks()).toHaveLength(2);
+  expect((await AsyncStorage.getAllKeys()).filter((key) => key.startsWith('qeemat.watched.links.v2.entry.'))).toHaveLength(2);
+});
+
+test('refuses to overwrite a corrupt v2 index', async () => {
+  await addExample();
+  await AsyncStorage.setItem(WATCHED_LINKS_INDEX_KEY, 'invalid JSON');
+  await expect(addExample(126)).rejects.toThrow();
+  expect(await AsyncStorage.getItem(WATCHED_LINKS_INDEX_KEY)).toBe('invalid JSON');
 });

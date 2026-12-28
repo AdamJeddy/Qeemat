@@ -64,7 +64,7 @@ Brands For Less is supported on Android through the WebView-first fetch path. Se
 - Watchlist with current or last-known price, direction, status, retailer, variant, folder and last-check state.
 - Folders, archive/restore, multi-store and folder filters, sorting, bulk move/pause/resume/archive/delete.
 - **Check now** per item/list and one **Check all** action that rechecks every active price then every watched list, showing list progress and a combined summary; per-product check preferences and per-list **Notify me about new products** toggles.
-- Automatic 3-hourly due-only price checks (Daily priority, 180-second start budget) and a separate 3-hourly due-only watched-list worker (6-hour due interval, oldest/never-checked first, at most 2 per run, 180-second budget). Opening/foregrounding queues due-only catch-up; no preferred-time presets.
+- Automatic 3-hourly due-only price checks (Daily priority, 180-second start budget) and a separate 2-hourly due-only watched-list worker (6-hour due interval, oldest/never-checked first, up to 6 per run even from one retailer, 180-second budget). Opening/foregrounding queues due-only catch-up; no preferred-time presets.
 - Price-drop, any-change and target-price alerts; per-tracker minimum drop threshold and back-in-stock alert.
 - Exact source-defined variant tracking where the retailer supplies reliable option IDs, prices and stock state.
 - Out-of-stock handling that preserves the last known price.
@@ -72,9 +72,9 @@ Brands For Less is supported on Android through the WebView-first fetch path. Se
 
 ### Watched lists
 
-- Watch store listings/searches for new products across all 21 supported stores, with a product-card-sized card in Watchlist: brand-logo tile, label, `N new` pill, up to four larger new-product images (plus `+N`); no-new cards show product count and last-check status; up to 8 lists.
+- Watch store listings/searches for new products across all 21 supported stores, with a product-card-sized card in Watchlist: brand-logo tile, label, `N new` pill, up to four larger new-product images (plus `+N`); no-new cards show product count and last-check status; up to 50 lists across supported stores, including more than eight from one store.
 - Track a list flow mirroring Track a product: detected store/link validation, mixed examples and 2–4 store-specific examples behind a collapsible Supported stores browser; product links are rejected and duplicates offer Open list.
-- First successful check stores a baseline; later checks diff product IDs, keep `NEW` rows first, record ignored/restored products, unread dot and Activity events. Provider feeds (Decathlon, Salomon, AYM) merge up to 2 pages with dedupe; HTML storefronts/search read the first returned page. Provider HTTP 429 can fall back to Android WebView JSON.
+- First successful check stores a baseline; later checks diff product IDs, keep `NEW` rows first, record ignored/restored products, unread dot and Activity events. Provider feeds (Decathlon, Salomon, AYM) merge up to 2 pages with dedupe; verified HTML stores scan bounded pages (up to 3; Namshi 2; global 150-product cap), while H&M, Faces, Level Shoes, Sharaf DG and Sephora remain first-page. Provider HTTP 429 can fall back to Android WebView JSON.
 - Watchlist cards mix with tracked products; Filter & sort supports All / Products / Watched lists, store logos and list search. Opens a list with 5 sort modes, **Check now**, **Track another list**, **Notify me about new products**, and **Track** on NEW rows (prefilled Add).
 - New-product notifications deep-link to their list (cold, warm, process-killed task); a dedicated background refresh checks due lists and records diagnostics in Settings. **Check all** and Activity events are shared with tracked products.
 

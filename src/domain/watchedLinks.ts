@@ -7,13 +7,14 @@ import { parseRenderedSearch } from './searchRenderedListings';
 import { getSiteByKey } from './sites';
 import type { SiteKey } from './types';
 import { WATCHED_LIST_SOURCES } from './watchedListSources';
+import { bflListingCount, isBflBrandUrl } from './watchedListSources/brandsForLess';
 import type { WatchedListSource } from './watchedListSources';
 
 export { WATCHED_LIST_SOURCES } from './watchedListSources';
 export type { WatchedListExample, WatchedListExampleKind, WatchedListSource } from './watchedListSources';
 
-export const MAX_WATCHED_LINKS = 8;
-/** Up to two provider-feed pages (2 × 100) can be merged for watched lists. */
+export const MAX_WATCHED_LINKS = 50;
+/** Storage/parser ceiling for one watched snapshot (scan cap is 150, see checker). */
 export const MAX_WATCHED_LINK_PRODUCTS = 240;
 export const MAX_IGNORED_WATCHED_PRODUCTS = 500;
 export const DEFAULT_WATCHED_LIST_SITE_KEY: SiteKey = 'brands_for_less';
@@ -66,6 +67,10 @@ export type WatchedLink = {
    * Activity events but skips the local system notification.
    */
   notifyNewProducts?: boolean;
+  /** Pages that contributed products in the latest successful scan (1 when first-page only). */
+  scanPages?: number;
+  /** True when the latest successful scan stopped at a page/item cap; more products may be available. */
+  scanTruncated?: boolean;
 };
 
 export type WatchedLinkValidation =
@@ -395,6 +400,13 @@ export function watchedLinkLabel(normalizedUrl: string): string {
 
 const PRODUCT_LINK_MESSAGE = 'That is a product link. Paste a category, search or filtered listing link, or track it as a product instead.';
 
+function unsupportedListingMessage(source: WatchedListSource, unsupportedQuery = false): string {
+  if (unsupportedQuery) {
+    return `That listing link from ${source.displayName} includes filters, sorting or pagination Qeemat can't reproduce. Paste a plain category, brand, sale, search or listing link — for example ${source.exampleUrl}.`;
+  }
+  return `That page isn't a category, brand, sale, search or other product listing Qeemat can watch. Paste a category, brand, sale, search or listing link from ${source.displayName} — for example ${source.exampleUrl}.`;
+}
+
 /**
  * Validate and normalize a store listing or search link. Filters are preserved;
  * only tracking parameters and fragments are removed. BFL keeps its historical
@@ -451,10 +463,13 @@ export function normalizeWatchedLinkUrl(rawUrl: string): WatchedLinkValidation {
     if (bfl) {
       return { ok: false, message: 'Paste a BFL new-arrivals or category link with filters.' };
     }
-    return { ok: false, message: `Paste a ${source.displayName} category, brand, sale, search or listing link.` };
+    return { ok: false, message: unsupportedListingMessage(source, source.listingPath.test(pathname) && Boolean(search)) };
   }
 
-  const normalizedUrl = `https://${source.host}${pathname}${search ? `?${search}` : ''}`;
+  const rawNormalizedUrl = `https://${source.host}${pathname}${search ? `?${search}` : ''}`;
+  const normalizedUrl = !searchQuery && source.canonicalListingUrl
+    ? source.canonicalListingUrl(rawNormalizedUrl)
+    : rawNormalizedUrl;
   const label = bfl
     ? watchedLinkLabel(normalizedUrl)
     : watchedListLabelFor(source, normalizedUrl, searchQuery);
@@ -478,30 +493,34 @@ export function watchedListSearchQueryForUrl(normalizedUrl: string, siteKey?: Si
 }
 
 /**
- * URL requested by the checker. API listings resolve to their provider
- * endpoint; searches stay on the storefront HTML except AY, whose storefront
- * search is resolved to its WooCommerce Store API search feed.
+ * URL requested by the checker. Verified paginated sources build their own
+ * page URL (page/p/currentPage/start+sz/fh_start_index); API listings resolve
+ * to their provider endpoint; other searches stay on the storefront HTML
+ * except AY, whose storefront search is resolved to its WooCommerce Store API
+ * search feed.
  */
 export function watchedListRequestUrl(normalizedUrl: string, siteKey: SiteKey, page = 1): string {
   const source = getWatchedListSource(siteKey);
   if (!source) {
     return normalizedUrl;
   }
+  const requestedPage = Math.max(1, Math.floor(page));
+  if (source.pagination?.pageUrl) {
+    return source.pagination.pageUrl(normalizedUrl, requestedPage);
+  }
   const parsed = parseLink(normalizedUrl);
   const searchQuery = parsed ? watchedSearchQuery(parsed, source) : undefined;
   const base = searchQuery
     ? (source.siteKey === 'ay_accessories'
-      ? `https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=20&search=${encodeURIComponent(searchQuery)}`
+      ? `https://ay-accessories.com/wp-json/wc/store/v1/products?per_page=100&search=${encodeURIComponent(searchQuery)}`
       : normalizedUrl)
     : source.fetchMode === 'api' && source.fetchUrl ? source.fetchUrl(normalizedUrl) : normalizedUrl;
   // Provider feeds (Shopify products.json, Woo Store API) accept `page=N`.
-  // Storefront HTML searches are not paginated here; their parser reads the
-  // returned page only.
-  const paginatedApi = source.fetchMode === 'api' && base !== normalizedUrl && !(searchQuery && source.siteKey !== 'ay_accessories');
-  if (page <= 1 || !paginatedApi) {
+  const paginatedApi = source.fetchMode === 'api' && base !== normalizedUrl && (!searchQuery || source.pagination?.search === true);
+  if (requestedPage <= 1 || !paginatedApi) {
     return base;
   }
-  return `${base}${base.includes('?') ? '&' : '?'}page=${Math.floor(page)}`;
+  return `${base}${base.includes('?') ? '&' : '?'}page=${requestedPage}`;
 }
 
 function isBlockedPage(html: string): boolean {
@@ -518,6 +537,11 @@ function isBlockedPage(html: string): boolean {
 function isChallengePage(html: string): boolean {
   return isBlockedPage(html) ||
     /reference&#|access denied|robot check|id=["']captchacharacters["']|\/errors\/validateCaptcha|verify (?:that )?you are (?:a )?human|request blocked|datadome/i.test(html);
+}
+
+/** True when later-page handling must treat the body as a challenge, never as an empty end-of-list page. */
+export function isWatchedListChallengeHtml(html: string): boolean {
+  return isChallengePage(html);
 }
 
 /**
@@ -658,6 +682,13 @@ export function parseWatchedLinkHtml(
     return products.slice(0, MAX_WATCHED_LINK_PRODUCTS).map(toWatchedProduct);
   }
 
+  const brandPage = isBflBrandUrl(link.url);
+  if (brandPage && isChallengePage(html)) {
+    throw new WatchedLinkCheckError('Brands For Less blocked this check or requested verification. Try again later.');
+  }
+  if (brandPage && bflListingCount(html) === 0 && !/\bhover_view_content\b/.test(html)) {
+    return [];
+  }
   const hasListing = /<[^>]+\bid=["']product-listing["']/i.test(html);
   if (!hasListing) {
     if (isBlockedPage(html)) {
@@ -675,6 +706,9 @@ export function parseWatchedLinkHtml(
     provider: 'html'
   };
   const products = parseDiscoveryListing(html, source, observedAt);
+  if (brandPage && !products.length) {
+    throw new WatchedLinkCheckError('Qeemat could not read the BFL brand grid. Open the link to check the listing, then try again.');
+  }
   if (!products.length) {
     if (isExplicitEmptyListing(html)) {
       return [];
@@ -687,7 +721,8 @@ export function parseWatchedLinkHtml(
 export function applyWatchedLinkCheck(
   link: WatchedLink,
   products: WatchedLinkProduct[],
-  checkedAt: string
+  checkedAt: string,
+  scan?: { pagesScanned?: number; truncated?: boolean }
 ): { link: WatchedLink; newProducts: WatchedLinkProduct[]; firstCheck: boolean } {
   const firstCheck = !link.lastSuccessAt;
   const known = new Set(link.knownProductIds);
@@ -722,7 +757,9 @@ export function applyWatchedLinkCheck(
       products: enrichedProducts,
       newProductIds: newProducts.map((product) => product.id),
       newDetectedAt: newProducts.length ? checkedAt : undefined,
-      newAcknowledgedAt: undefined
+      newAcknowledgedAt: undefined,
+      scanPages: scan?.pagesScanned ?? 1,
+      scanTruncated: scan?.truncated ?? false
     }
   };
 }
@@ -872,6 +909,61 @@ export function restoreWatchedLinkProduct(link: WatchedLink, productId: string):
   return {
     ...link,
     ignoredProductIds: (link.ignoredProductIds ?? []).filter((id) => id !== productId)
+  };
+}
+
+export type WatchedProductRemovalRecovery = {
+  productId: string;
+  wasNew: boolean;
+  newProductIndex: number;
+  newDetectedAt?: string;
+  newAcknowledgedAt?: string;
+  lastSuccessAt?: string;
+};
+
+/** Snapshot the visibility and NEW state removed by an immediate undoable ignore. */
+export function captureWatchedProductRemovalRecovery(
+  link: Pick<WatchedLink, 'newProductIds' | 'newDetectedAt' | 'newAcknowledgedAt' | 'lastSuccessAt'>,
+  productId: string
+): WatchedProductRemovalRecovery {
+  const newProductIndex = link.newProductIds.indexOf(productId);
+  return {
+    productId,
+    wasNew: newProductIndex >= 0,
+    newProductIndex,
+    newDetectedAt: link.newDetectedAt,
+    newAcknowledgedAt: link.newAcknowledgedAt,
+    lastSuccessAt: link.lastSuccessAt
+  };
+}
+
+/**
+ * Undo an immediate removal. Unlike the "Restore removed products" row, an
+ * Undo puts the product back in the New section and restores the NEW
+ * timestamps only when the product is still in the same snapshot and no
+ * newer successful check superseded it. Current discoveries made while the
+ * product was hidden are preserved.
+ */
+export function restoreWatchedProductWithRecovery(
+  link: WatchedLink,
+  recovery: WatchedProductRemovalRecovery
+): WatchedLink {
+  const ignoredProductIds = (link.ignoredProductIds ?? []).filter((id) => id !== recovery.productId);
+  const productPresent = link.products.some((product) => product.id === recovery.productId);
+  const snapshotChanged = Boolean(link.lastSuccessAt && link.lastSuccessAt !== recovery.lastSuccessAt);
+  if (!recovery.wasNew || !productPresent || snapshotChanged) {
+    return { ...link, ignoredProductIds };
+  }
+  const hadNewItems = link.newProductIds.length > 0;
+  const newProductIds = link.newProductIds.filter((id) => id !== recovery.productId);
+  const insertionIndex = Math.max(0, Math.min(recovery.newProductIndex, newProductIds.length));
+  newProductIds.splice(insertionIndex, 0, recovery.productId);
+  return {
+    ...link,
+    ignoredProductIds,
+    newProductIds,
+    newDetectedAt: hadNewItems ? link.newDetectedAt : recovery.newDetectedAt,
+    newAcknowledgedAt: hadNewItems ? link.newAcknowledgedAt : recovery.newAcknowledgedAt
   };
 }
 
