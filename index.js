@@ -56,9 +56,9 @@ AppRegistry.registerHeadlessTask('QeematBackgroundDiscoveryRefresh', () => async
   }
 });
 
-// Dedicated watched-list refresh (3-hourly WorkManager job, independent of the
+// Dedicated watched-list refresh (2-hourly WorkManager job, independent of the
 // discovery batch): due lists only, oldest/never-checked first, at most six
-// per run (two per retailer) inside the existing 180s start budget.
+// per run inside the existing 180s start budget.
 // Marking status powers Settings diagnostics.
 AppRegistry.registerHeadlessTask('QeematBackgroundWatchedListRefresh', () => async (taskData) => {
   await markWatchedListRunStarted(taskData?.source ?? 'headless');

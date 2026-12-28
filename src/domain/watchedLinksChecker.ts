@@ -20,18 +20,8 @@ import type { WatchedListActivityEvent } from './watchedActivity';
 import type { SiteKey, SnapshotSource } from './types';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
-/**
- * Dedicated 3-hourly watched-list refresh: keep the old two-list batch for
- * small watchlists and allow four or six due checks for expanded watchlists. Never
- * start more than two lists for the same retailer in a run. Cadence is best
- * effort under the existing time budget and Android scheduling.
- */
 export const WATCHED_LINK_BACKGROUND_LIMIT = 6;
-const SMALL_WATCHLIST_LIMIT = 8;
-const SMALL_WATCHLIST_BATCH = 2;
-const MEDIUM_WATCHLIST_LIMIT = 24;
-const MEDIUM_WATCHLIST_BATCH = 4;
-const WATCHED_LINK_BACKGROUND_PER_SOURCE = 2;
+const RETAILER_PAUSE_MS = 1000;
 export const WATCHED_LINK_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Stop starting new list checks after this much wall clock; an in-flight one may finish. */
 export const WATCHED_LINK_BACKGROUND_BUDGET_MS = 180_000;
@@ -48,6 +38,7 @@ type WatchedLinkFetcher = (
 ) => Promise<FetchResponse>;
 
 export type WatchedLinkCheckDependencies = {
+  onRateLimited?: () => void;
   fetchHtml?: (url: string) => Promise<string | null>;
   now?: () => string;
   notifier?: (notification: WatchedLinkNotification) => Promise<boolean>;
@@ -88,6 +79,7 @@ export async function fetchWatchedLinkHtml(
     siteKey?: SiteKey;
     webView?: (url: string) => Promise<string | null>;
     fetcher?: WatchedLinkFetcher;
+    onRateLimited?: () => void;
     timeoutMs?: number;
     mode?: 'webview' | 'http';
     /** Use `url` verbatim (already resolved provider page URL) instead of mapping it again. */
@@ -120,6 +112,10 @@ export async function fetchWatchedLinkHtml(
       ? BROWSER_HEADERS
       : { ...BROWSER_HEADERS, Accept: 'application/json,text/plain,*/*' };
     const response = await fetcher(requestUrl, { headers, signal: controller.signal });
+    if (response.status === 429) {
+      options.onRateLimited?.();
+      return null;
+    }
     if (!response.ok || !response.text) {
       return null;
     }
@@ -140,6 +136,11 @@ export async function checkWatchedLink(
   dependencies: WatchedLinkCheckDependencies = {}
 ): Promise<WatchedLinkCheckResult> {
   const now = dependencies.now ?? (() => new Date().toISOString());
+  let limited = false;
+  const onRateLimited = dependencies.onRateLimited && (() => {
+    limited = true;
+    dependencies.onRateLimited?.();
+  });
   const saveLink = dependencies.saveLink ?? saveWatchedLink;
   const notify = dependencies.notifier ?? ((notification: WatchedLinkNotification) =>
     notification.watchedListId
@@ -177,10 +178,11 @@ export async function checkWatchedLink(
     for (const strategy of strategies) {
       let html: string | null = null;
       try {
-        html = await fetchWatchedLinkHtml(link.url, { siteKey: link.siteKey, mode: strategy });
+        html = await fetchWatchedLinkHtml(link.url, { siteKey: link.siteKey, mode: strategy, onRateLimited });
       } catch {
         html = null;
       }
+      if (limited) { break; }
       if (!html) {
         continue;
       }
@@ -210,9 +212,10 @@ export async function checkWatchedLink(
           pageHtml = await fetchWatchedLinkHtml(pageUrl, {
             siteKey: link.siteKey,
             mode: 'http',
+            onRateLimited,
             rawUrl: true
           });
-          if (pageHtml === null && source?.fetchMode === 'api') {
+          if (!limited && pageHtml === null && source?.fetchMode === 'api') {
             pageHtml = await fetchWatchedLinkHtml(pageUrl, {
               siteKey: link.siteKey,
               mode: 'webview',
@@ -251,7 +254,7 @@ export async function checkWatchedLink(
     }
   }
   if (!products) {
-    const message = failureMessage;
+    const message = limited ? 'Store rate limit reached. Try again later.' : failureMessage;
     const failed = markWatchedLinkFailed(link, checkedAt, message);
     await saveLink(failed).catch(() => undefined);
     return { ok: false, link: failed, message };
@@ -389,12 +392,22 @@ export async function hasDueWatchedListChecks(
   return links.some((link) => isWatchedLinkDue(link, nowMs, options.minAgeMs));
 }
 
-/**
- * Dedicated background refresh: due lists only, oldest/never-checked first,
- * up to six per run (two or four for smaller watchlists), at most two per retailer,
- * and no new starts after `budgetMs`.
- * Discovery no longer piggybacks a watched-list check.
- */
+export function watchedListCoverage(links: WatchedLink[], nowMs = Date.now()) {
+  const cutoff = nowMs - 24 * 60 * 60 * 1000;
+  let successful = 0;
+  let overdue = 0;
+  for (const link of links) {
+    const success = Date.parse(link.lastSuccessAt ?? '');
+    if (success >= cutoff && success <= nowMs) {
+      successful += 1;
+    } else if (Date.parse(link.createdAt) < cutoff) {
+      overdue += 1;
+    }
+  }
+  return { successful, overdue, total: links.length };
+}
+
+/** Oldest attempts first so repeated failures cannot monopolize the queue. */
 export async function checkWatchedLinksInBackground(
   options: WatchedLinkCheckDependencies & {
     limit?: number;
@@ -402,6 +415,7 @@ export async function checkWatchedLinksInBackground(
     minAgeMs?: number;
     nowMs?: number;
     budgetMs?: number;
+    sleep?: (ms: number) => Promise<void>;
     clock?: () => number;
   } = {}
 ): Promise<WatchedLinkCheckResult[]> {
@@ -416,10 +430,7 @@ export async function checkWatchedLinksInBackground(
   if (!eligible.length) {
     return [];
   }
-  const defaultLimit = links.length <= SMALL_WATCHLIST_LIMIT
-    ? SMALL_WATCHLIST_BATCH
-    : links.length <= MEDIUM_WATCHLIST_LIMIT ? MEDIUM_WATCHLIST_BATCH : WATCHED_LINK_BACKGROUND_LIMIT;
-  const limit = Math.max(1, Math.min(options.limit ?? defaultLimit, eligible.length, WATCHED_LINK_BACKGROUND_LIMIT));
+  const limit = Math.max(1, Math.min(options.limit ?? WATCHED_LINK_BACKGROUND_LIMIT, WATCHED_LINK_BACKGROUND_LIMIT));
   const sorted = [...eligible]
     .sort((left, right) => {
       const leftChecked = left.lastCheckedAt ?? '';
@@ -429,28 +440,31 @@ export async function checkWatchedLinksInBackground(
       }
       return left.createdAt.localeCompare(right.createdAt);
     });
-  const picked: WatchedLink[] = [];
-  const sourceCounts = new Map<SiteKey, number>();
-  for (const link of sorted) {
-    const count = sourceCounts.get(link.siteKey) ?? 0;
-    if (count >= WATCHED_LINK_BACKGROUND_PER_SOURCE) { continue; }
-    picked.push(link);
-    sourceCounts.set(link.siteKey, count + 1);
-    if (picked.length >= limit) { break; }
-  }
-
+  const blocked = new Set<SiteKey>();
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  let previousSite: SiteKey | undefined;
   const clock = options.clock ?? Date.now;
   const budgetMs = options.budgetMs ?? WATCHED_LINK_BACKGROUND_BUDGET_MS;
   const startedAt = clock();
   const results: WatchedLinkCheckResult[] = [];
-  for (const link of picked) {
+  for (const link of sorted) {
+    if (results.length >= limit) { break; }
+    if (blocked.has(link.siteKey)) { continue; }
+    if (previousSite === link.siteKey) {
+      if (clock() - startedAt + RETAILER_PAUSE_MS >= budgetMs) { break; }
+      await sleep(RETAILER_PAUSE_MS);
+    }
     // Always finish an in-flight check, but do not start another once the
     // budget is spent; the next scheduled run picks remaining due lists.
     if (results.length > 0 && clock() - startedAt >= budgetMs) {
       break;
     }
     try {
-      results.push(await checkWatchedLink(link, options));
+      previousSite = link.siteKey;
+      results.push(await checkWatchedLink(link, {
+        ...options,
+        onRateLimited: () => blocked.add(link.siteKey)
+      }));
     } catch (error) {
       results.push({ ok: false, link, message: messageFor(error, 'Watched link check failed.') });
     }

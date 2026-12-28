@@ -183,7 +183,7 @@ import {
   WatchedProductSort,
   WATCHED_LIST_SOURCES
 } from './src/domain/watchedLinks';
-import { checkAllWatchedLinksInForeground, checkWatchedLinkNow, hasDueWatchedListChecks } from './src/domain/watchedLinksChecker';
+import { checkAllWatchedLinksInForeground, checkWatchedLinkNow, hasDueWatchedListChecks, watchedListCoverage } from './src/domain/watchedLinksChecker';
 import { productImageSource } from './src/domain/imageRequests';
 import { getWatchedListBackgroundStatus, markWatchedListSchedule, WatchedListBackgroundStatus } from './src/domain/watchedListBackgroundStatus';
 
@@ -4528,6 +4528,7 @@ export function OpportunityScreen({ navigate, active = true, sessionOffset }: { 
 
 function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundStatus>();
+  const [coverage, setCoverage] = useState<ReturnType<typeof watchedListCoverage>>();
   const [watchedBackgroundStatus, setWatchedBackgroundStatus] = useState<WatchedListBackgroundStatus>();
   const [notificationEnabled, setNotificationEnabled] = useState<boolean>();
   const [queueingCheck, setQueueingCheck] = useState(false);
@@ -4538,15 +4539,17 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [showStores, setShowStores] = useState(false);
 
   const loadStatus = useCallback(async () => {
-    const [status, notificationsAllowed, batteryOptExempt, watchedStatus] = await Promise.all([
+    const [status, notificationsAllowed, batteryOptExempt, listCoverage, watchedStatus] = await Promise.all([
       getBackgroundStatus(),
       ensureNotificationPermission(false),
       checkBatteryOptimizationExempt().catch(() => false),
+      listWatchedLinks().then(links => watchedListCoverage(links)).catch(() => undefined),
       getWatchedListBackgroundStatus().catch(() => undefined),
     ]);
 
     setBackgroundStatus(status);
     setWatchedBackgroundStatus(watchedStatus);
+    setCoverage(listCoverage);
     setNotificationEnabled(notificationsAllowed);
     setBatteryExempt(batteryOptExempt);
   }, []);
@@ -4683,7 +4686,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
             <View style={styles.flex}>
               <AppText weight="bold">Background checks</AppText>
               <AppText muted style={styles.settingsBodyText}>
-                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Watched lists have their own 3-hourly refresh (up to 2 due lists per run, oldest first). Android may delay runs; opening the app catches up anything that is due.
+                Qeemat checks due products about every 3 hours (8 runs a day). Daily trackers get priority and are normally checked once a day. Every 2 hours, Qeemat checks up to 6 watched lists, oldest first. Lists become due after 6 hours. Android may delay checks. Opening the app requests a catch-up.
               </AppText>
             </View>
             <View style={[styles.settingsBadge, styles.settingsBadgeSuccess]}>
@@ -4692,6 +4695,11 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
               </AppText>
             </View>
           </View>
+          {coverage && coverage.total > 0 ? (
+            <AppText muted style={styles.settingsBodyText}>
+              {`${coverage.successful}/${coverage.total} watched lists successfully checked in the last 24 hours · ${coverage.overdue} overdue`}
+            </AppText>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: showDiagnostics }}
@@ -4717,7 +4725,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
                   label="Source"
                   value={backgroundStatus?.lastSource ? formatRunSource(backgroundStatus.lastSource, backgroundStatus.lastForceRun) : 'No background run yet'}
                 />
-                <InfoRow label="Watched lists" value="Every 3 hours · up to 2 due lists" />
+                <InfoRow label="Watched lists" value="Every 2 hours · up to 6 due lists" />
                 <InfoRow label="List refresh" value={watchedBackgroundStatus?.lastCompletedAt ? formatStatusTime(watchedBackgroundStatus.lastCompletedAt) : 'Never'} />
                 <InfoRow
                   label="Last list result"
