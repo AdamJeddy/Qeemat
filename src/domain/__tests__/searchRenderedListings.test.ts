@@ -20,6 +20,17 @@ describe('rendered retailer search', () => {
     const html = '<product-item><a href="/products/shoes?_pos=1"><img src="//images.example/shoe.jpg"></a><h2 class="product-item-meta-top">Kiprun</h2><h2 class="product-title">Running shoes</h2><span class="price price--highlight"><span>Sale price</span>From Dhs. 195.00</span><span class="price price--compare">Dhs. 300.00</span></product-item>';
     expect(parseRenderedSearch(html, 'decathlon_uae', observedAt)).toEqual([expect.objectContaining({ title: 'Running shoes', brand: 'Kiprun', priceMinor: 19500, hasPriceRange: true, url: 'https://decathlon.ae/products/shoes' })]);
   });
+  it('reads Decathlon Wizzy /pages/search product cards and ignores the template tile', () => {
+    const html = '<product-item title="Men’s Skiing Thermal Base Layer Bottoms - BL 500 - Black"><div class="product-item__info"><a href="https://decathlon.ae/products/men-s-ski-base-layer-bottoms-bl-500-black-1?variant=46517153464510"><img src="https://cdn.shopify.com/shoe.jpg"></a><div class="product-item-meta"><a class="product-item-meta__vendor heading heading--xsmall" href="https://decathlon.ae/products/men-s-ski-base-layer-bottoms-bl-500-black-1?variant=46517153464510">WEDZE</a><a href="https://decathlon.ae/products/men-s-ski-base-layer-bottoms-bl-500-black-1?variant=46517153464510" class="product-item-meta__title">Men’s Skiing Thermal Base Layer Bottoms - BL 500 - Black</a><div class="product-item-meta__price-list-container"><span class="price"><span class="visually-hidden">Sale price</span>From Dhs 99.00</span></div></div></div></product-item><product-item><a class="product-item-meta__vendor">[[&brand]]</a><a class="product-item-meta__title">[[&name]]</a></product-item>';
+    expect(parseRenderedSearch(html, 'decathlon_uae', observedAt)).toEqual([expect.objectContaining({
+      id: 'decathlon_uae:/products/men-s-ski-base-layer-bottoms-bl-500-black-1',
+      title: 'Men’s Skiing Thermal Base Layer Bottoms - BL 500 - Black',
+      brand: 'WEDZE',
+      priceMinor: 9900,
+      hasPriceRange: true,
+      url: 'https://decathlon.ae/products/men-s-ski-base-layer-bottoms-bl-500-black-1'
+    })]);
+  });
   it('uses Salomon sale prices and source product type without treating savings as the price', () => {
     const html = '<li class="product"><a class="card-title" href="/products/speedcross?_pos=1" data-product-title="SPEEDCROSS 3"></a><p>Trail Running Shoes</p><span class="price-item price-item--regular">AED 695.00</span><span class="price-item price-item--sale">AED 486.00</span><span>30% OFF</span></li>';
     expect(parseRenderedSearch(html, 'salomon_gcc', observedAt)).toEqual([expect.objectContaining({ title: 'SPEEDCROSS 3', priceMinor: 48600, searchCategory: 'Trail Running Shoes' })]);

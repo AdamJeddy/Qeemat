@@ -60,6 +60,7 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
     val timeoutRunnable = Runnable {
       if (!resolved) {
         resolved = true
+        handler.removeCallbacksAndMessages(null)
         activeWebView?.stopLoading()
         activeWebView?.destroy()
         activeWebView = null
@@ -94,6 +95,135 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
       activeWebView = webView
       if (isHm) android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
+      val readiness = object {
+        var scheduled = false
+
+        fun schedule(delayMs: Long) {
+          if (resolved || scheduled) return
+          scheduled = true
+          handler.postDelayed({
+            scheduled = false
+            if (!resolved) check()
+          }, delayMs)
+        }
+
+        fun check() {
+          if (resolved || activeWebView == null) return
+          webView.evaluateJavascript(
+            """(function() {
+              if ($waitForHmProduct) {
+                if (document.querySelector('#page-not-found')) return document.documentElement.outerHTML;
+                if (!document.querySelector('.pdp-product__title')) return '__QEEMAT_LISTING_PENDING__';
+                if (!window.__qeematHmStarted) {
+                  var sku = document.querySelector('meta[name="sku"]');
+                  if (!sku || !sku.content) return '__QEEMAT_LISTING_PENDING__';
+                  window.__qeematHmStarted = true;
+                  var query = 'query ProductQuery(${'$'}sku: String!) { products(skus: [${'$'}sku]) { sku name inStock ... on SimpleProductView { price { final { amount { currency value } } } } ... on ComplexProductView { options { id title values { id title inStock } } variants { variants { selections product { sku inStock ... on SimpleProductView { price { final { amount { currency value } } } } } } } } } } }';
+                  var endpoint = '/graphql?query=' + encodeURIComponent(query) + '&variables=' + encodeURIComponent(JSON.stringify({sku: sku.content}));
+                  fetch(endpoint, {headers: {'Accept':'application/json', 'Content-Type':'application/json', 'Magento-Customer-Group':'0', 'Magento-Store-Code':'hm_uae_store', 'Magento-Store-View-Code':'are_en', 'Magento-Website-Code':'are', 'Store':'are_en'}})
+                    .then(function(response) { if (!response.ok) throw new Error('catalogue request failed'); return response.json(); })
+                    .then(function(data) { var script = document.createElement('script'); script.id = 'qeemat-hm-catalogue'; script.type = 'application/json'; script.textContent = JSON.stringify(data); document.head.appendChild(script); window.__qeematHmDone = true; })
+                    .catch(function() { window.__qeematHmDone = true; });
+                }
+                if (!window.__qeematHmDone) return '__QEEMAT_LISTING_PENDING__';
+              }
+              var bodyText = document.body ? document.body.innerText : '';
+              var headings = Array.from(document.querySelectorAll('h1,h2,h3')).map(function(el) { return el.innerText; }).join(' ');
+              var empty = /no (?:matching )?(?:products|results|matches)(?: were)? (?:found|available|for|could be found)|did not match any|couldn.t find|could not find/i.test(bodyText) || /\b0\s+(?:products|results|items)/i.test(headings);
+              if ($bflBrand) {
+                if (/just a moment|access denied|attention required/i.test(document.title) || /performing security verification|verify you are human/i.test(bodyText)) return '__QEEMAT_BRAND_BLOCKED__';
+                var counts = Array.from(document.querySelectorAll('#product-listing .category_count, #product-listing .product_counts'));
+                var zero = counts.length && counts.every(function(el) { return /^0\s+items?$/i.test(el.textContent.trim()); });
+                // A transient zero can precede the brand grid. Require a second poll.
+                empty = zero && window.__qeematBrandZero === true;
+                window.__qeematBrandZero = !!zero;
+                var cards = document.querySelectorAll('#product-listing a.hover_view_content');
+                if (cards.length && !document.querySelector('#product-listing a.hover_view_content .price')) {
+                  // Let a grid with no priced cards finish rather than timing out.
+                  window.__qeematBrandPricePolls = (window.__qeematBrandPricePolls || 0) + 1;
+                  if (window.__qeematBrandPricePolls < 2) return '__QEEMAT_LISTING_PENDING__';
+                }
+              }
+              if (($waitForSharafListing && !document.querySelector('#hits a.product-link[data-objectid]') && !empty) || ($waitForBflListing && !document.querySelector('#product-listing a.hover_view_content') && !empty) || ($waitForBflProduct && !document.querySelector('#product-detail h1'))) return '__QEEMAT_LISTING_PENDING__';
+              if ($waitForHmListing && !document.querySelector('.algolia-product-listing .product-item.card') && !empty) return '__QEEMAT_LISTING_PENDING__';
+              if ($waitForZaraListing && (!document.querySelector('article.product-grid-product__container') || !document.querySelector('.product-grid-product-info__product-header')) && !empty) return '__QEEMAT_LISTING_PENDING__';
+              if ($waitForZaraSearch && !empty && (!document.querySelector('#search-products-form-combo-input') || !document.querySelector('article.product-grid-product__container'))) return '__QEEMAT_LISTING_PENDING__';
+              $searchReadiness
+              return document.documentElement.outerHTML;
+            })();"""
+          ) { html ->
+            if (resolved) {
+              return@evaluateJavascript
+            }
+
+            if (html == null || html == "null") {
+              Log.w(TAG, "evaluateJavascript returned null, will retry")
+              schedule(2_500)
+              return@evaluateJavascript
+            }
+
+            // evaluateJavascript returns a JSON string, including Unicode
+            // escapes such as \u003C for '<'. Decode it before parsing HTML.
+            val unescaped = try {
+              JSONTokener(html).nextValue() as String
+            } catch (e: Exception) {
+              Log.w(TAG, "Could not decode WebView HTML", e)
+              schedule(2_500)
+              return@evaluateJavascript
+            }
+
+            // Check whether the storefront returned a browser challenge or
+            // explicit access-denied page instead of product HTML.
+            val lower = unescaped.lowercase()
+            brandChallenge = unescaped == "__QEEMAT_BRAND_BLOCKED__"
+            if (brandChallenge || unescaped == "__QEEMAT_LISTING_PENDING__") {
+              // Category inventory arrives after the document load event.
+              // Keep polling within the existing 45-second total deadline.
+              schedule(2_500)
+              return@evaluateJavascript
+            }
+            val isCloudflareChallenge =
+              (lower.contains("just a moment") && lower.contains("cloudflare")) ||
+              lower.contains("cf-browser-verify") ||
+              lower.contains("cf_chl_opt") ||
+              (lower.contains("checking your browser") && lower.contains("cloudflare"))
+            val isAccessDenied = lower.contains("access denied") &&
+              (lower.contains("edgesuite.net") || lower.contains("reference&#"))
+
+            if (isAccessDenied) {
+              resolved = true
+              handler.removeCallbacksAndMessages(null)
+              Log.w(TAG, "WebView received an access-denied page")
+              promise.reject("WEBVIEW_BLOCKED", "The website blocked this check.")
+              webView.destroy()
+              activeWebView = null
+              return@evaluateJavascript
+            }
+
+            if (isCloudflareChallenge) {
+              brandChallenge = true
+              Log.d(TAG, "Cloudflare challenge detected, waiting for redirect")
+              schedule(2_500)
+              return@evaluateJavascript
+            }
+
+            if (unescaped.length < 100) {
+              Log.w(TAG, "HTML too short (${unescaped.length} chars), will retry")
+              schedule(2_500)
+              return@evaluateJavascript
+            }
+
+            // Success: we have real product page HTML
+            resolved = true
+            handler.removeCallbacksAndMessages(null)
+            Log.d(TAG, "Extracted product HTML: ${unescaped.length} chars from ${webView.url}")
+            promise.resolve(unescaped)
+            webView.destroy()
+            activeWebView = null
+          }
+        }
+      }
+
       webView.webViewClient = object : WebViewClient() {
         private var pageLoadCount = 0
 
@@ -112,121 +242,19 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
           return false
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String) {
+          Log.d(TAG, "onPageCommitVisible #$pageLoadCount: $url")
+          // BFL and other storefronts can keep the window load event open on
+          // blocked third-party requests. The product DOM is already readable
+          // here, so poll readiness without waiting for onPageFinished.
+          readiness.schedule(2_500)
+        }
+
         override fun onPageFinished(view: WebView, finishedUrl: String) {
           Log.d(TAG, "onPageFinished #$pageLoadCount: $finishedUrl")
 
-          // After page finishes, wait a bit for Cloudflare JS challenge
-          // to complete and any post-challenge redirect to happen.
-          // If we're still on a Cloudflare challenge page after the delay,
-          // onPageStarted/onPageFinished will fire again for the real page.
-          handler.postDelayed({
-            if (resolved) return@postDelayed
-
-            view.evaluateJavascript(
-              """(function() {
-                if ($waitForHmProduct) {
-                  if (document.querySelector('#page-not-found')) return document.documentElement.outerHTML;
-                  if (!document.querySelector('.pdp-product__title')) return '__QEEMAT_LISTING_PENDING__';
-                  if (!window.__qeematHmStarted) {
-                    var sku = document.querySelector('meta[name="sku"]');
-                    if (!sku || !sku.content) return '__QEEMAT_LISTING_PENDING__';
-                    window.__qeematHmStarted = true;
-                    var query = 'query ProductQuery(${'$'}sku: String!) { products(skus: [${'$'}sku]) { sku name inStock ... on SimpleProductView { price { final { amount { currency value } } } } ... on ComplexProductView { options { id title values { id title inStock } } variants { variants { selections product { sku inStock ... on SimpleProductView { price { final { amount { currency value } } } } } } } } } }';
-                    var endpoint = '/graphql?query=' + encodeURIComponent(query) + '&variables=' + encodeURIComponent(JSON.stringify({sku: sku.content}));
-                    fetch(endpoint, {headers: {'Accept':'application/json', 'Content-Type':'application/json', 'Magento-Customer-Group':'0', 'Magento-Store-Code':'hm_uae_store', 'Magento-Store-View-Code':'are_en', 'Magento-Website-Code':'are', 'Store':'are_en'}})
-                      .then(function(response) { if (!response.ok) throw new Error('catalogue request failed'); return response.json(); })
-                      .then(function(data) { var script = document.createElement('script'); script.id = 'qeemat-hm-catalogue'; script.type = 'application/json'; script.textContent = JSON.stringify(data); document.head.appendChild(script); window.__qeematHmDone = true; })
-                      .catch(function() { window.__qeematHmDone = true; });
-                  }
-                  if (!window.__qeematHmDone) return '__QEEMAT_LISTING_PENDING__';
-                }
-                var headings = Array.from(document.querySelectorAll('h1,h2,h3')).map(function(el) { return el.innerText; }).join(' ');
-                var empty = /no (?:matching )?(?:products|results|matches)(?: were)? (?:found|available|for|could be found)|did not match any/i.test(document.body ? document.body.innerText : '') || /\b0\s+(?:products|results|items)/i.test(headings);
-                if ($bflBrand) {
-                  var text = document.body ? document.body.innerText : '';
-                  if (/just a moment|access denied|attention required/i.test(document.title) || /performing security verification|verify you are human/i.test(text)) return '__QEEMAT_BRAND_BLOCKED__';
-                  var counts = Array.from(document.querySelectorAll('#product-listing .category_count, #product-listing .product_counts'));
-                  var zero = counts.length && counts.every(function(el) { return /^0\s+items?$/i.test(el.textContent.trim()); });
-                  // A transient zero can precede the brand grid. Require a second poll.
-                  empty = zero && window.__qeematBrandZero === true;
-                  window.__qeematBrandZero = !!zero;
-                  var cards = document.querySelectorAll('#product-listing a.hover_view_content');
-                  if (cards.length && !document.querySelector('#product-listing a.hover_view_content .price')) return '__QEEMAT_LISTING_PENDING__';
-                }
-                if (($waitForSharafListing && !document.querySelector('#hits a.product-link[data-objectid]') && !empty) || ($waitForBflListing && !document.querySelector('#product-listing a.hover_view_content') && !empty) || ($waitForBflProduct && !document.querySelector('#product-detail h1'))) return '__QEEMAT_LISTING_PENDING__';
-                if ($waitForHmListing && !document.querySelector('.algolia-product-listing .product-item.card') && !empty) return '__QEEMAT_LISTING_PENDING__';
-                if ($waitForZaraListing && (!document.querySelector('article.product-grid-product__container') || !document.querySelector('.product-grid-product-info__product-header')) && !empty) return '__QEEMAT_LISTING_PENDING__';
-                if ($waitForZaraSearch && !empty && (!document.querySelector('#search-products-form-combo-input') || !document.querySelector('article.product-grid-product__container'))) return '__QEEMAT_LISTING_PENDING__';
-                $searchReadiness
-                return document.documentElement.outerHTML;
-              })();"""
-            ) { html ->
-              if (resolved) {
-                view.destroy()
-                return@evaluateJavascript
-              }
-
-              if (html == null || html == "null") {
-                Log.w(TAG, "evaluateJavascript returned null, will retry on next page finish")
-                return@evaluateJavascript
-              }
-
-              // evaluateJavascript returns a JSON string, including Unicode
-              // escapes such as \u003C for '<'. Decode it before parsing HTML.
-              val unescaped = try {
-                JSONTokener(html).nextValue() as String
-              } catch (e: Exception) {
-                Log.w(TAG, "Could not decode WebView HTML", e)
-                return@evaluateJavascript
-              }
-
-              // Check whether the storefront returned a browser challenge or
-              // explicit access-denied page instead of product HTML.
-              val lower = unescaped.lowercase()
-              brandChallenge = unescaped == "__QEEMAT_BRAND_BLOCKED__"
-              if (brandChallenge || unescaped == "__QEEMAT_LISTING_PENDING__") {
-                // Category inventory arrives after the document load event.
-                // Keep polling within the existing 45-second total deadline.
-                onPageFinished(view, finishedUrl)
-                return@evaluateJavascript
-              }
-              val isCloudflareChallenge =
-                (lower.contains("just a moment") && lower.contains("cloudflare")) ||
-                lower.contains("cf-browser-verify") ||
-                lower.contains("cf_chl_opt") ||
-                (lower.contains("checking your browser") && lower.contains("cloudflare"))
-              val isAccessDenied = lower.contains("access denied") &&
-                (lower.contains("edgesuite.net") || lower.contains("reference&#"))
-
-              if (isAccessDenied) {
-                resolved = true
-                handler.removeCallbacks(timeoutRunnable)
-                Log.w(TAG, "WebView received an access-denied page from $finishedUrl")
-                promise.reject("WEBVIEW_BLOCKED", "The website blocked this check.")
-                view.destroy()
-                return@evaluateJavascript
-              }
-
-              if (isCloudflareChallenge) {
-                Log.d(TAG, "Cloudflare challenge detected, waiting for redirect (attempt after page #$pageLoadCount)")
-                // Don't resolve yet — Cloudflare will redirect and onPageFinished
-                // will fire again for the real product page
-                return@evaluateJavascript
-              }
-
-              if (unescaped.length < 100) {
-                Log.w(TAG, "HTML too short (${unescaped.length} chars), will retry on next page finish")
-                return@evaluateJavascript
-              }
-
-              // Success: we have real product page HTML
-              resolved = true
-              handler.removeCallbacks(timeoutRunnable)
-              Log.d(TAG, "Extracted product HTML: ${unescaped.length} chars from $finishedUrl")
-              promise.resolve(unescaped)
-              view.destroy()
-            }
-          }, 2_500) // Wait 2.5s for Cloudflare challenge to complete
+          // Wait for a challenge redirect and poll DOM readiness.
+          readiness.schedule(2_500)
         }
 
         override fun onReceivedError(
