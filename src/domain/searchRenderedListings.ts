@@ -72,11 +72,16 @@ export function parseRenderedSearch(body: string, siteKey: SiteKey, observedAt: 
     for (const match of body.matchAll(/<product-item\b[^>]*>([\s\S]*?)<\/product-item>/g)) {
       const tile = match[1];
       const path = tile.match(/href="([^" ]*\/products\/[^" ]+)"/)?.[1];
-      const title = tile.match(/<h2\b[^>]*class="[^"]*\bproduct-title\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/)?.[1];
-      const brand = tile.match(/<h2 class="product-item-meta-top">([^<]+)<\/h2>/)?.[1];
-      const price = tile.match(/<span\b[^>]*class="price(?:\s+[^"]*)?"[^>]*>[\s\S]*?(?:Dhs\.|AED)\s*([\d,.]+)/)?.[1];
+      const title = tile.match(/<h2\b[^>]*class="[^"]*\bproduct-title\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/)?.[1] ??
+        tile.match(/<a\b[^>]*class="[^"]*\bproduct-item-meta__title\b[^"]*"[^>]*>([\s\S]*?)<\/a>/)?.[1];
+      const brand = tile.match(/<h2\b[^>]*class="[^"]*\bproduct-item-meta-top\b[^"]*"[^>]*>([^<]+)<\/h2>/)?.[1] ??
+        tile.match(/<a\b[^>]*class="[^"]*\bproduct-item-meta__vendor\b[^"]*"[^>]*>([\s\S]*?)<\/a>/)?.[1];
+      const price = tile.match(/<span\b[^>]*class="[^"]*\bprice\b[^"]*"[^>]*>[\s\S]*?(?:Dhs\.?|AED)\s*([\d,.]+)/)?.[1];
       const image = tile.match(/<img\b[^>]*>/)?.[0] ?? '';
-      if (path && title && price) { add(path.split('?')[0], title, path, Number(price.replace(/,/g, '')), brand, attr(image, 'src'), /\bFrom\s+(?:Dhs\.|AED)/i.test(text(tile)), !/\bSold out\b/i.test(text(tile))); }
+      if (path && title && price) {
+        const productPath = path.split('?')[0].replace(/^https?:\/\/[^/]+/i, '');
+        add(productPath, title, path, Number(price.replace(/,/g, '')), brand, attr(image, 'src'), /\bFrom\s+(?:Dhs\.?|AED)/i.test(text(tile)), !/\bSold out\b/i.test(text(tile)));
+      }
     }
     return products.length ? products : undefined;
   }

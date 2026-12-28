@@ -18,6 +18,7 @@ import {
   watchedListSearchQueryForUrl
 } from '../watchedLinks';
 import { checkWatchedLink } from '../watchedLinksChecker';
+import { bflListingCount } from '../watchedListSources/brandsForLess';
 
 // @ts-ignore - Node built-ins are available in the Jest environment.
 import * as fs from 'fs';
@@ -138,6 +139,8 @@ describe('multi-store watched link normalization', () => {
       { raw: 'https://www.nike.ae/en/search?q=air%20max&utm_source=x', siteKey: 'nike_uae', url: 'https://www.nike.ae/en/search?q=air+max', search: 'air max', label: 'Search: air max' },
       { raw: 'https://www.ounass.ae/women?fh_location=%2F%24s%3Dshoes&utm_source=x', siteKey: 'ounass', search: 'shoes', label: 'Search: shoes' },
       { raw: 'https://www.zara.com/ae/en/search?section=WOMAN&searchTerm=shoes', siteKey: 'zara_uae', search: 'shoes', label: 'Search: shoes' },
+      { raw: 'https://decathlon.ae/pages/search?q=thermal', siteKey: 'decathlon_uae', search: 'thermal', label: 'Search: thermal' },
+      { raw: 'https://decathlon.ae/pages/search?q=thermal&searchedKey=NzhHalJra25ucnVzZThqMmlwemRMZWRqOU1Gam5lV2g3M096L1Z2YXRQYz0%3D&product_value_tags_gender_new[]=Men', siteKey: 'decathlon_uae', search: 'thermal', label: 'Search: thermal · Men' },
       { raw: 'https://ay-accessories.com/?s=helmet&post_type=product', siteKey: 'ay_accessories', search: 'helmet', label: 'Search: helmet' },
       { raw: 'https://uae.sharafdg.com/?post_type=product&q=iphone', siteKey: 'sharaf_dg', search: 'iphone', label: 'Search: iphone' },
       { raw: 'https://www.noon.com/uae-en/electronics-and-mobiles/portable-audio-and-video/headphones-24056/?utm_source=x', siteKey: 'noon', url: 'https://www.noon.com/uae-en/electronics-and-mobiles/portable-audio-and-video/headphones-24056/', label: 'Headphones & Earphones' }
@@ -166,6 +169,42 @@ describe('multi-store watched link normalization', () => {
     expect(watchedListRequestUrl(decathlon.url, decathlon.siteKey)).toBe('https://decathlon.ae/collections/hike-camp/products.json?limit=100');
     const salomon = linkFor('https://salomongcc.com/collections/sale');
     expect(watchedListRequestUrl(salomon.url, salomon.siteKey)).toBe('https://salomongcc.com/collections/sale/products.json?limit=100');
+  });
+
+  it('watches Decathlon /pages/search with and without its Men filter', () => {
+    const plain = normalizeWatchedLinkUrl('https://decathlon.ae/pages/search?q=thermal');
+    const men = normalizeWatchedLinkUrl('https://decathlon.ae/pages/search?q=thermal&searchedKey=NzhHalJra25ucnVzZThqMmlwemRMZWRqOU1Gam5lV2g3M096L1Z2YXRQYz0%3D&product_value_tags_gender_new[]=Men');
+    if (!plain.ok || !men.ok) { throw new Error('Decathlon search links should be valid'); }
+    expect(plain.url).toBe('https://decathlon.ae/pages/search?q=thermal');
+    expect(men.url).toBe('https://decathlon.ae/pages/search?product_value_tags_gender_new%5B%5D=Men&q=thermal&searchedKey=NzhHalJra25ucnVzZThqMmlwemRMZWRqOU1Gam5lV2g3M096L1Z2YXRQYz0%3D');
+    expect(plain.id).not.toBe(men.id);
+    expect(watchedListSearchQueryForUrl(plain.url, 'decathlon_uae')).toBe('thermal');
+    expect(watchedListSearchQueryForUrl(men.url, 'decathlon_uae')).toBe('thermal');
+    expect(watchedListRequestUrl(plain.url, 'decathlon_uae')).toBe(plain.url);
+    expect(watchedListRequestUrl(men.url, 'decathlon_uae')).toBe(men.url);
+
+    const plainProducts = parseWatchedLinkHtml(readFixture('decathlon_uae-pages-search-thermal.html'), linkFor(plain.url));
+    expect(plainProducts).toHaveLength(3);
+    expect(plainProducts).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: 'decathlon_uae:/products/men-s-ski-base-layer-bottoms-bl-500-black-1',
+      title: 'Men’s Skiing Thermal Base Layer Bottoms - BL 500 - Black',
+      brand: 'WEDZE',
+      priceMinor: 9900,
+      currency: 'AED',
+      url: 'https://decathlon.ae/products/men-s-ski-base-layer-bottoms-bl-500-black-1'
+    })]));
+    const menProducts = parseWatchedLinkHtml(readFixture('decathlon_uae-pages-search-thermal.html'), linkFor(men.url));
+    expect(menProducts).toHaveLength(3);
+    expect(parseWatchedLinkHtml('<html><body><h1>You searched for zzzznotathing</h1><p>We couldn\'t find any matches!</p></body></html>', linkFor(plain.url))).toEqual([]);
+  });
+
+  it('reads BFL brand cards with sale-price modifiers from the captured brand listing', () => {
+    const html = readFixture('brands_for_less-brand-tommy-hilfiger.html');
+    expect(bflListingCount(html)).toBe(95);
+    expect(parseWatchedLinkHtml(html, linkFor('https://www.brandsforless.com/en-ae/brands/tommy-hilfiger/?p_cat=men'))).toEqual([
+      expect.objectContaining({ title: 'Men Brand Logo Bucket Hat, Olive', brand: 'Tommy Hilfiger', priceMinor: 6300 }),
+      expect.objectContaining({ title: 'Men Embroidered Logo Adjustable Buckle Closure Cap, Red', brand: 'Tommy Hilfiger', priceMinor: 8900 })
+    ]);
   });
 
   it('canonicalizes the verified AYM protector landing link to one category list', () => {

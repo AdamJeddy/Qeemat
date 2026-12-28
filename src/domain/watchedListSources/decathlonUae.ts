@@ -9,8 +9,9 @@ import type { WatchedListSource } from './types';
  * of being mapped to the unfiltered feed, because dropping filters would
  * silently widen the watched list.
  *
- * Store search (`/search?type=product&q=...`) is an HTML page handled by the
- * shared search path; it is validated centrally and never reaches `fetchUrl`.
+ * Store search (`/search?type=product&q=...` and the current Wizzy
+ * `/pages/search?q=...`) is an HTML page handled by the shared search path;
+ * it is validated centrally and never reaches `fetchUrl`.
  */
 const COLLECTION_PATH = /^\/collections\/([a-z0-9][a-z0-9-]*)\/?$/i;
 
