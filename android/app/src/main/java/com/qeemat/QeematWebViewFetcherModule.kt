@@ -39,6 +39,8 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
     val waitForZaraListing = isZara && !waitForZaraSearch && requestedUri.path.orEmpty().matches(Regex(".*-l[0-9]+\\.html"))
     val waitForSharafListing = requestedUri.host == "uae.sharafdg.com" && requestedUri.path.orEmpty().startsWith("/c/")
     val waitForBflListing = requestedUri.host.orEmpty().removePrefix("www.") == "brandsforless.com" && !requestedUri.path.orEmpty().contains("/p/")
+    val bflBrand = waitForBflListing && requestedUri.path.orEmpty().startsWith("/en-ae/brands/")
+    var brandChallenge = false
     val waitForBflProduct = requestedUri.host.orEmpty().removePrefix("www.") == "brandsforless.com" && requestedUri.path.orEmpty().contains("/p/")
     val searchSelector = if (requestedUri.path.orEmpty().contains("/search") || requestedUri.host.orEmpty().removePrefix("www.") == "amazon.ae" && requestedUri.path == "/s") {
       when (requestedUri.host.orEmpty().removePrefix("www.")) {
@@ -61,7 +63,11 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
         activeWebView?.stopLoading()
         activeWebView?.destroy()
         activeWebView = null
-        promise.reject("WEBVIEW_TIMEOUT", "WebView page load timed out after ${TOTAL_TIMEOUT_MS}ms")
+        if (brandChallenge) {
+          promise.reject("WEBVIEW_BLOCKED", "The website requested verification.")
+        } else {
+          promise.reject("WEBVIEW_TIMEOUT", "WebView page load timed out after ${TOTAL_TIMEOUT_MS}ms")
+        }
       }
     }
     handler.postDelayed(timeoutRunnable, TOTAL_TIMEOUT_MS)
@@ -92,6 +98,7 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
         private var pageLoadCount = 0
 
         override fun onPageStarted(view: WebView, pageUrl: String, favicon: android.graphics.Bitmap?) {
+          brandChallenge = false
           pageLoadCount++
           Log.d(TAG, "onPageStarted #$pageLoadCount: $pageUrl")
         }
@@ -135,6 +142,17 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
                 }
                 var headings = Array.from(document.querySelectorAll('h1,h2,h3')).map(function(el) { return el.innerText; }).join(' ');
                 var empty = /no (?:matching )?(?:products|results|matches)(?: were)? (?:found|available|for|could be found)|did not match any/i.test(document.body ? document.body.innerText : '') || /\b0\s+(?:products|results|items)/i.test(headings);
+                if ($bflBrand) {
+                  var text = document.body ? document.body.innerText : '';
+                  if (/just a moment|access denied|attention required/i.test(document.title) || /performing security verification|verify you are human/i.test(text)) return '__QEEMAT_BRAND_BLOCKED__';
+                  var counts = Array.from(document.querySelectorAll('#product-listing .category_count, #product-listing .product_counts'));
+                  var zero = counts.length && counts.every(function(el) { return /^0\s+items?$/i.test(el.textContent.trim()); });
+                  // A transient zero can precede the brand grid. Require a second poll.
+                  empty = zero && window.__qeematBrandZero === true;
+                  window.__qeematBrandZero = !!zero;
+                  var cards = document.querySelectorAll('#product-listing a.hover_view_content');
+                  if (cards.length && !document.querySelector('#product-listing a.hover_view_content .price')) return '__QEEMAT_LISTING_PENDING__';
+                }
                 if (($waitForSharafListing && !document.querySelector('#hits a.product-link[data-objectid]') && !empty) || ($waitForBflListing && !document.querySelector('#product-listing a.hover_view_content') && !empty) || ($waitForBflProduct && !document.querySelector('#product-detail h1'))) return '__QEEMAT_LISTING_PENDING__';
                 if ($waitForHmListing && !document.querySelector('.algolia-product-listing .product-item.card') && !empty) return '__QEEMAT_LISTING_PENDING__';
                 if ($waitForZaraListing && (!document.querySelector('article.product-grid-product__container') || !document.querySelector('.product-grid-product-info__product-header')) && !empty) return '__QEEMAT_LISTING_PENDING__';
@@ -165,7 +183,8 @@ class QeematWebViewFetcherModule(private val reactContext: ReactApplicationConte
               // Check whether the storefront returned a browser challenge or
               // explicit access-denied page instead of product HTML.
               val lower = unescaped.lowercase()
-              if (unescaped == "__QEEMAT_LISTING_PENDING__") {
+              brandChallenge = unescaped == "__QEEMAT_BRAND_BLOCKED__"
+              if (brandChallenge || unescaped == "__QEEMAT_LISTING_PENDING__") {
                 // Category inventory arrives after the document load event.
                 // Keep polling within the existing 45-second total deadline.
                 onPageFinished(view, finishedUrl)

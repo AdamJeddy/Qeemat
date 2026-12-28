@@ -59,8 +59,11 @@ function pumpCatalogQueue(): void {
   });
 }
 
-export function fetchDiscoveryHtmlViaWebView(url: string, isCancelled?: () => boolean): Promise<string | null> {
-  const request = webViewQueue.then(() => isCancelled?.() ? null : fetchPageHtmlViaWebView(url));
+export function fetchDiscoveryHtmlViaWebView(url: string, isCancelled?: () => boolean, reportFailure = false): Promise<string | null> {
+  const request = webViewQueue.then(() => {
+    if (isCancelled?.()) { return null; }
+    return reportFailure ? fetchPageHtmlViaWebView(url, true) : fetchPageHtmlViaWebView(url);
+  });
   webViewQueue = request.catch(() => null);
   return request;
 }

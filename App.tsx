@@ -4189,7 +4189,9 @@ export function WatchedListDetailScreen({ linkId, navigate }: { linkId: string; 
               {ignoredCount > 0
                 ? 'All products in this snapshot are removed from this list. Restore them below or run a new check.'
                 : link.lastError
-                  ? 'This list has not been read successfully yet. Tap Check now to try again.'
+                  ? link.lastSuccessAt
+                    ? 'The last successful check found no products. Tap Check now to retry.'
+                    : 'This list has not been read successfully yet. Tap Check now to try again.'
                   : link.lastSuccessAt
                     ? 'No products are listed for this link right now.'
                     : 'Tap Check now to load the baseline products for this list.'}

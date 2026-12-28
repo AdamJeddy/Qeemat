@@ -6,6 +6,7 @@ import { notifyWatchedListAlert } from './notifications';
 import {
   WatchedLink,
   WatchedLinkNotification,
+  WatchedLinkCheckError,
   WatchedLinkProduct,
   applyWatchedLinkCheck,
   areWatchedLinkNotificationsEnabled,
@@ -20,6 +21,7 @@ import type { WatchedListActivityEvent } from './watchedActivity';
 import type { SiteKey, SnapshotSource } from './types';
 import { WATCHED_LIST_SCAN_MAX_PAGES, WATCHED_LIST_SCAN_MAX_PRODUCTS } from './watchedListPagination';
 import { watchedListFirstPageUrl, watchedListPaginationActive } from './watchedListScan';
+import { bflListingCount, isBflBrandUrl } from './watchedListSources/brandsForLess';
 
 export const WATCHED_LINK_HTTP_TIMEOUT_MS = 20_000;
 export const WATCHED_LINK_BACKGROUND_LIMIT = 6;
@@ -96,11 +98,19 @@ export async function fetchWatchedLinkHtml(
   if (webViewFirst) {
     const webView = options.webView ?? fetchDiscoveryHtmlViaWebView;
     try {
-      const html = await webView(requestUrl);
+      const html = !options.webView && isBflBrandUrl(requestUrl)
+        ? await fetchDiscoveryHtmlViaWebView(requestUrl, undefined, true)
+        : await webView(requestUrl);
       if (html) {
         return html;
       }
-    } catch {
+    } catch (error) {
+      if (isBflBrandUrl(requestUrl)) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code === 'WEBVIEW_TIMEOUT' || code === 'WEBVIEW_BLOCKED') {
+          throw bflFetchError(code === 'WEBVIEW_TIMEOUT');
+        }
+      }
       // Fall through to the HTTP request below.
     }
   }
@@ -116,6 +126,9 @@ export async function fetchWatchedLinkHtml(
       ? BROWSER_HEADERS
       : { ...BROWSER_HEADERS, Accept: 'application/json,text/plain,*/*' };
     const response = await fetcher(requestUrl, { headers, signal: controller.signal });
+    if (response.status === 403 && isBflBrandUrl(requestUrl)) {
+      throw bflFetchError(false);
+    }
     if (response.status === 429) {
       options.onRateLimited?.();
       return null;
@@ -124,11 +137,19 @@ export async function fetchWatchedLinkHtml(
       return null;
     }
     return await response.text();
-  } catch {
+  } catch (error) {
+    if (error instanceof WatchedLinkCheckError) { throw error; }
+    if (controller.signal.aborted && isBflBrandUrl(requestUrl)) { throw bflFetchError(true); }
     return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function bflFetchError(timeout: boolean): WatchedLinkCheckError {
+  return new WatchedLinkCheckError(timeout
+    ? 'The BFL brand page timed out. Check your connection and try again.'
+    : 'Brands For Less blocked this check or requested verification. Try again later.');
 }
 
 function messageFor(error: unknown, fallback: string): string {
@@ -159,6 +180,7 @@ export async function checkWatchedLink(
   const firstPageUrl = watchedListFirstPageUrl(link.url, link.siteKey);
 
   let products: WatchedLinkProduct[] | undefined;
+  let listingTotal: number | undefined;
   let failureMessage = 'Could not load the link. Check your connection or try again.';
   if (dependencies.fetchHtml) {
     let html: string | null = null;
@@ -170,6 +192,7 @@ export async function checkWatchedLink(
     if (html) {
       try {
         products = parseWatchedLinkHtml(html, link, checkedAt);
+        if (isBflBrandUrl(link.url)) { listingTotal = bflListingCount(html); }
       } catch (error) {
         failureMessage = messageFor(error, 'Could not read products from this link. Try again later.');
       }
@@ -188,7 +211,8 @@ export async function checkWatchedLink(
       let html: string | null = null;
       try {
         html = await fetchWatchedLinkHtml(firstPageUrl, { siteKey: link.siteKey, mode: strategy, rawUrl: true, onRateLimited });
-      } catch {
+      } catch (error) {
+        failureMessage = messageFor(error, failureMessage);
         html = null;
       }
       if (limited) { break; }
@@ -197,6 +221,7 @@ export async function checkWatchedLink(
       }
       try {
         products = parseWatchedLinkHtml(html, link, checkedAt);
+        if (isBflBrandUrl(link.url)) { listingTotal = bflListingCount(html); }
         break;
       } catch (error) {
         failureMessage = messageFor(error, 'Could not read products from this link. Try again later.');
@@ -214,6 +239,10 @@ export async function checkWatchedLink(
       const maxPages = Math.max(1, Math.min(sourcePagination.maxPages, WATCHED_LIST_SCAN_MAX_PAGES));
       let endedNaturally = false;
       for (let page = 2; page <= maxPages && products.length < WATCHED_LIST_SCAN_MAX_PRODUCTS; page += 1) {
+        if (listingTotal === products.length) {
+          endedNaturally = true;
+          break;
+        }
         let pageProducts: WatchedLinkProduct[] | undefined;
         let lastParseError: unknown;
         if (dependencies.fetchPageHtml) {
@@ -248,7 +277,8 @@ export async function checkWatchedLink(
             let pageHtml: string | null = null;
             try {
               pageHtml = await fetchWatchedLinkHtml(pageUrl, { siteKey: link.siteKey, mode: strategy, rawUrl: true, onRateLimited });
-            } catch {
+            } catch (error) {
+              lastParseError = error;
               pageHtml = null;
             }
             if (limited) { break; }
@@ -291,7 +321,7 @@ export async function checkWatchedLink(
       }
       if (products && products.length >= WATCHED_LIST_SCAN_MAX_PRODUCTS) {
         scanTruncated = true;
-      } else if (products && !endedNaturally && maxPages > 1 && scanPages >= maxPages) {
+      } else if (products && !endedNaturally && listingTotal !== products.length && maxPages > 1 && scanPages >= maxPages) {
         // The last allowed page still contributed products; more pages may exist.
         scanTruncated = true;
       }

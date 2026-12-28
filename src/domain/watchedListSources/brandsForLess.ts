@@ -1,6 +1,22 @@
 import type { WatchedListSource } from './types';
 import { replaceWatchedListQueryParams, stripWatchedListQueryParams } from '../watchedListPagination';
 
+export function isBflBrandUrl(url: string): boolean {
+  return /^https:\/\/(?:www\.)?brandsforless\.com\/en-ae\/brands\/[^/?#]+\/?(?:[?#]|$)/i.test(url);
+}
+
+// Mobile "N Item" and desktop "N Items" must agree when both are present.
+export function bflListingCount(html: string): number | undefined {
+  const visible = html.replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const start = visible.search(/<[^>]+\bid=["']product-listing["']/i);
+  if (start < 0) { return undefined; }
+  const counts = new Set<number>();
+  for (const match of visible.slice(start).matchAll(/<(?:span|div)\b[^>]*\bclass=["'][^"']*\b(?:category_count|product_counts)\b[^"']*["'][^>]*>\s*(\d+)\s+items?\s*<\/(?:span|div)>/gi)) {
+    counts.add(Number(match[1]));
+  }
+  return counts.size === 1 ? [...counts][0] : undefined;
+}
+
 /** BFL keeps its original webview-first fetcher and label rules. */
 const source: WatchedListSource = {
   siteKey: 'brands_for_less',
