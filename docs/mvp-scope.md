@@ -64,7 +64,7 @@ Brands For Less is supported on Android through the WebView-first fetch path. Se
 - Watchlist with current or last-known price, direction, status, retailer, variant, folder and last-check state.
 - Folders, archive/restore, multi-store and folder filters, sorting, bulk move/pause/resume/archive/delete.
 - **Check now** per item/list and one **Check all** action that rechecks every active price then every watched list, showing list progress and a combined summary; per-product check preferences and per-list **Notify me about new products** toggles.
-- Automatic 3-hourly due-only price checks (Daily priority, 180-second start budget) and a separate 3-hourly due-only watched-list worker (6-hour due interval, oldest/never-checked first, up to 2 per run for 1–8 saved lists, 4 for 9–24, or 6 for 25–50 (at most 2 per retailer), 180-second budget). Opening/foregrounding queues due-only catch-up; no preferred-time presets.
+- Automatic 3-hourly due-only price checks (Daily priority, 180-second start budget) and a separate 2-hourly due-only watched-list worker (6-hour due interval, oldest/never-checked first, up to 6 per run even from one retailer, 180-second budget). Opening/foregrounding queues due-only catch-up; no preferred-time presets.
 - Price-drop, any-change and target-price alerts; per-tracker minimum drop threshold and back-in-stock alert.
 - Exact source-defined variant tracking where the retailer supplies reliable option IDs, prices and stock state.
 - Out-of-stock handling that preserves the last known price.

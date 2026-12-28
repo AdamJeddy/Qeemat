@@ -172,6 +172,7 @@ import { DISCOVERY_SOURCE_MAPS, selectDiscoveryCollections } from './src/domain/
 import {
   getWatchedListSource,
   isWatchedLinkUnread,
+  MAX_WATCHED_LINKS,
   normalizeWatchedLinkUrl,
   sortWatchedLinkProducts,
   sortWatchedListsForDisplay,
@@ -2838,6 +2839,11 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   const [urlInput, setUrlInput] = useState(initialUrl ?? '');
   const [inputError, setInputError] = useState<string>();
   const [existingId, setExistingId] = useState<string>();
+  const [savedLists, setSavedLists] = useState<WatchedLink[]>();
+  const [choosing, setChoosing] = useState(false);
+  const [candidate, setCandidate] = useState<WatchedLink>();
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState(false);
   const [adding, setAdding] = useState(false);
   const [selectedSiteKey, setSelectedSiteKey] = useState<SiteKey | undefined>(() => sourceForListUrl(initialUrl)?.siteKey);
   const [showStores, setShowStores] = useState(false);
@@ -2846,10 +2852,16 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
   const selectedSource = getWatchedListSource(selectedSiteKey);
   const activeSource = detectedSource ?? selectedSource;
 
+  const loadLists = useCallback(async () => {
+    const lists = await listWatchedLinks().catch(() => undefined);
+    if (mounted.current) { setSavedLists(lists); }
+  }, []);
+
   useEffect(() => {
     mounted.current = true;
+    loadLists();
     return () => { mounted.current = false; };
-  }, []);
+  }, [loadLists]);
 
   useEffect(() => {
     if (detectedSource) {
@@ -2864,8 +2876,27 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
     setExistingId(undefined);
   }
 
+  async function confirmRemoval() {
+    if (!candidate || removing || adding) { return; }
+    setRemoving(true);
+    setRemoveError(false);
+    try {
+      await removeWatchedLink(candidate.id);
+      if (!mounted.current) { return; }
+      setSavedLists(lists => lists?.filter(list => list.id !== candidate.id));
+      setCandidate(undefined);
+      setChoosing(false);
+      setInputError(undefined);
+      setExistingId(undefined);
+    } catch {
+      if (mounted.current) { setRemoveError(true); }
+    } finally {
+      if (mounted.current) { setRemoving(false); }
+    }
+  }
+
   async function handleTrack() {
-    if (adding) { return; }
+    if (adding || removing) { return; }
     setInputError(undefined);
     setExistingId(undefined);
     const validation = normalizeWatchedLinkUrl(urlInput);
@@ -2884,7 +2915,11 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
     if (!added.ok) {
       setAdding(false);
       setInputError(added.message);
-      if (added.existingId) { setExistingId(added.existingId); }
+      if (added.existingId) {
+        setExistingId(added.existingId);
+      } else {
+        loadLists();
+      }
       return;
     }
     // Save first, then run the baseline/check. The detail screen shows the
@@ -2913,6 +2948,9 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
         </AppText>
         <Surface padding="md" style={styles.watchedLinksForm}>
           <AppText weight="semibold" style={styles.watchedLinksFormTitle}>List details</AppText>
+          {savedLists ? (
+            <AppText muted style={styles.fieldHint}>{savedLists.length} of {MAX_WATCHED_LINKS} lists used</AppText>
+          ) : null}
           <AppText muted style={styles.watchedLinksFormHint}>
             A watched list is a category, brand, sale, new-arrivals, filtered listing or search — not a single product. The first page of products is used.
           </AppText>
@@ -2959,7 +2997,43 @@ export function AddListScreen({ initialUrl, navigate }: { initialUrl?: string; n
               <AppText weight="semibold" style={styles.watchedLinksInlineActionText}>Open list</AppText>
             </Pressable>
           ) : null}
-          <PrimaryButton label="Track list" onPress={handleTrack} loading={adding} disabled={adding || !urlInput.trim()} />
+          {savedLists && savedLists.length >= MAX_WATCHED_LINKS ? (
+            <Surface variant="muted" padding="sm" style={styles.fieldGroup}>
+              {candidate ? (
+                <>
+                  <AppText weight="semibold">Stop watching {candidate.label}?</AppText>
+                  <AppText muted style={styles.fieldHint}>{candidate.url}</AppText>
+                  <AppText muted style={styles.fieldHint}>This removes the saved list. Your new link will stay in the field.</AppText>
+                  {removeError ? <AppText style={styles.errorText}>Could not remove this list. Try again.</AppText> : null}
+                  <PrimaryButton label="Remove list" variant="danger" loading={removing} disabled={adding} onPress={confirmRemoval} />
+                  <PrimaryButton label="Cancel" variant="outline" disabled={removing} onPress={() => {
+                    setCandidate(undefined);
+                    setRemoveError(false);
+                  }} />
+                </>
+              ) : (
+                <>
+                  <AppText weight="semibold">Remove a saved list to make room.</AppText>
+                  <PrimaryButton label={choosing ? 'Hide saved lists' : 'Choose a list to remove'} variant="outline" onPress={() => setChoosing(!choosing)} />
+                  {choosing ? (
+                    <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={styles.listRemovalChoices}>
+                      {savedLists.map(list => (
+                        <Pressable key={list.id} accessibilityRole="button" accessibilityLabel={`Review removal of ${list.url}`}
+                          style={styles.listRemovalRow} onPress={() => setCandidate(list)}>
+                          <SiteIcon siteKey={list.siteKey} size={20} />
+                          <View style={styles.flex}>
+                            <AppText weight="semibold">{list.label}</AppText>
+                            <AppText muted style={styles.fieldHint}>{list.url}</AppText>
+                          </View>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  ) : null}
+                </>
+              )}
+            </Surface>
+          ) : null}
+          <PrimaryButton label="Track list" onPress={handleTrack} loading={adding} disabled={adding || removing || !urlInput.trim()} />
 
           {activeSource ? (
             <View testID="add-list-examples" style={styles.watchedListExamples}>
@@ -6459,6 +6533,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 14,
     marginTop: 8
+  },
+  listRemovalChoices: {
+    maxHeight: 320
+  },
+  listRemovalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 48,
+    paddingVertical: 8
   },
   watchedLinksInlineAction: {
     alignSelf: 'flex-start',

@@ -2977,6 +2977,50 @@ describe('Watchlist watched lists', () => {
     }
   });
 
+  it('shows usage, confirms inline removal at capacity and keeps the draft for the freed slot', async () => {
+    const navigate = jest.fn();
+    mockCheckWatchedLinkNow.mockResolvedValue(undefined);
+    for (let index = 0; index < 50; index += 1) {
+      const saved = await addWatchedLink(watchedUrl.replace('min=125', `min=${126 + index}`));
+      expect(saved.ok).toBe(true);
+    }
+    const original = await listWatchedLinks();
+    const target = original[25];
+    let tree: renderer.ReactTestRenderer | undefined;
+    try {
+      await act(async () => { tree = renderer.create(<AddListScreen initialUrl={watchedUrl} navigate={navigate} />); });
+      await flush();
+      const press = async (label: string) => {
+        await act(async () => { await tree!.root.findByProps({ label }).props.onPress(); });
+      };
+      const choose = () => act(() => {
+        tree!.root.findAllByProps({ accessibilityLabel: `Review removal of ${target.url}` })[0].props.onPress();
+      });
+      expect(textOf(tree!)).toContain('50 of 50 lists used');
+      await press('Track list');
+      expect(textOf(tree!)).toContain('You can watch up to 50 links.');
+      await press('Choose a list to remove');
+      choose();
+      expect(textOf(tree!)).toContain(target.url);
+      await press('Cancel');
+      expect(await listWatchedLinks()).toEqual(original);
+      choose();
+      await press('Remove list');
+      expect(await listWatchedLinks()).toEqual(original.filter(list => list.id !== target.id));
+      expect(textOf(tree!)).toContain('49 of 50 lists used');
+      expect(textOf(tree!)).not.toContain('You can watch up to 50 links.');
+      expect(tree!.root.findAllByProps({ accessibilityLabel: 'List link' })[0].props.value).toBe(watchedUrl);
+      expect(navigate).not.toHaveBeenCalled();
+      await press('Track list');
+      const updated = await listWatchedLinks();
+      expect(updated).toHaveLength(50);
+      expect(updated.slice(1)).toEqual(original.filter(list => list.id !== target.id));
+      expect(navigate).toHaveBeenCalledWith({ name: 'watchedList', id: updated[0].id });
+    } finally {
+      await act(async () => tree?.unmount());
+    }
+  });
+
   it('validates AddList input, saves a ninth query, runs the first check and opens its detail', async () => {
     const products = [
       watchedProduct('2094948', 'Men Fade Nitro Ls Y2k Lace Up Outdoor Shoes, Black', { firstSeenAt: '2026-12-16T10:00:00.000Z' }),
