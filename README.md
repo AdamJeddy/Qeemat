@@ -15,6 +15,7 @@ Qeemat is an Android-first, local-first shopping app for UAE retailers. It track
 - **Activity and alerts:** a local timeline of price, stock and new-product events, plus price-drop, any-change, target and back-in-stock alerts.
 - **Web preview:** the same UI in a browser, with a self-hosted PWA and allowlisted proxy (`npm run web:serve`). Background checks, notifications, WebView fallback and APK updates stay Android-only.
 - **In-app updates:** download and install newer GitHub releases inside the app.
+- **Move app data:** export a local backup from the GitHub or Google Play app and import it into the other installation. See [data backup](docs/data-backup.md); the two apps otherwise keep separate data.
 
 ## Supported stores
 
@@ -53,6 +54,7 @@ npm run web:test
 - [Current state](docs/current-state.md) · [Product scope](docs/mvp-scope.md) · [Design system](DESIGN.md)
 - [Watched lists](docs/watched-links.md) · [Watched-list sources](docs/watched-list-sources.md) · [In-app updates](docs/in-app-update.md)
 - [Web preview](docs/web-preview.md) · [PWA and self-hosting](docs/web-pwa.md) · [Adding a source](docs/adding-a-source.md)
+- [Moving data between Android apps](docs/data-backup.md)
 - History: [design QA](design-qa.md) · [design handover](docs/design-handover.md) · [Explore review](docs/search-tab-review.md) · [accessibility audit](docs/accessibility-audit.md)
 
 ## Notes

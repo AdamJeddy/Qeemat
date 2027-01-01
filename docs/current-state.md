@@ -93,6 +93,7 @@ The site registry is `src/domain/sites.ts`. It controls hostnames, enabled statu
 ### Settings, onboarding, and navigation
 
 - Settings leads with notification status/settings, battery-optimization guidance and a **Background checks** card (automatic, about every 3 hours; Daily trackers get priority). The preferred-background-time presets were removed because runs are due-only and app-open catch-up handles anything due. Run diagnostics (product cadence/last run plus the watched-list cadence, last refresh and result), the one-off background run and the supported-store list are collapsed behind disclosures, followed by deletion of local data.
+- Android Settings offers **Move data between Qeemat apps**. A versioned JSON backup transfers tracked products, price snapshots and Activity, watched lists and their saved history, and discovery preferences/history between the GitHub package (`com.qeemat`) and Play package (`app.qeemat`). Import validates the file and warns that it replaces portable destination data. Caches stay local; the backup is not encrypted and is limited to 20 MB. The system document picker handles files; this feature is unavailable in the web preview.
 - First-launch onboarding asks for notification permission and battery-optimization configuration. Both steps can be skipped and the overlay is stored as completed.
 - Android hardware back navigation is handled within the manual route stack.
 - Settings includes **View Qeemat on GitHub**, which opens the project repository in the device's browser.
