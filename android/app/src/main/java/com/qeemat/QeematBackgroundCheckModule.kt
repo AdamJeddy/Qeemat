@@ -28,7 +28,8 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
 
   override fun getName(): String = "QeematBackgroundCheck"
 
-  override fun getConstants(): Map<String, Any> = mapOf("appVersion" to BuildConfig.VERSION_NAME)
+  override fun getConstants(): Map<String, Any> =
+      mapOf("appVersion" to BuildConfig.VERSION_NAME, "playStoreBuild" to BuildConfig.PLAY_STORE_BUILD)
 
   @ReactMethod
   fun schedule(promise: Promise) {
@@ -63,6 +64,11 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
   @ReactMethod
   fun scheduleUpdates(promise: Promise) {
     try {
+      if (BuildConfig.PLAY_STORE_BUILD) {
+        WorkManager.getInstance(reactContext).cancelUniqueWork("qeemat-update-check-periodic")
+        promise.resolve(false)
+        return
+      }
       val request = PeriodicWorkRequestBuilder<QeematBackgroundWorker>(48, TimeUnit.HOURS)
           .setInitialDelay(48, TimeUnit.HOURS)
           .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -239,7 +245,12 @@ class QeematBackgroundCheckModule(private val reactContext: ReactApplicationCont
         return
       }
 
-      // Try the standard API first
+      // Play builds let the user manage battery settings on the app's system page.
+      if (BuildConfig.PLAY_STORE_BUILD) {
+        promise.resolve(false)
+        return
+      }
+
       val intent = android.content.Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
         data = android.net.Uri.parse("package:${reactContext.packageName}")
         addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)

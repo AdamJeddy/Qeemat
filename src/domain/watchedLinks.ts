@@ -242,7 +242,7 @@ const WATCHED_SEARCH_RULES: Partial<Record<SiteKey, WatchedSearchRule>> = {
   amazon_ae: { path: /^\/s\/?$/i, param: 'k' },
   adidas: { path: /^\/en\/search\/?$/i, param: 'q' },
   puma_uae: { path: /^\/ae\/en\/search\/?$/i, param: 'q' },
-  decathlon_uae: { path: /^\/search\/?$/i, param: 'q' },
+  decathlon_uae: { path: /^\/(?:pages\/)?search\/?$/i, param: 'q' },
   salomon_gcc: { path: /^\/search\/?$/i, param: 'q' },
   sephora_uae: { path: /^\/ae-en\/search\/?$/i, param: 'q' },
   faces_uae: { path: /^\/en\/search\/?$/i, param: 'q' },
@@ -352,7 +352,14 @@ function exampleLabelFor(source: WatchedListSource, parsed: ParsedLink): string 
 
 function watchedListLabelFor(source: WatchedListSource, normalizedUrl: string, searchQuery?: string): string {
   if (searchQuery) {
-    return `Search: ${searchQuery}`;
+    const parsed = parseLink(normalizedUrl);
+    const genderFilters = source.siteKey === 'decathlon_uae' && parsed
+      ? parsed.params
+        .filter(([key]) => key === 'product_value_tags_gender_new[]')
+        .map(([, value]) => value.trim())
+        .filter(Boolean)
+      : [];
+    return `Search: ${searchQuery}${genderFilters.length ? ` · ${genderFilters.join(', ')}` : ''}`;
   }
   const parsed = parseLink(normalizedUrl);
   if (!parsed) {

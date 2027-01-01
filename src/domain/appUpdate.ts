@@ -36,7 +36,12 @@ export function getSupportedAbis(): string[] {
 }
 
 export async function checkForUpdateForDevice(installedVersion: string): Promise<AvailableUpdate | undefined> {
+  if (usesPlayStoreUpdates()) { return undefined; }
   return checkForUpdate(installedVersion, undefined, getSupportedAbis());
+}
+
+export function usesPlayStoreUpdates(): boolean {
+  return NativeModules.QeematBackgroundCheck?.getConstants?.()?.playStoreBuild === true;
 }
 
 export function supportsInAppUpdate(): boolean {

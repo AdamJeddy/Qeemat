@@ -158,7 +158,7 @@ export function parseDiscoveryListing(body: string, source: DiscoveryCollection,
       const url = attribute(tag, 'href');
       const title = tile.match(/<h1\b[^>]*class="[^"]*\bproduct_title\b[^"]*"[^>]*>([\s\S]*?)<\/h1>/)?.[1];
       const brand = tile.match(/<h5\b[^>]*class="[^"]*\bpdp_brand\b[^"]*"[^>]*>([\s\S]*?)<\/h5>/)?.[1];
-      const price = tile.match(/<span\b[^>]*class="price"[^>]*>([\s\S]*?)<\/span>/)?.[1];
+      const price = tile.match(/<span\b[^>]*class="[^"]*\bprice\b[^"]*"[^>]*>([\s\S]*?)<\/span>/)?.[1];
       const image = tile.match(/<img\b[^>]*>/)?.[0] ?? '';
       add({ id: url?.match(/\/(\d+)\/p\//)?.[1], title: title ? textContent(title) : attribute(image, 'alt'), brand: brand ? textContent(brand) : undefined, url,
         price: price ? textContent(price).replace(/[^\d.]/g, '') : undefined, image: attribute(image, 'src') });

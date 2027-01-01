@@ -9,6 +9,15 @@ describe('retailer listing extraction', () => {
     const html = '<a class="hover_view_content" href="/en-ae/running-shoes/2078248/p/?origin=PLP&amp;queryId=test"><div class="content_image"><img src="https://f.bflcdn.com/shoe.jpg" alt="Running shoes"></div><ul class="products_size_list"><li>42</li><li>43</li></ul><div class="item_description_wrapper"><h5 class="pdp_brand">Skechers</h5><h1 class="product_title">Running shoes</h1><div class="price_slab"><p class="item_price"><span class="price">AED 159</span></p><span class="rrp">RRP:AED 415</span></div></div></a>';
     expect(parseDiscoveryListing(html, source('brands_for_less'), observedAt)).toEqual([expect.objectContaining({ id: 'brands_for_less:2078248', title: 'Running shoes', brand: 'Skechers', priceMinor: 15900, url: 'https://www.brandsforless.com/en-ae/running-shoes/2078248/p/' })]);
   });
+  it('reads BFL sale-price cards whose price class has an extra modifier', () => {
+    const html = '<a class="hover_view_content" href="/en-ae/men-brand-logo-bucket-hat-olive/2034091/p/?origin=PLP"><div class="item_description_wrapper"><h5 class="pdp_brand">Tommy Hilfiger</h5><h1 class="product_title">Men Brand Logo Bucket Hat, Olive</h1><div class="price_slab"><p class="item_price"><span class="price red">AED 63</span><span class="old_price">AED 85</span></p><div class="rrp_section"><span class="rrp_value">AED 127</span></div></div></div></a>';
+    expect(parseDiscoveryListing(html, source('brands_for_less'), observedAt)).toEqual([expect.objectContaining({
+      id: 'brands_for_less:2034091',
+      title: 'Men Brand Logo Bucket Hat, Olive',
+      brand: 'Tommy Hilfiger',
+      priceMinor: 6300
+    })]);
+  });
   it('reads Sharaf DG rendered category cards using the selling price and pinned offer', () => {
     const html = '<script type="application/ld+json">{"@type":"Product","name":"Unrelated recommendation","url":"/product/other/","offers":{"price":1}}</script><div id="hits"><div class="algolia-item"><a href="//uae.sharafdg.com/product/phone/?promo=123" class="ratio-box product-link" data-objectid="456" data-sku="SKU1" data-sku-promo="SKU1--123" data-brand="Apple" data-originalprice="5099"><img src="//images.example/phone.jpg"><h4 class="name">Apple phone 256GB</h4><div class="product-price"><div class="price"><span class="currency_symbol">D</span>&nbsp;4,498.00</div><div class="old-price">5,099.00</div></div></a></div></div>';
     expect(parseDiscoveryListing(html, source('sharaf_dg'), observedAt)).toEqual([expect.objectContaining({ title: 'Apple phone 256GB', brand: 'Apple', priceMinor: 449800, url: 'https://uae.sharafdg.com/product/phone/?promo=123' })]);

@@ -27,8 +27,9 @@ class MainApplication : Application(), ReactApplication, Configuration.Provider 
               add(QeematBackgroundCheckPackage())
               add(QeematNotificationsPackage())
               add(QeematSharePackage())
+              add(QeematBackupPackage())
               add(QeematWebViewFetcherPackage())
-              add(QeematAppUpdaterPackage())
+              if (!BuildConfig.PLAY_STORE_BUILD) add(QeematAppUpdaterPackage())
               add(QeematUrlResolverPackage())
             }
 

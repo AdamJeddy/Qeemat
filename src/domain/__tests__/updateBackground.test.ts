@@ -15,6 +15,17 @@ const update = { version: '0.6-alpha', url: 'https://github.com/AdamJeddy/Qeemat
 
 describe('background update checks', () => {
   beforeEach(async () => { await AsyncStorage.clear(); check.mockReset(); notify.mockReset(); });
+  it('ignores an old scheduled GitHub update check in a Play build', async () => {
+    const constants = jest.spyOn(NativeModules.QeematBackgroundCheck, 'getConstants')
+      .mockReturnValue({ appVersion: '0.7.1-alpha', playStoreBuild: true });
+    try {
+      await runBackgroundUpdateCheck();
+      expect(check).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      constants.mockRestore();
+    }
+  });
   it('notifies once for a newer release and again for a subsequent release', async () => {
     check.mockResolvedValue(update); notify.mockResolvedValue(true);
     await runBackgroundUpdateCheck(); await runBackgroundUpdateCheck();

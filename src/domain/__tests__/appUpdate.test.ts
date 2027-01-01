@@ -18,6 +18,22 @@ jest.mock('../updates', () => ({
 
 const findUpdate = checkForUpdate as jest.Mock;
 
+it('leaves update discovery to Google Play in a Play build', async () => {
+  const modules = NativeModules as Record<string, unknown>;
+  const previous = modules.QeematBackgroundCheck;
+  modules.QeematBackgroundCheck = { getConstants: () => ({ playStoreBuild: true }) };
+  try {
+    await expect(checkForUpdateForDevice('0.7.1-alpha')).resolves.toBeUndefined();
+    expect(findUpdate).not.toHaveBeenCalled();
+  } finally {
+    if (previous === undefined) {
+      delete modules.QeematBackgroundCheck;
+    } else {
+      modules.QeematBackgroundCheck = previous;
+    }
+  }
+});
+
 const nativeModule = {
   startDownload: jest.fn(),
   getDownloadState: jest.fn(),

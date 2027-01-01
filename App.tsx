@@ -129,6 +129,7 @@ import { addWatchedLink, getWatchedLink, ignoreWatchedLinkProduct, listWatchedLi
 import { getWatchedListViewMode, saveWatchedListViewMode, WatchedListViewMode } from './src/data/watchedListView';
 import { getWatchedProductHistory, WatchedProductHistoryMap, WatchedProductPricePoint } from './src/data/watchedProductHistory';
 import { listWatchedListActivity } from './src/data/watchedActivity';
+import { exportLocalBackup, importLocalBackup } from './src/data/localBackup';
 import type { WatchedListActivityEvent } from './src/domain/watchedActivity';
 import { recordDefaultExploreSources, recordSeenExploreSources } from './src/data/discoveryWatch';
 import { runBackgroundCheckOnce, runWatchedListCheckOnce, scheduleBackgroundChecks, scheduleWatchedListChecks, scheduleUpdateChecks, scheduleDiscoveryChecks, checkBatteryOptimizationExempt, requestBatteryOptimizationExemption, openAppSystemSettings } from './src/domain/backgroundScheduler';
@@ -5741,6 +5742,7 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
   const [requestingBattery, setRequestingBattery] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showStores, setShowStores] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
     const [status, notificationsAllowed, batteryOptExempt, listCoverage, watchedStatus] = await Promise.all([
@@ -5834,6 +5836,42 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
     );
   }
 
+  async function exportBackup() {
+    setBackupBusy(true);
+    try {
+      const saved = await exportLocalBackup();
+      if (saved) Alert.alert('Backup saved', 'Your Qeemat backup is ready to move to the other Qeemat app. Keep the file somewhere safe.');
+    } catch (error) {
+      Alert.alert('Could not export backup', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  function confirmImportBackup() {
+    Alert.alert(
+      'Replace local Qeemat data?',
+      'Import replaces the tracked products, price history, watched lists and discovery preferences in this app with the selected backup. Export this app first if you may need its current data.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Choose backup', style: 'destructive', onPress: async () => {
+          setBackupBusy(true);
+          try {
+            const restored = await importLocalBackup();
+            if (restored) {
+              await loadStatus();
+              Alert.alert('Backup restored', 'Your Qeemat data is ready. Some background checks may catch up after you reopen the app.');
+            }
+          } catch (error) {
+            Alert.alert('Could not import backup', error instanceof Error ? error.message : 'Please try again.');
+          } finally {
+            setBackupBusy(false);
+          }
+        } }
+      ]
+    );
+  }
+
   return (
     <ScrollView testID="settings-scroll" contentContainerStyle={styles.screenContent} showsVerticalScrollIndicator={false}>
       <AppText weight="bold" accessibilityRole="header" style={styles.heading}>
@@ -5842,6 +5880,21 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
       <AppText muted style={styles.settingsIntro}>
         Manage notifications, battery, and background checks.
       </AppText>
+      {Platform.OS === 'android' ? (
+        <View style={styles.settingsCard}>
+          <View style={styles.settingsStack}>
+            <AppText weight="bold">Move data between Qeemat apps</AppText>
+            <AppText muted style={styles.settingsBodyText}>
+              Export a backup from one installation, then import it in the other. This works between the GitHub and Google Play apps. Backups include your tracked products, price history, watched lists and discovery preferences.
+            </AppText>
+            <PrimaryButton label="Export backup" variant="outline" onPress={exportBackup} loading={backupBusy} />
+            <PrimaryButton label="Import backup" variant="outline" onPress={confirmImportBackup} loading={backupBusy} />
+            <AppText muted style={styles.settingsBodyText}>
+              Import replaces this app’s saved data. Android asks you where to save or which backup file to open.
+            </AppText>
+          </View>
+        </View>
+      ) : null}
       <View style={styles.settingsCard}>
         <View style={styles.settingsStack}>
           <View style={styles.settingsHeaderRow}>
@@ -5986,6 +6039,13 @@ function SettingsScreen({ refreshKey = 0 }: { refreshKey?: number }) {
           ) : null}
         </View>
       </View>
+      <PrimaryButton
+        label="Privacy policy"
+        variant="outline"
+        onPress={() => Linking.openURL('https://bruh.ae/qeemat-privacy-policy').catch(() => {
+          Alert.alert('Could not open privacy policy', 'Please try again in a moment.');
+        })}
+      />
       <PrimaryButton
         label="View Qeemat on GitHub"
         variant="outline"

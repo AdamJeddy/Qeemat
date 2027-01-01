@@ -58,6 +58,8 @@ react {
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
  */
 def enableProguardInReleaseBuilds = true
+def playStoreBuild = providers.gradleProperty("qeematPlayStore").map { it.toBoolean() }.getOrElse(false)
+def playUploadStore = providers.environmentVariable("QEEMAT_PLAY_UPLOAD_STORE")
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
@@ -79,13 +81,22 @@ android {
 
     namespace "com.qeemat"
     defaultConfig {
-        applicationId "com.qeemat"
+        applicationId playStoreBuild ? "app.qeemat" : "com.qeemat"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 7
-        versionName "0.7.1-alpha"
+        versionCode 9
+        versionName "0.7.2-alpha"
+        buildConfigField "boolean", "PLAY_STORE_BUILD", playStoreBuild.toString()
     }
     signingConfigs {
+        if (playStoreBuild && playUploadStore.isPresent()) {
+            playUpload {
+                storeFile file(playUploadStore.get())
+                storePassword providers.environmentVariable("QEEMAT_PLAY_UPLOAD_STORE_PASSWORD").get()
+                keyAlias providers.environmentVariable("QEEMAT_PLAY_UPLOAD_ALIAS").get()
+                keyPassword providers.environmentVariable("QEEMAT_PLAY_UPLOAD_KEY_PASSWORD").get()
+            }
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -98,11 +109,15 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig signingConfigs.debug
+            signingConfig playStoreBuild ? signingConfigs.findByName("playUpload") : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources false
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
+    }
+
+    if (playStoreBuild) {
+        sourceSets.release.manifest.srcFile("src/play/AndroidManifest.xml")
     }
 
     splits {

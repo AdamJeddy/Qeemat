@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules, Platform } from 'react-native';
 import { checkForUpdate } from './updates';
+import { usesPlayStoreUpdates } from './appUpdate';
 
 const LAST_NOTIFIED_KEY = '@qeemat/update-last-notified';
 
@@ -9,7 +10,7 @@ export async function clearUpdateNotificationHistory(): Promise<void> {
 }
 
 export async function runBackgroundUpdateCheck(): Promise<void> {
-  if (Platform.OS !== 'android') { return; }
+  if (Platform.OS !== 'android' || usesPlayStoreUpdates()) { return; }
   const version = NativeModules.QeematBackgroundCheck?.getConstants?.()?.appVersion;
   const notify = NativeModules.QeematNotifications?.notifyAppUpdate;
   if (typeof version !== 'string' || typeof notify !== 'function') { return; }
